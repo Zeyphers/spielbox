@@ -28,11 +28,9 @@
 #include "power.h"
 #include "boot-x1000.h"
 
-extern int init_disk(void);
-
 void boot_rockbox(void)
 {
-    if(init_disk() != 0)
+    if(check_disk(true) != DISK_PRESENT)
         return;
 
     size_t max_size = 0;
