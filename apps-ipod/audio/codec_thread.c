@@ -623,13 +623,22 @@ void INIT_ATTR codec_thread_init(void)
 /* Obtain codec thread's current priority */
 int codec_thread_get_priority(void)
 {
+#ifdef HAVE_PRIORITY_SCHEDULING
     return thread_get_priority(codec_thread_id);
+#else
+    return 0;
+#endif
 }
 
 /* Set the codec thread's priority and return the old value */
 int codec_thread_set_priority(int priority)
 {
+#ifdef HAVE_PRIORITY_SCHEDULING
     return thread_set_priority(codec_thread_id, priority);
+#else
+    (void)priority;
+    return 0;
+#endif
 }
 
 

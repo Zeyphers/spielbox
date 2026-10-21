@@ -72,8 +72,8 @@ if [ -d "$BUILDDIR/simdisk" ]; then
     echo "keeping existing $BUILDDIR/simdisk"
 fi
 
-rm -rf "$BUILDDIR"
-mkdir "$BUILDDIR"
+rm -rf "$BUILDDIR" || (find "$BUILDDIR" -delete 2>/dev/null || true)
+mkdir -p "$BUILDDIR"
 
 if [ -n "$KEEP" ]; then
     mv "$KEEP/simdisk" "$BUILDDIR/simdisk"
