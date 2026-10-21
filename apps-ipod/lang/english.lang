@@ -22729,3 +22729,17 @@
     *: "i A P 2 Accessories"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_PODCRAFT
+  desc: main menu item for the PodCraft block-building game
+  user: core
+  <source>
+    *: "PodCraft"
+  </source>
+  <dest>
+    *: "PodCraft"
+  </dest>
+  <voice>
+    *: "Pod Craft"
+  </voice>
+</phrase>

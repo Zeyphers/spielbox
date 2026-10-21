@@ -120,6 +120,8 @@ enum {
     /* The Music Quiz (games/quiz/). Reached from the Music menu's built-in
      * row, so it has no root-menu entry of its own. */
     GO_TO_MUSIC_QUIZ,
+    /* PodCraft (games/craft/). */
+    GO_TO_PODCRAFT,
 };
 extern struct menu_item_ex root_menu_;
 

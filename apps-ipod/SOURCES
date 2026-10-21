@@ -181,6 +181,17 @@ games/spike/spike_text.c
 games/spike/spike_world.c
 games/quiz/quiz.c
 games/quiz/quiz_pick.c
+games/craft/craft.c
+games/craft/craft_block.c
+games/craft/craft_hud.c
+games/craft/craft_math.c
+games/craft/craft_mob.c
+games/craft/craft_player.c
+games/craft/craft_recipe.c
+games/craft/craft_render.c
+games/craft/craft_tex.c
+games/craft/craft_ui.c
+games/craft/craft_world.c
 
 screens/settings/display_settings.c
 screens/settings/eq_settings.c

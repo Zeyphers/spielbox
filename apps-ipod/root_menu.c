@@ -57,6 +57,7 @@
 #include "screens/browse/album_charts.h"
 #include "screens/browse/book_shelf.h"
 #include "games/quiz/quiz.h"
+#include "games/craft/craft.h"
 #include "screens/browse/featured_artists.h"
 #include "screens/browse/browser_flat.h"
 #include "speech/language.h"
@@ -771,6 +772,12 @@ static int playback_viewer_scrn(void* param)
     return pv_row_screen();
 }
 
+static int podcraft_scrn(void* param)
+{
+    (void)param;
+    return podcraft_screen();
+}
+
 static int music_quiz_scrn(void* param)
 {
     (void)param;
@@ -836,6 +843,7 @@ static const struct root_items items[] = {
     [GO_TO_IMAGES] = { images_scrn, NULL, NULL },
     [GO_TO_SPUN] = { playback_viewer_scrn, NULL, NULL },
     [GO_TO_MUSIC_QUIZ] = { music_quiz_scrn, NULL, &tagcache_menu },
+    [GO_TO_PODCRAFT] = { podcraft_scrn, NULL, NULL },
     [GO_TO_ALBUM_COVERS_TRACKS] = { browser, (void*)GO_TO_ALBUM_COVERS_TRACKS, &tagcache_menu },
 /* One reserved slot per tagnavi.config root-menu tag-browse row (see
  * GO_TO_TAGNAVI_FIRST in root_menu.h); all share the same dispatch function
@@ -916,6 +924,8 @@ MENUITEM_RETURNVALUE(images_item, ID2P(LANG_IMAGES), GO_TO_IMAGES,
                         NULL, Icon_Font);
 MENUITEM_RETURNVALUE(spun_item, ID2P(LANG_SPUN), GO_TO_SPUN,
                         NULL, Icon_Audio);
+MENUITEM_RETURNVALUE(podcraft_item, ID2P(LANG_PODCRAFT), GO_TO_PODCRAFT,
+                        NULL, Icon_Plugin);
 
 /* Dynamic-text menu items for the reserved GO_TO_TAGNAVI_FIRST.. slots: the
  * displayed name/voice for slot N is fetched fresh from browser_db's parsed
@@ -1026,6 +1036,7 @@ static struct menu_table menu_table[] = {
     { "docs", &documents_item },
     { "images", &images_item },
     { "spun", &spun_item },
+    { "podcraft", &podcraft_item },
     { "playlists", &playlists },
     { "currentplaylist", &current_playlist },
     { "shortcuts", &shortcut_menu },
@@ -1076,7 +1087,7 @@ static void root_menu_apply_canonical_order(void)
     };
     static const struct menu_item_ex * const after_tagnavi[] = {
         &current_playlist, &playlists,
-        &documents_item, &images_item, &spun_item,
+        &documents_item, &images_item, &spun_item, &podcraft_item,
         &file_browser, &shortcut_menu,
         &menu_, &system_menu_,
     };
@@ -1674,6 +1685,8 @@ static int root_menu_setup_screens(void)
        reopens on the Music menu it was started from, not on a new game. */
     else if (new_screen == GO_TO_MUSIC_QUIZ)
         new_screen = GO_TO_DBBROWSER;
+    else if (new_screen == GO_TO_PODCRAFT)
+        new_screen = GO_TO_ROOT;
     else if (new_screen == GO_TO_PLUGIN)
     {
         if (global_status.last_screen == GO_TO_SHORTCUTMENU)
