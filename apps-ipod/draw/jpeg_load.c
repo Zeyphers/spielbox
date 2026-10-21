@@ -108,6 +108,7 @@ struct jpeg
     jpeg_pix_t *img_buf;
 
     int16_t quanttable[4][QUANT_TABLE_LENGTH];/* raw quantization tables 0-3 */
+    int16_t comp_quanttable[3][QUANT_TABLE_LENGTH]; /* per-component quantization tables */
 
     struct huffman_table hufftable[2]; /* Huffman tables  */
     struct derived_tbl dc_derived_tbls[2]; /* Huffman-LUTs */
@@ -1565,18 +1566,16 @@ INLINE void fix_huff_tables(struct jpeg *p_jpeg)
  */
 INLINE void fix_quant_tables(struct jpeg *p_jpeg)
 {
-    int shift, i, j;
+    int ci, j;
 
-    const int k = 2;
-
-    for (i = 0; i < k; i++)
+    for (ci = 0; ci < 3; ci++)
     {
-        shift = idct_tbl[p_jpeg->v_scale[i]].scale;
-        if (shift)
-        {
-            for (j = 0; j < 64; j++)
-                p_jpeg->quanttable[i][j] <<= shift;
-        }
+        int q_id = p_jpeg->frameheader[ci].quanttable_select;
+        if (q_id < 0 || q_id >= 4)
+            q_id = 0;
+        int shift = idct_tbl[p_jpeg->v_scale[!!ci]].scale;
+        for (j = 0; j < 64; j++)
+            p_jpeg->comp_quanttable[ci][j] = p_jpeg->quanttable[q_id][j] << shift;
     }
 }
 
@@ -1830,9 +1829,9 @@ static struct img_part *store_row_jpeg(void *jpeg_args)
                     p_jpeg->last_dc_val[ci] += s;
                     /* output it (assumes zag[0] = 0) */
                     block[0] = MULTIPLY16(p_jpeg->last_dc_val[ci],
-                        p_jpeg->quanttable[!!ci][0]);
+                        p_jpeg->comp_quanttable[ci][0]);
                     /* coefficient buffer must be cleared */
-                    MEMSET(block+1, 0, p_jpeg->zero_need[!!ci] * sizeof(int));
+                    MEMSET(block+1, 0, p_jpeg->zero_need[!!ci] * sizeof(block[0]));
                     /* Section F.2.2.2: decode the AC coefficients */
                     while(true)
                     {
@@ -1847,7 +1846,7 @@ static struct img_part *store_row_jpeg(void *jpeg_args)
                                 goto skip_rest;
                             r = get_bits(p_jpeg, s);
                             r = HUFF_EXTEND(r, s);
-                            r = MULTIPLY16(r, p_jpeg->quanttable[!!ci][k]);
+                            r = MULTIPLY16(r, p_jpeg->comp_quanttable[ci][k]);
                             block[zag[transpose ? k : k + 64]] = r ;
                         }
                         else
