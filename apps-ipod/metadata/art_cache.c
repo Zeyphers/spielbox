@@ -1151,6 +1151,71 @@ static bool aa_check_abort(void)
     return bg_task_should_stop(&art_cache_task);
 }
 
+/* Render every size of folder `dh` that is not on disk yet from `src`, largest
+ * first so a fast build has the big thumbnail to derive the smaller ones from.
+ * Sets *aborted and returns false if a USB/shutdown/DB-busy stop was hit. */
+static bool aa_generate_missing(const struct aa_src *src, unsigned int dh,
+                                void *workbuf, size_t worksz, bool *aborted)
+{
+    int order[ART_CACHE_NUM_SIZES];
+    int i, s;
+
+    aa_sizes_largest_first(order);
+
+    for (i = 0; i < ART_CACHE_NUM_SIZES; i++)
+    {
+        s = order[i];
+        aa_cache_path(aa_check_path, sizeof(aa_check_path), s, dh);
+        if (file_exists(aa_check_path))
+            continue;
+        /* Re-check right before a (potentially slow) decode so a USB
+         * connection is acknowledged with minimal delay. */
+        if (aa_check_abort() || tagcache_is_busy())
+        {
+            *aborted = true;
+            return false;
+        }
+        aa_cache_path(aa_out_path, sizeof(aa_out_path), s, dh);
+        aa_generate_size(src, s, dh, aa_out_path, workbuf, worksz);
+        yield();
+    }
+    return true;
+}
+
+/* Cache a folder with no cover image from the JPEG embedded in `probe_path`'s
+ * tags, so an album's cover shows before any of it has played. An artist
+ * folder's synthetic probe is no track and finds none. Stamped EMBEDDED, so
+ * folder art added later replaces it. */
+static bool aa_cache_embedded(const char *probe_path, unsigned int dh,
+                              struct aa_stamp *slot,
+                              void *workbuf, size_t worksz, bool *aborted)
+{
+    struct aa_src src;
+
+    if (aa_thumbs_exist(dh))
+    {
+        slot->stamp = AA_STAMP_EMBEDDED;
+        return true;
+    }
+    if (aa_check_abort() || tagcache_is_busy())
+    {
+        *aborted = true;
+        return false;
+    }
+    if (!get_metadata_ex(&aa_id3, -1, probe_path, METADATA_EXCLUDE_ID3_PATH)
+        || !aa_id3.has_embedded_albumart
+        || (aa_id3.albumart.type & AA_CLEAR_FLAGS_MASK) != AA_TYPE_JPG)
+        return false;
+
+    src.path = probe_path;
+    src.emb_pos = aa_id3.albumart.pos;
+    src.emb_size = aa_id3.albumart.size;
+    src.emb_flags = aa_id3.albumart.type;
+
+    slot->stamp = AA_STAMP_EMBEDDED;
+    return aa_generate_missing(&src, dh, workbuf, worksz, aborted);
+}
+
 /* Whether this pass looks up every folder's image. Off the directory cache
  * that reads the disk for every folder, so only Update and Rebuild do it
  * there; a pass the library starts takes a stamped folder with every size
@@ -1170,7 +1235,6 @@ static bool aa_cache_dir(const char *probe_path, unsigned int dh,
                          struct aa_stamp *slot,
                          void *workbuf, size_t worksz, bool *aborted)
 {
-    int s;
     bool all_exist = true;
     unsigned int stamp;
 
@@ -1184,9 +1248,6 @@ static bool aa_cache_dir(const char *probe_path, unsigned int dh,
     if (!search_albumart_files(&aa_id3, "", aa_artpath, sizeof(aa_artpath))
         || !aa_art_is_folders(probe_path, aa_artpath))
     {
-        /* Embedded art has no file here, and is art all the same */
-        if (slot->stamp == AA_STAMP_EMBEDDED)
-            return aa_thumbs_exist(dh);
         /* The image these thumbnails were made from has been deleted.
          * Unstamped thumbnails never came from a file here to lose. */
         if (slot->stamp > AA_STAMP_EMBEDDED)
@@ -1194,7 +1255,9 @@ static bool aa_cache_dir(const char *probe_path, unsigned int dh,
             aa_remove_thumbs(dh);
             slot->stamp = AA_STAMP_NONE;
         }
-        return false;   /* no cover art in this folder */
+        /* Embedded art has no file here, and is art all the same */
+        return aa_cache_embedded(probe_path, dh, slot, workbuf, worksz,
+                                 aborted);
     }
 
     stamp = aa_art_stamp(aa_artpath);
@@ -1217,31 +1280,8 @@ static bool aa_cache_dir(const char *probe_path, unsigned int dh,
         return true;
 
     struct aa_src src = { aa_artpath, -1, 0, 0 };  /* folder image on disk */
-    int order[ART_CACHE_NUM_SIZES];
-    int i;
 
-    /* Largest first, so a fast build has the big thumbnail on disk to derive
-     * the smaller ones from. */
-    aa_sizes_largest_first(order);
-
-    for (i = 0; i < ART_CACHE_NUM_SIZES; i++)
-    {
-        s = order[i];
-        aa_cache_path(aa_check_path, sizeof(aa_check_path), s, dh);
-        if (file_exists(aa_check_path))
-            continue;
-        /* Re-check right before a (potentially slow) decode so a USB
-         * connection is acknowledged with minimal delay. */
-        if (aa_check_abort() || tagcache_is_busy())
-        {
-            *aborted = true;
-            return false;
-        }
-        aa_cache_path(aa_out_path, sizeof(aa_out_path), s, dh);
-        aa_generate_size(&src, s, dh, aa_out_path, workbuf, worksz);
-        yield();
-    }
-    return true;
+    return aa_generate_missing(&src, dh, workbuf, worksz, aborted);
 }
 
 /* One full generation pass: walk every track filename, dedup by directory,
