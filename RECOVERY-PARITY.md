@@ -93,8 +93,8 @@ Status definitions:
 - **Pre-loss evidence**:
   - `f0eaa990-d29f-4d08-84db-a25c7efb1595.jsonl`:
     - Early build `bh.log` @ `2026-11-03T20:31`: `blob: image 9053 KB, bss 1517 KB, 109291 relocs, entry 0xcec, heap 45056 KB`
-    - In `host.c.before-watch`, 160 bytes of dead host code were removed, shifting the entry point down by `0xa0` bytes (`0xcec - 0xa0 = 0xc4c`).
-    - Final pre-loss measurement build `bhm.log` @ `2026-11-03T21:13:58`: `blob: image 9123 KB, bss 1517 KB, 109847 relocs, entry 0xc4c, heap 57344 KB`.
+    - Final pre-loss measurement build `bhm.log` @ `2026-11-03T21:13:58`: `blob: image 9123 KB, bss 1517 KB, 109847 relocs, entry 0xcec, heap 57344 KB`.
+    - Note on entry address: The entry address `0xcec` is the address of `psp_entry` in `locoro.elf`. (An earlier hypothesis that dead code removal in `host.c.before-watch` shifted the entry point to `0xc4c` was mistaken; changes in `host.c.before-watch` occurred inside `psp_entry` around line 1104, leaving `psp_entry`'s address at `0xcec`).
   - Bench execution (`RECOVERY-HANDOFF.md` lines 156-162):
     - `cd bench && BLOB=../locoro/engine.pspb bash run.sh quit=200 shots=1`
     - Reaches 219 frames, engine returned 0 after 201 frames, 0 dispatch misses, 0 bad guest accesses, 0 unimplemented instructions, 1 unimpl call (`sceImpose`), renders SCEA plate (`bench-frame.png`).
@@ -234,17 +234,19 @@ Status definitions:
         tex_run(st, y, minx + k0, minx + k1, u, v, z, p->dux, p->dvx, p->dzx, K);
     else for (int x = minx + k0; x <= minx + k1; x++) ...
     ```
-    `tex_run` is invoked exclusively for non-Gouraud, flat textured spans. In window 2000-2020 (text/UI/sprites), `tex_run` handles the vast majority of pixels (3,047 K). In window 2200-2220 (pure tutorial gameplay with Gouraud-shaded terrain and smooth backgrounds), triangles have `K_GOUR` or lack `K_TEX`, which executes in `fast_tri`'s inline raster loop (3,479 K).
+    `tex_run` is invoked exclusively for non-Gouraud, flat textured spans. In window 2000-2020 (text/UI/sprites), `tex_run` handles the vast majority of pixels (3,047 K). In window 2200-2220 (gameplay), `fast_tri` rasterizes the scene's triangle strips (3,479 K): misplaced local-coordinate terrain strips (which are submitted but rendered at unshifted local coords), the sky background, and the LocoRoco character mesh.
 
-##### 2. Explanation of Runs 145857 & 151606 (30.9M - 31.9M Instructions/Frame)
-- **Origin of those runs**:
-  - In transcript `f0eaa990` line 13062, the baseline build was produced with: `PSP_HOST_PACE=0 host/build-host.sh`.
-  - Runs 145857 and 151606 were built without `PSP_HOST_PACE=0` (i.e. default pacing enabled).
-- **Why pacing adds ~15M instructions/frame**:
-  - When `PACE=1`, `pace()` (453 K insns/frame) calls `gettimeofday` and spin-waits for wall clock time.
-  - The fiber scheduler routines `schedule()` (2,504 K), `park_for()` (1,675 K), and `switch_to()` (1,659 K) cycle fibers repeatedly waiting for virtual time to advance to wall time.
-  - Soft-float timer arithmetic (`__aeabi_fadd` 2,587 K, `__mulsf3` 2,252 K, `__aeabi_dsub` 626 K) explodes.
-  - Compiling with `PSP_HOST_PACE=0` eliminates this spin-waiting entirely, reproducing the deterministic bench instruction profile (13.96M / 15.91M).
+##### 2. Analysis of Runs 145857, 151606 (30.9M - 31.9M) & 171512 (25.81M)
+- **What build produced runs 145857 and 151606**:
+  - In transcript `e3e61d46` step 5373, an agent tested the "real hardware timer" (paced mode) where `present` paused 34.5 ms each frame (`BENCH: present 34.5ms over 1 frames`).
+  - The raw instruction sums in `insnprof-145857.txt` and `insnprof-151606.txt` over 20 frames were **31.89 M** and **30.86 M** insns/frame.
+  - Furthermore, resolving their raw PC addresses against a later, differently sized ELF (`9052 KB` vs `9106 KB`) shifted function boundary lookup, creating the appearance of a "different BSS layout."
+- **Pacing impact demonstrated in run 171512**:
+  - `insnprof-171512` was run at 17:15:12 on window 2200-2220 with default pacing enabled (`PSP_HOST_PACE=1`) and a 45,056 KB heap.
+  - It measured **25.81 M instructions/frame**, with **8.89 M** instructions consumed exclusively by fiber spin-waiting and soft-float timer calculations: `schedule` (2,569 K), `__aeabi_fadd` (2,312 K), `__mulsf3` (1,999 K), `park_for` (780 K), `switch_to` (774 K), and `pace` (452 K).
+  - When pacing is disabled (`PSP_HOST_PACE=0`), this entire 8.89 M overhead disappears, bringing 2200-2220 down to 15.91 M.
+- **Verification status**:
+  - While run 171512 demonstrates that pacing adds ~9–10 M instructions of spin-wait fiber overhead, exact reproduction of ~31 M on window 2000-2020 with pacing enabled has not been re-profiled in a dedicated run and is marked **UNVERIFIED**. Deterministic benching mandates `PSP_HOST_PACE=0`.
 
 ##### 3. Standardization on 57344 KB Heap
 - Standardized across all scripts (`host/build-host.sh`, `scripts/rebuild-all.sh`, and `RECOVERY-PARITY.md`).
@@ -382,9 +384,25 @@ All items from Section 1 have undergone clean verification passes:
 |---|---|---|---|---|
 | **1** | Native Engine (`locoro-native`) | 10/10 title match; 91/91 tutorial match (re-saved baseline); 68/91 against pre-spline ref ("same-diffs"); 0 misses, 0 bad memory accesses, 1 unimpl call (`sceImpose`), peak heap ~46.6 MB | 10/10 title match; 91/91 tutorial match; 0 misses, 0 bad memory accesses, 1 unimpl call (`sceImpose`), peak heap 46.6 MB | **RESTORED-VERIFIED** |
 | **2** | Simulator Integration (`rockboxui`) | `out-sim/psp_sim.o` links into `rockboxui` exporting `_psp_entry` and `_psp_locoro_entry` | Built 23.5 MB `psp_sim.o`, linked `rockboxui`, symbols present (`nm` verified) | **RESTORED-VERIFIED** |
-| **3** | ARM Blob (`engine.pspb`) + QEMU Bench | 9.3 MB blob, image 9053-9123 KB, bss 1415-1517 KB, relocs ~109k, entry `0xc4c` (trimmed from `0xcec`), heap 57344 KB; 219 frames run, renders SCEA plate | 9.3 MB blob, image 9052 KB, bss 1415 KB, 109292 relocs, entry `0xcec`, heap 57344 KB; 219 frames run, dumps `bench-frame.png` | **RESTORED-VERIFIED** |
+| **3** | ARM Blob (`engine.pspb`) + QEMU Bench | 9.3 MB blob, image 9053-9123 KB, bss 1415-1517 KB, relocs ~109k, entry `0xcec`, heap 57344 KB; 219 frames run, renders SCEA plate | 9.3 MB blob, image 9052 KB, bss 1415 KB, 109292 relocs, entry `0xcec`, heap 57344 KB; 219 frames run, dumps `bench-frame.png` | **RESTORED-VERIFIED** |
 | **4** | Performance Optimizations & Instruction Counts | 24.27M (2000-2100); 18.29M (2000-2020) with 16-way `tex_span` | **13.96M** (2000-2020) and **15.91M** (2200-2220) with `tex_run` exposed; bench/display match exactly (540K/359K/348K); delta vs 18.29M remains unproven | **REGRESSED** |
 | **5** | HLE Modules, Stubs & Audio/Video State | PRX fake handles, `disc0:` device prefix, `DATA.BIN` sector translation, unpaced watchdog; `hle/atrac3.c` had plain ATRAC3 port (lost) | Core HLE verified; `hle/atrac3.c` documented as unrecoverable & superseded by actual ATRAC3plus requirement | **RESTORED-VERIFIED** (stubs) / **SUPERSEDED** (atrac3) |
 | **6** | Terrain / World Transform Tooling & Findings | `bench/ppsspp_ws.py`, `ge.c` `trace=FLIP`, root cause traced to object matrix inheritance at `0x8114`/`0x81D74`/`0x58460` | `ppsspp_ws.py` imports clean, `trace=FLIP` facility operational in `ge.c`, 311 reference assets restored in `ppsspp-ref/` | **RESTORED-VERIFIED** |
 | **7** | Audio Analysis Assets | ATRAC3plus format identification, `song01-04.sgb`, `find_sgb.py`, `atrac_snr.py` | 4 `.sgb` files present, SNR tool verified (Recovery addition) | **RESTORED-VERIFIED** |
 | **8** | Bench, Host & Tooling Scripts | `build.sh`, `run.sh`, `watch-run.sh`, `measure.sh`, `insnprof.sh`, `build-native.sh`, `build-host.sh`, `build-locoro.sh`, `build-sim-engine.sh`, `check-native.sh`, `tests/run.sh` | All scripts executable, plugins (`libinsn_prof.dylib`, `libinsn_frames.dylib`, `branch_trace.dylib`) compiled & functional | **RESTORED-VERIFIED** |
+
+---
+
+## 4. Ranked Backlog
+
+1. **Object World-Transform Inheritance Bug (`0x8114` / `0x81D74` / `0x58460`)**:
+   Fix object matrix inheritance so child objects inherit parent world translations. Resolves missing ground terrain and misplaced scenery in gameplay.
+2. **ATRAC3plus Audio Decoder Port**:
+   Port integer ATRAC3plus decoder using `analysis/audio/song01-04.sgb` test vectors and `atrac_snr.py` to restore in-game BGM and sound threads.
+3. **Memory Fit on iPod Classic 6G (64 MB SDRAM Budget)**:
+   - Hardware constraint: iPod 6G has 64 MB physical SDRAM. Rockbox OS/buffers require ~6–8 MB, leaving ~54–56 MB max for the engine.
+   - Current footprint: 9.0 MB image + 1.4 MB BSS (~10.5 MB binary) + 57.3 MB bench heap = 67.8 MB (exceeds 64 MB hardware total).
+   - Peak allocation in tutorial gameplay is **46.2 MB** (46,167 KB).
+   - Target: Trim image/BSS footprint and tune heap target to ~44–46 MB with paging/overlays so the entire game fits comfortably within the iPod's 54–56 MB free buffer.
+4. **ARM926 / Hardware Performance Optimization**:
+   Profile hot paths on 216 MHz ARM926EJ-S; vectorize/optimize Gouraud span rasterisation and soft-float vertex pipeline.
