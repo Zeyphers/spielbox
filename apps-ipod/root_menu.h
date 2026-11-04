@@ -122,6 +122,12 @@ enum {
     GO_TO_MUSIC_QUIZ,
     /* PodCraft (games/craft/). */
     GO_TO_PODCRAFT,
+    /* N64 Games (games/n64/). */
+    GO_TO_N64,
+    /* PS1 Games (games/ps1/). */
+    GO_TO_PS1,
+    /* Games section (games/games_menu.c). */
+    GO_TO_GAMES,
 };
 extern struct menu_item_ex root_menu_;
 

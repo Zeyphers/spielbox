@@ -63,7 +63,10 @@ enum current_activity {
     ACTIVITY_LISTENPROGRESS,
     ACTIVITY_BOOKSHELF,
     ACTIVITY_MUSICQUIZ,
-    ACTIVITY_PODCRAFT
+    ACTIVITY_PODCRAFT,
+    ACTIVITY_N64,
+    ACTIVITY_PS1,
+    ACTIVITY_GAMES
 };
 
 /* custom string representation of activity */

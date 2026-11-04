@@ -363,7 +363,7 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
              viewport;
              viewport = SKINOFFSETTOPTR(get_skin_buffer(wps.data), viewport->next))
         {
-            int original_x, original_y;
+            int original_x, original_y, original_width;
             skin_viewport = SKINOFFSETTOPTR(get_skin_buffer(wps.data), viewport->data);
             char *viewport_label = NULL;
             if (skin_viewport)
@@ -385,6 +385,7 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
             }
             original_x = skin_viewport->vp.x;
             original_y = skin_viewport->vp.y;
+            original_width = skin_viewport->vp.width;
             if (listcfg[screen]->tile)
             {
                 int cols = (parent->width / listcfg[screen]->width);
@@ -404,6 +405,35 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
                  * height and positions its elements within the row (e.g. a cover
                  * on the left and the name bar centred beside it), rather than
                  * stretching to fill a taller row. */
+            }
+            /* A parent narrower than the skin's rows clips them at its right
+             * edge, so a screen can keep the rest of the UI viewport for
+             * itself (the PS1 list's cover). A viewport wholly past the edge
+             * is not drawn. */
+            if (skin_viewport->vp.x + skin_viewport->vp.width
+                > parent->x + parent->width)
+                skin_viewport->vp.width =
+                    parent->x + parent->width - skin_viewport->vp.x;
+            if (skin_viewport->vp.width <= 0)
+            {
+                skin_viewport->vp.x = original_x;
+                skin_viewport->vp.y = original_y;
+                skin_viewport->vp.width = original_width;
+                continue;
+            }
+            /* A row's own font must survive skin_render_viewport(), which
+             * puts a viewport on the UI font when parsed_fontid is 1. */
+            int original_font = skin_viewport->vp.font;
+            int original_fontid = skin_viewport->parsed_fontid;
+            if (list->callback_get_item_font)
+            {
+                int f = list->callback_get_item_font(current_drawing_line,
+                                                     list->data);
+                if (f >= 0)
+                {
+                    skin_viewport->vp.font = f;
+                    skin_viewport->parsed_fontid = -1;
+                }
             }
             display->set_viewport(&skin_viewport->vp);
             /* Dynamic colors: resolve from stored originals */
@@ -440,6 +470,8 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
                 skin_render_viewport(first, &wps, skin_viewport,
                                      SKIN_REFRESH_ALL);
             wps_display_images(&wps, &skin_viewport->vp);
+            skin_viewport->vp.font = original_font;
+            skin_viewport->parsed_fontid = original_fontid;
             /* force disableing scroll because it breaks later */
             if (!is_selected)
             {
@@ -448,6 +480,7 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
                 display->scroll_stop_viewport(&skin_viewport->vp);
                 skin_viewport->vp.x = original_x;
                 skin_viewport->vp.y = original_y;
+                skin_viewport->vp.width = original_width;
             }
         }
         row_top += row_height;

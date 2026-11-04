@@ -403,7 +403,15 @@ void list_draw(struct screen *display, struct gui_synclist *list)
         list_info.dsp_text = entry_name;
         list_info.item_offset = item_offset;
 
-        callback_draw_item(&list_info);
+        {
+            int font = list_text_vp->font;
+            int f = list->callback_get_item_font ?
+                        list->callback_get_item_font(i, list->data) : -1;
+            if (f >= 0)
+                list_text_vp->font = f;
+            callback_draw_item(&list_info);
+            list_text_vp->font = font;
+        }
         y += linedes.height;
     }
     parent->fg_pattern = dc_saved_list_fg;

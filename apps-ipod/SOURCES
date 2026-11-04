@@ -192,6 +192,21 @@ games/craft/craft_render.c
 games/craft/craft_tex.c
 games/craft/craft_ui.c
 games/craft/craft_world.c
+games/n64/n64.c
+games/n64/n64_rom.c
+games/n64/n64_blob.c
+games/n64/n64_api.c
+games/ps1/ps1.c
+games/ps1/ps1_disc.c
+#ifndef SIMULATOR
+games/ps1/ps1_blob.c
+games/ps1/ps1_imports.S
+#endif
+games/psp/psp.c
+games/psp/psp_iso.c
+games/psp/psp_blob.c
+games/psp/psp_api.c
+games/games_menu.c
 
 screens/settings/display_settings.c
 screens/settings/eq_settings.c
@@ -370,5 +385,6 @@ sim/shim-board.c
 sim/shim-buffer.c
 sim/shim-dircache.c
 sim/shim-fs.c
+sim/shim-games.c
 sim/shim-usb.c
 #endif

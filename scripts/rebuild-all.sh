@@ -108,3 +108,4 @@ echo "=== 10. Syncing safe recovery backup ==="
 sync_backup
 
 echo "=== All deliverables rebuilt and verified successfully ==="
+

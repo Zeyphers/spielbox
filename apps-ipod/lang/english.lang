@@ -22743,3 +22743,73 @@
     *: "Pod Craft"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_N64_GAMES
+  desc: games menu item listing the N64 cartridge images
+  user: core
+  <source>
+    *: "Nintendo 64"
+  </source>
+  <dest>
+    *: "Nintendo 64"
+  </dest>
+  <voice>
+    *: "Nintendo 64"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PS1_GAMES
+  desc: games menu item listing the PS1 disc images
+  user: core
+  <source>
+    *: "PlayStation 1"
+  </source>
+  <dest>
+    *: "PlayStation 1"
+  </dest>
+  <voice>
+    *: "Play Station 1"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PSP_GAMES
+  desc: games menu item listing the PSP disc images
+  user: core
+  <source>
+    *: "PlayStation Portable"
+  </source>
+  <dest>
+    *: "PlayStation Portable"
+  </dest>
+  <voice>
+    *: "Play Station Portable"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NATIVE_GAMES
+  desc: games menu item listing native games
+  user: core
+  <source>
+    *: "Native"
+  </source>
+  <dest>
+    *: "Native"
+  </dest>
+  <voice>
+    *: "Native"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_GAMES
+  desc: main menu item for all games
+  user: core
+  <source>
+    *: "Games"
+  </source>
+  <dest>
+    *: "Games"
+  </dest>
+  <voice>
+    *: "Games"
+  </voice>
+</phrase>

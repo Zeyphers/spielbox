@@ -14,4 +14,7 @@
 podboxnoart.bmp
 #endif
 
+/* PodCraft's cover in the Games menu */
+podcraftbox.bmp
+
 #endif /* BOOTLOADER */

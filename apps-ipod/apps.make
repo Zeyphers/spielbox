@@ -90,3 +90,13 @@ $(BUILDDIR)/about.raw about.raw: $(DOCSDIR)/podbox/ABOUT
 $(APPSBUILDDIR)/screens/system/about.o: $(BUILDDIR)/about.raw
 
 ASMDEFS_SRC += $(APPSDIR)/system/core_asmdefs.c
+
+# Optional hook for private N64 engines (simulator link only)
+-include $(ROOTDIR)/.build/n64/sm64/build/hook.make
+
+# Optional hook for private PS1 games (Silent Hill, etc.)
+-include $(ROOTDIR)/.build/ps1/sh1/build/hook.make
+
+# Optional hook for the private PSP engine (simulator link only)
+-include $(ROOTDIR)/.build/psp/hook.make
+

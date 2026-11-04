@@ -133,6 +133,11 @@ typedef int list_speak_item(int selected_item, void * data);
  *          selected item, negative value for default coloring.
  */
 typedef int list_get_color(int selected_item, void * data);
+/*
+ * Font callback
+ *  Returns the font id to draw the item in, negative for the list's own.
+ */
+typedef int list_get_font(int selected_item, void * data);
 
 struct list_selection_color
 {
@@ -197,6 +202,7 @@ struct gui_synclist
 
     int title_color;
     list_get_color *callback_get_item_color;
+    list_get_font *callback_get_item_font;
     struct list_selection_color *selection_color;
     struct viewport *parent[NB_SCREENS];
 
@@ -223,6 +229,7 @@ int list_item_height(struct gui_synclist *list, enum screen_type screen);
 extern void gui_synclist_set_voice_callback(struct gui_synclist * lists, list_speak_item voice_callback);
 extern void gui_synclist_set_viewport_defaults(struct viewport *vp, enum screen_type screen);
 extern void gui_synclist_set_color_callback(struct gui_synclist * lists, list_get_color color_callback);
+extern void gui_synclist_set_font_callback(struct gui_synclist * lists, list_get_font font_callback);
 extern void gui_synclist_set_sel_color(struct gui_synclist * lists, struct list_selection_color *list_sel_color);
 extern void gui_synclist_speak_item(struct gui_synclist * lists);
 extern int gui_synclist_get_nb_items(struct gui_synclist * lists);

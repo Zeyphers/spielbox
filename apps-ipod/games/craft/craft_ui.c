@@ -26,6 +26,7 @@
 #include "games/craft/craft_world.h"
 #include "games/craft/craft_block.h"
 #include "games/craft/craft_recipe.h"
+#include "games/craft/craft_logo.h"
 
 enum
 {
@@ -138,11 +139,27 @@ static void title(const char *s, int y)
     hud_big_text((LCD_WIDTH - w) / 2, y, s, cr_rgb(255, 255, 255), 2);
 }
 
+/* The PodCraft logo, centred, its top edge at y. */
+static void logo(int y)
+{
+    const uint16_t *c = logo_rgb;
+    const uint8_t *a = logo_alpha;
+    int x0 = (LCD_WIDTH - LOGO_W) / 2, i, j;
+
+    for (j = 0; j < LOGO_H; j++)
+    {
+        fb_data *row = FBADDR(x0, y + j);
+        for (i = 0; i < LOGO_W; i++, c++, a++)
+            if (*a)
+                row[i] = *a >= 32 ? *c : cr_mix565(row[i], *c, *a);
+    }
+}
+
 /** lists **/
 
 struct ui_list
 {
-    const char *title;
+    const char *title;      /* NULL: the logo instead */
     int count;
     int sel;
     void (*text)(int i, char *buf, int len);
@@ -178,7 +195,10 @@ static int list_run(struct ui_list *l)
             draw_backdrop();
         else
             draw_dirt();
-        title(l->title, 12);
+        if (l->title)
+            title(l->title, 12);
+        else
+            logo(2);
         lcd_setfont(FONT_UI);
 
         for (i = top; i < l->count && i < top + rows; i++)
@@ -922,7 +942,6 @@ int ui_title(bool can_continue, bool large_ok)
     title_rows[title_n++] = 4;
 
     memset(&l, 0, sizeof(l));
-    l.title = "PODCRAFT";
     l.count = title_n;
     l.text = title_text;
     l.footer = title_footer;
@@ -968,7 +987,7 @@ void ui_progress(const char *what, int pct)
     int w = 200, x = (LCD_WIDTH - w) / 2, y = 130;
 
     draw_dirt();
-    title("PODCRAFT", 50);
+    logo(50);
     lcd_setfont(FONT_UI);
     snprintf(buf, sizeof(buf), "%s...", what);
     hud_text_center(100, buf, 0xffff);

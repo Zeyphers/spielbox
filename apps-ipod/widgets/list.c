@@ -278,6 +278,7 @@ void gui_synclist_init(struct gui_synclist * gui_list,
 
     gui_list->title_color = -1;
     gui_list->callback_get_item_color = NULL;
+    gui_list->callback_get_item_font = NULL;
     gui_list->selection_color = NULL;
 }
 
@@ -681,6 +682,12 @@ void gui_synclist_set_color_callback(struct gui_synclist * lists,
                                      list_get_color color_callback)
 {
     lists->callback_get_item_color = color_callback;
+}
+
+void gui_synclist_set_font_callback(struct gui_synclist * lists,
+                                    list_get_font font_callback)
+{
+    lists->callback_get_item_font = font_callback;
 }
 
 void gui_synclist_set_sel_color(struct gui_synclist * lists,

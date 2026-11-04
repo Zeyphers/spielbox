@@ -58,6 +58,9 @@
 #include "screens/browse/book_shelf.h"
 #include "games/quiz/quiz.h"
 #include "games/craft/craft.h"
+#include "games/n64/n64.h"
+#include "games/ps1/ps1.h"
+#include "games/games_menu.h"
 #include "screens/browse/featured_artists.h"
 #include "screens/browse/browser_flat.h"
 #include "speech/language.h"
@@ -778,6 +781,24 @@ static int podcraft_scrn(void* param)
     return podcraft_screen();
 }
 
+static int n64_scrn(void* param)
+{
+    (void)param;
+    return n64_screen();
+}
+
+static int ps1_scrn(void* param)
+{
+    (void)param;
+    return ps1_screen();
+}
+
+static int games_scrn(void* param)
+{
+    (void)param;
+    return games_screen();
+}
+
 static int music_quiz_scrn(void* param)
 {
     (void)param;
@@ -844,6 +865,9 @@ static const struct root_items items[] = {
     [GO_TO_SPUN] = { playback_viewer_scrn, NULL, NULL },
     [GO_TO_MUSIC_QUIZ] = { music_quiz_scrn, NULL, &tagcache_menu },
     [GO_TO_PODCRAFT] = { podcraft_scrn, NULL, NULL },
+    [GO_TO_N64] = { n64_scrn, NULL, NULL },
+    [GO_TO_PS1] = { ps1_scrn, NULL, NULL },
+    [GO_TO_GAMES] = { games_scrn, NULL, NULL },
     [GO_TO_ALBUM_COVERS_TRACKS] = { browser, (void*)GO_TO_ALBUM_COVERS_TRACKS, &tagcache_menu },
 /* One reserved slot per tagnavi.config root-menu tag-browse row (see
  * GO_TO_TAGNAVI_FIRST in root_menu.h); all share the same dispatch function
@@ -924,7 +948,7 @@ MENUITEM_RETURNVALUE(images_item, ID2P(LANG_IMAGES), GO_TO_IMAGES,
                         NULL, Icon_Font);
 MENUITEM_RETURNVALUE(spun_item, ID2P(LANG_SPUN), GO_TO_SPUN,
                         NULL, Icon_Audio);
-MENUITEM_RETURNVALUE(podcraft_item, ID2P(LANG_PODCRAFT), GO_TO_PODCRAFT,
+MENUITEM_RETURNVALUE(games_item, ID2P(LANG_GAMES), GO_TO_GAMES,
                         NULL, Icon_Plugin);
 
 /* Dynamic-text menu items for the reserved GO_TO_TAGNAVI_FIRST.. slots: the
@@ -1036,7 +1060,7 @@ static struct menu_table menu_table[] = {
     { "docs", &documents_item },
     { "images", &images_item },
     { "spun", &spun_item },
-    { "podcraft", &podcraft_item },
+    { "games", &games_item },
     { "playlists", &playlists },
     { "currentplaylist", &current_playlist },
     { "shortcuts", &shortcut_menu },
@@ -1087,7 +1111,7 @@ static void root_menu_apply_canonical_order(void)
     };
     static const struct menu_item_ex * const after_tagnavi[] = {
         &current_playlist, &playlists,
-        &documents_item, &images_item, &spun_item, &podcraft_item,
+        &documents_item, &images_item, &spun_item, &games_item,
         &file_browser, &shortcut_menu,
         &menu_, &system_menu_,
     };
@@ -1671,10 +1695,19 @@ static void ignore_back_button_stub(bool ignore)
 static int root_menu_setup_screens(void)
 {
     int new_screen = next_screen;
-    if (global_settings.start_in_screen == 0)
-        new_screen = global_status.last_screen;
+#ifdef SIMULATOR
+    if (getenv("ROCKBOX_AUTO_N64"))
+        new_screen = GO_TO_N64;
+    else if (getenv("ROCKBOX_AUTO_GAMES"))
+        new_screen = GO_TO_GAMES;
     else
-        new_screen = global_settings.start_in_screen - 2;
+#endif
+    {
+        if (global_settings.start_in_screen == 0)
+            new_screen = global_status.last_screen;
+        else
+            new_screen = global_settings.start_in_screen - 2;
+    }
 
     /* A saved index can outlive the screen it named -- this fork removes root
        entries -- and an unlisted items[] slot is a NULL function pointer that
@@ -1685,8 +1718,13 @@ static int root_menu_setup_screens(void)
        reopens on the Music menu it was started from, not on a new game. */
     else if (new_screen == GO_TO_MUSIC_QUIZ)
         new_screen = GO_TO_DBBROWSER;
-    else if (new_screen == GO_TO_PODCRAFT)
+#ifdef SIMULATOR
+    else if (!getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES))
         new_screen = GO_TO_ROOT;
+#else
+    else if (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES)
+        new_screen = GO_TO_ROOT;
+#endif
     else if (new_screen == GO_TO_PLUGIN)
     {
         if (global_status.last_screen == GO_TO_SHORTCUTMENU)
