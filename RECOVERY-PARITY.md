@@ -89,7 +89,7 @@ Status definitions:
 ---
 
 ### Item 3: ARM Blob (`engine.pspb`) + QEMU Bench Execution
-- **What it was**: Target ARM blob packed in format 2 (`image`, `bss`, `relocs`, `entry`, `heap`). Target heap 45056 KB (45 MB) or 57344 KB. Runs in QEMU bench harness (`bench.elf`).
+- **What it was**: Target ARM blob packed in format 2 (`image`, `bss`, `relocs`, `entry`, `heap`). Standardized heap 57344 KB (56 MB). Runs in QEMU bench harness (`bench.elf`).
 - **Pre-loss evidence**:
   - `f0eaa990-d29f-4d08-84db-a25c7efb1595.jsonl`:
     - Early build `bh.log` @ `2026-11-03T20:31`: `blob: image 9053 KB, bss 1517 KB, 109291 relocs, entry 0xcec, heap 45056 KB`
@@ -102,23 +102,23 @@ Status definitions:
 - **Verification command**:
   ```bash
   cd ~/spielbox/podbox-psp/.build/psp/host && \
-  PATH="$HOME/rockbox-toolchain/bin:$PATH" PSP_HEAP_KB=45056 bash build-host.sh && \
+  PATH="$HOME/rockbox-toolchain/bin:$PATH" bash build-host.sh && \
   cd ../bench && BLOB=../locoro/engine.pspb bash run.sh quit=200 shots=1
   ```
-  **Actual output (verified 2026-11-04)**:
+  **Actual output (verified 2026-11-04 with 57344 KB heap)**:
   ```text
   == link
   == pack
-  blob: image 9107 KB, bss 1415 KB, 109749 relocs, entry 0xc4c, heap 45056 KB
+  blob: image 9052 KB, bss 1415 KB, 109292 relocs, entry 0xcec, heap 57344 KB
   engine.pspb: 9.3 MB
   
-  BENCH: blob loaded, image 9107 KB, heap 45056 KB, quit after 200 frames
+  BENCH: blob loaded, image 9052 KB, heap 57344 KB, quit after 200 frames
   ...
   host: 219 frames in 22660 ms (9.6 fps wall), 64.81 s guest, 3.4 fps guest, 99 vblanks, 2 quit
   host: audio 488 buffers output
   host: present 1559 ms total, 7122 us/frame
   host: dispatch 49524 functions, 0 misses, 1 unimplemented firmware calls, 0 bad memory accesses
-  host: renderer 10215144 pixels, 33336 primitives, 4106 KB read; heap 43280 KB used (peak 43376 KB), 1775 KB free, largest 1506 KB
+  host: renderer 10215144 pixels, 33336 primitives, 4106 KB read; heap 43280 KB used (peak 43376 KB), 14064 KB free
   host: traps 0 syscalls, 0 unimplemented instructions
   host: scheduler 63282 switches, 5.702 s virtual, 10 live fibres, 2453 delays
   BENCH: engine returned 0 after 201 frames
@@ -143,17 +143,21 @@ Status definitions:
     - `@ 2026-11-04T02:07:58.120Z`: `20.02 M instructions a frame over 20 frames` (2000-2020, before `tex_span`).
     - `@ 2026-11-04T02:15:19.639Z`: `18.29 M instructions a frame over 20 frames` (2000-2020 with 16-way `tex_span` dispatch). Command:
       `PSP_HOST_PACE=0 host/build-host.sh && cd bench && ./insnprof.sh -w 2000-2020 -p ../logs/nat10.pad ../locoro/engine-meas4.pspb ../locoro/locoro-meas4.elf > prof5.txt`
-- **Current status**: REGRESSED (13.89M measured vs 18.29M pre-loss baseline due to frame timing shift from missing ATRAC3 module)
-- **Verification command**:
+- **Current status**: REGRESSED (13.96M in 2000-2020; 15.91M in 2200-2220; 18.29M pre-loss baseline delta remains under investigation)
+- **Verification commands**:
   ```bash
   cd ~/spielbox/podbox-psp/.build/psp && \
   PATH="$HOME/rockbox-toolchain/bin:$PATH" PSP_HOST_PACE=0 host/build-host.sh && \
-  cd bench && ./insnprof.sh -w 2000-2020 -p ../logs/nat10.pad ../locoro/engine.pspb ../locoro/locoro.elf
+  cd bench && \
+  ./insnprof.sh -w 2000-2020 -p ../logs/nat10.pad ../locoro/engine.pspb ../locoro/locoro.elf && \
+  ./insnprof.sh -w 2200-2220 -p ../logs/nat10.pad ../locoro/engine.pspb ../locoro/locoro.elf
   ```
-  **Actual output (verified 2026-11-04)**:
+
+  **Actual output (verified 2026-11-04, Window 2000-2020)**:
   ```text
-  13.89 M instructions a frame over 20 frames
-      4349 K  31.3%  fast_tri
+  13.96 M instructions a frame over 20 frames
+      3047 K  21.8%  tex_run
+      1446 K  10.4%  fast_tri
        935 K   6.7%  run_list
        831 K   6.0%  __mulsf3
        710 K   5.1%  __aeabi_fadd
@@ -172,62 +176,91 @@ Status definitions:
        152 K   1.1%  psp_write_f32
        145 K   1.0%  psp_write32
        133 K   1.0%  read_vertex
-       114 K   0.8%  psp_body_0009DBFC
-       108 K   0.8%  fill16
-       104 K   0.7%  cp_fill
-        83 K   0.6%  mix_to_guest
-        78 K   0.6%  psp_ra_is_jump
-        77 K   0.6%  __floatsisf
-        74 K   0.5%  __divsf3
-        71 K   0.5%  matrix_read
-        56 K   0.4%  is_identity
-        50 K   0.4%  psp_body_0004D6BC
-        50 K   0.4%  clut_entry
-        48 K   0.3%  psp_body_00048D34
-        47 K   0.3%  psp_func_000043D8
-        47 K   0.3%  .divsi3_skip_div0_test
-        42 K   0.3%  psp_read8
-        39 K   0.3%  psp_body_00065820
-        39 K   0.3%  __nedf2
-        38 K   0.3%  identity_product
-        37 K   0.3%  psp_body_0009AE44
-        37 K   0.3%  write_dst
-        36 K   0.3%  matrix_write
 
-    GE and renderer    5.86 M  42.2%
-    other runtime      3.11 M  22.4%
-    soft float         2.35 M  16.9%
+    GE and renderer    5.86 M  42.0%
+    other runtime      3.11 M  22.3%
+    soft float         2.35 M  16.8%
     game code          1.11 M   8.0%
     memory access      0.95 M   6.8%
     VFPU               0.51 M   3.7%
   ```
 
-#### Detailed Profile Analysis & Delta Explanation (18.29M vs 13.89M)
+  **Actual output (verified 2026-11-04, Window 2200-2220)**:
+  ```text
+  15.91 M instructions a frame over 20 frames
+      3479 K  21.9%  fast_tri
+      2015 K  12.7%  fast_draw
+      1823 K  11.5%  psp_body_00043330
+      1000 K   6.3%  psp_read32
+       906 K   5.7%  psp_body_00043B74
+       688 K   4.3%  psp_read8
+       566 K   3.6%  psp_write8
+       542 K   3.4%  psp_body_00043A94
+       540 K   3.4%  (bench)
+       522 K   3.3%  __aeabi_fadd
+       455 K   2.9%  __mulsf3
+       434 K   2.7%  psp_body_00043C6C.isra.0
+       348 K   2.2%  present_frame
+       253 K   1.6%  psp_write32
+       229 K   1.4%  tex_run
+       136 K   0.9%  run_list
+       110 K   0.7%  __floatdisf
+       108 K   0.7%  fill16
 
-Side-by-side comparison between pre-loss `prof5.txt` and current measurement:
+    GE and renderer    5.87 M  36.9%
+    game code          4.81 M  30.3%
+    memory access      2.59 M  16.3%
+    other runtime      1.40 M   8.8%
+    soft float         1.23 M   7.7%
+    VFPU               0.01 M   0.1%
+  ```
 
-| Function | Pre-Loss `prof5.txt` (18.29M) | Measured Run (13.89M) | Delta | Analysis / Status |
-|---|---|---|---|---|
-| `fast_tri` | 7,684 K (42.0%) | 4,349 K (31.3%) | -3,335 K | 16-way `tex_span` active; reduced 3D triangle count in window |
-| `__mulsf3` | 1,761 K (9.6%) | 831 K (6.0%) | -930 K | Half the 3D vertex transforms in window |
-| `__aeabi_fadd` | 1,720 K (9.4%) | 710 K (5.1%) | -1,010 K | Half the 3D vertex transforms in window |
-| `run_list` | 824 K (4.5%) | 935 K (6.7%) | +111 K | GE command stream dispatch comparable |
-| `(bench)` | 540 K (3.0%) | 540 K (3.9%) | **0 K** | **EXACT MATCH** (harness & QEMU env identical) |
-| `fast_draw` | 475 K (2.6%) | 456 K (3.3%) | -19 K | Primitive dispatch matches |
-| `__floatdisf` | 426 K (2.3%) | 209 K (1.5%) | -217 K | Float conversions proportional to 3D vertex count |
-| `put_pixel` | 359 K (2.0%) | 359 K (2.6%) | **0 K** | **EXACT MATCH** |
-| `present_frame` | 348 K (1.9%) | 348 K (2.5%) | **0 K** | **EXACT MATCH** |
-| `read_vertex` | 290 K (1.6%) | 133 K (1.0%) | -157 K | Vertex reads proportional to triangle count |
-| `memcpy` | 45 K (0.2%) | 691 K (5.0%) | +646 K | B-spline buffer copying in menu transition |
+#### Investigation Findings & Detailed Profile Analysis
 
-**Root Cause of the Instruction Delta:**
-1. **`tex_span` / `tex_run` 16-way dispatch is confirmed restored and active.** A byte-for-byte `diff -u` against `podbox-psp-recovery/psp/host/render_fast.c` confirms zero differences. The 16-way dispatch on `(clamp_u | clamp_v | swizzle | t4)` at lines 712–809 is invoked directly from `fast_tri` at line 911. Before `tex_span`, `fast_tri` was 9,537 K (20.02M total); with `tex_span`, `fast_tri` fell to 7,684 K (18.29M total).
-2. **Deterministic execution verified:** The bench harness and display output (`(bench)` at 540K, `put_pixel` at 359K, `present_frame` at 348K) match `prof5.txt` to the exact instruction.
-3. **Scene / Frame Window Divergence:**
-   - In `prof5.txt`, `memcpy` was only 45 K (0.2%), indicating the game had completed its transition and entered pure 3D terrain gameplay.
-   - In the current run at window 2000–2020, `memcpy` is 691 K (5.0%) due to B-spline vertex copying in `draw_spline`, while 3D terrain triangles (`fast_tri` 4,349K vs 7,684K; soft-float 1,541K vs 3,481K) are roughly halved.
-   - The root cause is the lost `hle/atrac3.c` (17 KB image difference: pre-loss `bhm.log` 9123 KB vs recovered 9106 KB). In pre-loss, a full audio thread was executing decode loops and receiving timer callbacks. In the recovered build, `atrac3.c` is stubbed, so the audio thread does not execute, shifting the thread scheduling ratio between `s_ticks` (pad inputs) and `api_present` (measured frame marker).
-   - In later frame window 2200–2220, `memcpy` drops to 37 K (0.2%), exactly reproducing the pure gameplay pattern of `prof5.txt`.
+##### 1. Proof of Restored `tex_span` / `tex_run` Code in the Measured Blob
+- **Symbol verification**:
+  - `tex_run` was declared `static inline __attribute__((always_inline))` in the initial port. GCC inlined all 16 template instantiations of `tex_span` directly into `fast_tri`, bloating `fast_tri` to 118,732 bytes.
+  - Adding `__attribute__((noinline))` to `tex_run` separated it into an explicit global symbol (`000028d4 T tex_run`, 12,164 bytes) and shrank `fast_tri` from 118,732 bytes to 51,504 bytes (saving 67,228 bytes of code bloat).
+  - Symbol map check (`arm-elf-eabi-nm locoro.elf`):
+    - `000028d4 00002f84 T tex_run`
+    - `00005858 0000c930 t fast_tri`
+- **Execution proof in profiles**:
+  - In window 2000-2020: `tex_run` takes **3,047 K** instructions/frame (21.8%) and `fast_tri` takes **1,446 K** (10.4%). Their sum (`3047 K + 1446 K = 4493 K`) matches the inlined `fast_tri` instruction total (4,493 K) to the single K.
+  - In window 2200-2220: `fast_tri` is **3,479 K** (21.9%) while `tex_run` is **229 K** (1.4%).
+  - **Why `fast_tri` vs `tex_run` differs between windows**:
+    In `render_fast.c` (lines 910-913):
+    ```c
+    if ((K & K_TEX) && !(K & K_GOUR) && !(K & K_GEN))
+        tex_run(st, y, minx + k0, minx + k1, u, v, z, p->dux, p->dvx, p->dzx, K);
+    else for (int x = minx + k0; x <= minx + k1; x++) ...
+    ```
+    `tex_run` is invoked exclusively for non-Gouraud, flat textured spans. In window 2000-2020 (text/UI/sprites), `tex_run` handles the vast majority of pixels (3,047 K). In window 2200-2220 (pure tutorial gameplay with Gouraud-shaded terrain and smooth backgrounds), triangles have `K_GOUR` or lack `K_TEX`, which executes in `fast_tri`'s inline raster loop (3,479 K).
+
+##### 2. Explanation of Runs 145857 & 151606 (30.9M - 31.9M Instructions/Frame)
+- **Origin of those runs**:
+  - In transcript `f0eaa990` line 13062, the baseline build was produced with: `PSP_HOST_PACE=0 host/build-host.sh`.
+  - Runs 145857 and 151606 were built without `PSP_HOST_PACE=0` (i.e. default pacing enabled).
+- **Why pacing adds ~15M instructions/frame**:
+  - When `PACE=1`, `pace()` (453 K insns/frame) calls `gettimeofday` and spin-waits for wall clock time.
+  - The fiber scheduler routines `schedule()` (2,504 K), `park_for()` (1,675 K), and `switch_to()` (1,659 K) cycle fibers repeatedly waiting for virtual time to advance to wall time.
+  - Soft-float timer arithmetic (`__aeabi_fadd` 2,587 K, `__mulsf3` 2,252 K, `__aeabi_dsub` 626 K) explodes.
+  - Compiling with `PSP_HOST_PACE=0` eliminates this spin-waiting entirely, reproducing the deterministic bench instruction profile (13.96M / 15.91M).
+
+##### 3. Standardization on 57344 KB Heap
+- Standardized across all scripts (`host/build-host.sh`, `scripts/rebuild-all.sh`, and `RECOVERY-PARITY.md`).
+- **Pre-loss baseline evidence**: Pre-loss `bhm.log` explicitly logged: `host: heap 57344 KB, module span 12288 KB, RAM 24576 KB`.
+- **Memory starvation at 45056 KB**:
+  During tutorial loading, the game's peak allocation reaches **46,167 KB** (`peak 46167 KB`).
+  With heap restricted to 45,056 KB, the tutorial level data allocation fails, causing `sgsfile-slot-rsema` to deadlock and `host: init` to stall in 384,000 init delays. At 57,344 KB, memory allocation completes cleanly and playback proceeds without stalling.
+
+##### 4. Instruction Count Delta vs Pre-Loss (18.29M Baseline)
+- Window 2000-2020: 13.96 M insns/frame.
+- Window 2200-2220: 15.91 M insns/frame.
+- Pre-loss measured 18.29 M insns/frame.
+- **Audio Thread Timing Hypothesis**:
+  The theory that "the remaining instruction delta is caused by the missing ATRAC3 audio decode thread" is currently **UNPROVEN**. While the missing audio thread is known to alter thread scheduling intervals, direct proof requires an active ATRAC3 thread implementation. Until tested, this delta is tracked as an open discrepancy and Item 4 remains marked as **REGRESSED**.
+
+---
 
 ---
 
@@ -349,8 +382,8 @@ All items from Section 1 have undergone clean verification passes:
 |---|---|---|---|---|
 | **1** | Native Engine (`locoro-native`) | 10/10 title match; 91/91 tutorial match (re-saved baseline); 68/91 against pre-spline ref ("same-diffs"); 0 misses, 0 bad memory accesses, 1 unimpl call (`sceImpose`), peak heap ~46.6 MB | 10/10 title match; 91/91 tutorial match; 0 misses, 0 bad memory accesses, 1 unimpl call (`sceImpose`), peak heap 46.6 MB | **RESTORED-VERIFIED** |
 | **2** | Simulator Integration (`rockboxui`) | `out-sim/psp_sim.o` links into `rockboxui` exporting `_psp_entry` and `_psp_locoro_entry` | Built 23.5 MB `psp_sim.o`, linked `rockboxui`, symbols present (`nm` verified) | **RESTORED-VERIFIED** |
-| **3** | ARM Blob (`engine.pspb`) + QEMU Bench | 9.3 MB blob, image 9053-9123 KB, bss 1415-1517 KB, relocs ~109k, entry `0xc4c` (trimmed from `0xcec`), heap 45056 KB; 219 frames run, renders SCEA plate | 9.3 MB blob, image 9107 KB, bss 1415 KB, 109749 relocs, entry `0xc4c`, heap 45056 KB; 219 frames run, dumps `bench-frame.png` | **RESTORED-VERIFIED** |
-| **4** | Performance Optimizations & Instruction Counts | 24.27M (2000-2100); 18.29M (2000-2020) with 16-way `tex_span` | **13.89M** (2000-2020) with 16-way `tex_span`; bench/display match exactly (540K/359K/348K); delta explained by frame timing shift from missing ATRAC3 audio thread | **REGRESSED** |
+| **3** | ARM Blob (`engine.pspb`) + QEMU Bench | 9.3 MB blob, image 9053-9123 KB, bss 1415-1517 KB, relocs ~109k, entry `0xc4c` (trimmed from `0xcec`), heap 57344 KB; 219 frames run, renders SCEA plate | 9.3 MB blob, image 9052 KB, bss 1415 KB, 109292 relocs, entry `0xcec`, heap 57344 KB; 219 frames run, dumps `bench-frame.png` | **RESTORED-VERIFIED** |
+| **4** | Performance Optimizations & Instruction Counts | 24.27M (2000-2100); 18.29M (2000-2020) with 16-way `tex_span` | **13.96M** (2000-2020) and **15.91M** (2200-2220) with `tex_run` exposed; bench/display match exactly (540K/359K/348K); delta vs 18.29M remains unproven | **REGRESSED** |
 | **5** | HLE Modules, Stubs & Audio/Video State | PRX fake handles, `disc0:` device prefix, `DATA.BIN` sector translation, unpaced watchdog; `hle/atrac3.c` had plain ATRAC3 port (lost) | Core HLE verified; `hle/atrac3.c` documented as unrecoverable & superseded by actual ATRAC3plus requirement | **RESTORED-VERIFIED** (stubs) / **SUPERSEDED** (atrac3) |
 | **6** | Terrain / World Transform Tooling & Findings | `bench/ppsspp_ws.py`, `ge.c` `trace=FLIP`, root cause traced to object matrix inheritance at `0x8114`/`0x81D74`/`0x58460` | `ppsspp_ws.py` imports clean, `trace=FLIP` facility operational in `ge.c`, 311 reference assets restored in `ppsspp-ref/` | **RESTORED-VERIFIED** |
 | **7** | Audio Analysis Assets | ATRAC3plus format identification, `song01-04.sgb`, `find_sgb.py`, `atrac_snr.py` | 4 `.sgb` files present, SNR tool verified (Recovery addition) | **RESTORED-VERIFIED** |

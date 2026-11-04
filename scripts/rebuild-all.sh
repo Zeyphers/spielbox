@@ -32,7 +32,7 @@ fi
 # Ensure backup copy of .build/psp to podbox-psp-recovery
 sync_backup() {
     echo "== Syncing safe backup to $RECOVERY_ROOT/psp =="
-    rsync -a --exclude locoro --exclude build --exclude out-sim \
+    rsync -a --exclude '.git' --exclude locoro --exclude build --exclude out-sim \
         --exclude 'rockboxui.prev' --exclude '*.log' \
         --exclude bench.elf --exclude workload.elf --exclude workload.elf.img \
         --exclude engine.pspb --exclude 'bench-frame.*' \
@@ -98,7 +98,7 @@ cd "$PSP/host"
 
 echo "=== 8. Building ARM Game Blob (locoro/engine.pspb) ==="
 cd "$PSP/host"
-PSP_HEAP_KB=45056 ./build-host.sh
+PSP_HEAP_KB=57344 ./build-host.sh
 
 echo "=== 9. Building Rockbox Simulator with PSP Engine ==="
 cd "$ROOT/build-sim-ipod6g"
