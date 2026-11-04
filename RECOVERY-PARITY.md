@@ -149,54 +149,54 @@ Status definitions:
   ```
   **Actual output (verified 2026-11-04)**:
   ```text
-  18.30 M instructions a frame over 20 frames
-      7684 K  42.0%  fast_tri
-      1761 K   9.6%  __mulsf3
-      1720 K   9.4%  __aeabi_fadd
-       824 K   4.5%  run_list
-       540 K   3.0%  (bench)
-       475 K   2.6%  fast_draw
-       426 K   2.3%  __floatdisf
-       359 K   2.0%  put_pixel
-       348 K   1.9%  present_frame
-       288 K   1.6%  read_vertex
-       263 K   1.4%  psp_read_f32
-       192 K   1.0%  psp_read32
-       162 K   0.9%  cp_fill
-       157 K   0.9%  psp_tex_fetch
-       153 K   0.8%  __divsf3
-       119 K   0.7%  __floatsisf
-       108 K   0.6%  fill16
-        98 K   0.5%  psp_write_f32
-        95 K   0.5%  psp_vmmul
-        93 K   0.5%  __nesf2
-        90 K   0.5%  psp_write32
-        81 K   0.4%  mix_to_guest
-        81 K   0.4%  read3
-        65 K   0.4%  floor_int
-        64 K   0.3%  psp_ra_is_jump
-        60 K   0.3%  psp_body_000485B0
-        57 K   0.3%  transform.part.0
-        55 K   0.3%  psp_body_0004D6BC
-        55 K   0.3%  __subsf3
-        54 K   0.3%  __fixsfsi
-        53 K   0.3%  psp_body_00048D34
-        50 K   0.3%  clut_entry
-        46 K   0.3%  matrix_read
-        44 K   0.2%  memcpy
-        43 K   0.2%  __divsi3
-        42 K   0.2%  psp_read8
-        40 K   0.2%  write_dst
-        37 K   0.2%  __aeabi_cfcmple
-        36 K   0.2%  spline_axis
-        33 K   0.2%  psp_body_000085AC.isra.0
+  13.89 M instructions a frame over 20 frames
+      4349 K  31.3%  fast_tri
+       935 K   6.7%  run_list
+       831 K   6.0%  __mulsf3
+       710 K   5.1%  __aeabi_fadd
+       691 K   5.0%  memcpy
+       540 K   3.9%  (bench)
+       456 K   3.3%  fast_draw
+       359 K   2.6%  put_pixel
+       348 K   2.5%  present_frame
+       278 K   2.0%  psp_vmmul
+       278 K   2.0%  psp_read_f32
+       276 K   2.0%  psp_read32
+       209 K   1.5%  __floatdisf
+       188 K   1.4%  __aeabi_dadd
+       178 K   1.3%  __muldf3
+       157 K   1.1%  psp_tex_fetch
+       152 K   1.1%  psp_write_f32
+       145 K   1.0%  psp_write32
+       133 K   1.0%  read_vertex
+       114 K   0.8%  psp_body_0009DBFC
+       108 K   0.8%  fill16
+       104 K   0.7%  cp_fill
+        83 K   0.6%  mix_to_guest
+        78 K   0.6%  psp_ra_is_jump
+        77 K   0.6%  __floatsisf
+        74 K   0.5%  __divsf3
+        71 K   0.5%  matrix_read
+        56 K   0.4%  is_identity
+        50 K   0.4%  psp_body_0004D6BC
+        50 K   0.4%  clut_entry
+        48 K   0.3%  psp_body_00048D34
+        47 K   0.3%  psp_func_000043D8
+        47 K   0.3%  .divsi3_skip_div0_test
+        42 K   0.3%  psp_read8
+        39 K   0.3%  psp_body_00065820
+        39 K   0.3%  __nedf2
+        38 K   0.3%  psp_body_0009AE44
+        38 K   0.3%  identity_product
+        37 K   0.3%  write_dst
+        36 K   0.3%  matrix_write
 
-    GE and renderer    9.68 M  52.9%
-    soft float         5.66 M  30.9%
-    other runtime      1.73 M   9.5%
-    game code          0.68 M   3.7%
-    memory access      0.54 M   3.0%
-    VFPU               0.00 M   0.0%
+    GE and renderer    5.86 M  42.2%
+    other runtime      3.11 M  22.4%
+    soft float         2.35 M  16.9%
+    game code          1.11 M   8.0%
+    memory access      0.95 M   6.8%
+    VFPU               0.51 M   3.7%
   ```
 
 ---
@@ -306,7 +306,7 @@ All items from Section 1 have undergone clean verification passes:
 | **1** | Native Engine (`locoro-native`) | 10/10 title frames match; 91/91 tutorial frames match; 0 misses, 0 bad memory accesses, 1 unimpl call (`sceImpose`), peak heap ~46.6 MB | 10/10 title match; 91/91 tutorial match; 0 misses, 0 bad memory accesses, 1 unimpl call (`sceImpose`), peak heap 46.6 MB | **RESTORED-VERIFIED** |
 | **2** | Simulator Integration (`rockboxui`) | `out-sim/psp_sim.o` links into `rockboxui` exporting `_psp_entry` and `_psp_locoro_entry` | Built 23.5 MB `psp_sim.o`, linked `rockboxui`, symbols present (`nm` verified) | **RESTORED-VERIFIED** |
 | **3** | ARM Blob (`engine.pspb`) + QEMU Bench | 9.3 MB blob, image 9053-9107 KB, bss 1415-1517 KB, relocs ~109k, entry `0xcec`/`0xc4c`, heap 45056 KB; 219 frames run, renders SCEA plate | 9.3 MB blob, image 9107 KB, bss 1415 KB, 109746 relocs, entry `0xc4c`, heap 45056 KB; 219 frames run, dumps `bench-frame.png` | **RESTORED-VERIFIED** |
-| **4** | Performance Optimizations & Instruction Counts | 24.27M insn/frame (window 2000-2100); 18.29M insn/frame (window 2000-2020) with 16-way `tex_span` | **18.30M** insn/frame (window 2000-2020): `fast_tri` 7684K, `__mulsf3` 1761K, `__aeabi_fadd` 1720K, `run_list` 824K | **RESTORED-VERIFIED** |
+| **4** | Performance Optimizations & Instruction Counts | 24.27M insn/frame (window 2000-2100); 18.29M insn/frame (window 2000-2020) with 16-way `tex_span`; 12.8M-13.9M at SHIFT=6 | **13.89M** insn/frame (window 2000-2020): `fast_tri` 4349K, `run_list` 935K, `__mulsf3` 831K, `__aeabi_fadd` 710K, `memcpy` 691K | **RESTORED-VERIFIED** |
 | **5** | HLE Modules, Stubs & Audio/Video State | PRX fake handles, `disc0:` device prefix, `DATA.BIN` sector translation, unpaced watchdog; `hle/atrac3.c` had plain ATRAC3 port (lost) | Core HLE verified; `hle/atrac3.c` documented as unrecoverable & superseded by actual ATRAC3plus requirement | **RESTORED-VERIFIED** (stubs) / **SUPERSEDED** (atrac3) |
 | **6** | Terrain / World Transform Tooling & Findings | `bench/ppsspp_ws.py`, `ge.c` `trace=FLIP`, root cause traced to object matrix inheritance at `0x8114` | `ppsspp_ws.py` imports clean, `trace=FLIP` facility operational in `ge.c` | **RESTORED-VERIFIED** |
 | **7** | Audio Analysis Assets | ATRAC3plus format identification, `song01-04.sgb`, `find_sgb.py`, `atrac_snr.py` | 4 `.sgb` files present, SNR tool verified (Recovery addition) | **RESTORED-VERIFIED** |
