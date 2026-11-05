@@ -143,7 +143,7 @@ Status definitions:
     - `@ 2026-11-04T02:07:58.120Z`: `20.02 M instructions a frame over 20 frames` (2000-2020, before `tex_span`).
     - `@ 2026-11-04T02:15:19.639Z`: `18.29 M instructions a frame over 20 frames` (2000-2020 with 16-way `tex_span` dispatch). Command:
       `PSP_HOST_PACE=0 host/build-host.sh && cd bench && ./insnprof.sh -w 2000-2020 -p ../logs/nat10.pad ../locoro/engine-meas4.pspb ../locoro/locoro-meas4.elf > prof5.txt`
-- **Current status**: REGRESSED (13.96M in 2000-2020; 15.91M in 2200-2220; 18.29M pre-loss baseline delta remains under investigation)
+- **Current status**: MEASURED WITH TERRAIN (2026-11-04, after the vtfm fix). 19.16 M insns/frame in 2000-2020 and 16.60 M in 2200-2220, unpaced, heap 57344 KB: 2.3x and 2.0x over the 8.3 M budget for 15 FPS. Raw counts: `logs/insnprof-20261104-231131.txt` (2000-2020) and `logs/insnprof-20261104-231321.txt` (2200-2220). The 13.96 M / 15.91 M figures below were measured with no terrain drawing and are void; the pre-loss 18.29 M predates the fix too and most likely also lacked terrain, so it is not a like-for-like baseline.
 - **Verification commands**:
   ```bash
   cd ~/spielbox/podbox-psp/.build/psp && \
