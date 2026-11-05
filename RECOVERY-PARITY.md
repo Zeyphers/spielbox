@@ -395,8 +395,10 @@ All items from Section 1 have undergone clean verification passes:
 
 ## 4. Ranked Backlog
 
-1. **Object World-Transform Inheritance Bug (`0x8114` / `0x81D74` / `0x58460`)**:
-   Fix object matrix inheritance so child objects inherit parent world translations. Resolves missing ground terrain and misplaced scenery in gameplay.
+1. **[RESOLVED 2026-11-04] Object World-Transform Inheritance Bug (`0x8114` / `0x81D74` / `0x58460`)**:
+   - **Root Cause**: VFPU `vtfm` instruction bug in `psprecomp/src/vfpu.c:695`. In PSP hardware and PPSSPP (`InterpreterVFPU.cpp:1678`), `vtfm` computes the dot product of vector $i$ of the matrix operand with vector `in`: `d.f[i] = vfpu_dot(&s[i * 4], t2)`. When LocoRoco executes `vtfm4` with matrix operand 36 (`E100`, the transposed view of `M100`), it expects $M \cdot v$. Because `psp_vtfm` indexed `m[c][r]` instead of `m[i][k]`, it transposed the operation across columns/rows, stripping the translation components (`Tx`, `Ty`) from $X$ and $Y$ and discarding them into lane 3.
+   - **Impact**: Camera unprojection at `0x00066D30` failed to translate (`(-54.38, 91.10)` instead of `(-1452.74, 856.42)`), causing scene-graph chunk culling to discard all terrain display lists (`0x16A400`, `0x16E9C0`, `0x172A80`).
+   - **Resolution**: Fixed `psp_vtfm` to dot vector `i` with `in` (`sum += m[i][k] * in[k]`). Camera translation matches PPSSPP, all terrain dlists are submitted, and all rolling hills, ground, grass, floral assets, and title animations render with full fidelity.
 2. **ATRAC3plus Audio Decoder Port**:
    Port integer ATRAC3plus decoder using `analysis/audio/song01-04.sgb` test vectors and `atrac_snr.py` to restore in-game BGM and sound threads.
 3. **Memory Fit on iPod Classic 6G (64 MB SDRAM Budget)**:
