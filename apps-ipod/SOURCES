@@ -183,6 +183,8 @@ games/quiz/quiz.c
 games/quiz/quiz_pick.c
 games/craft/craft.c
 screens/ask/ask.c
+screens/ask/ask_draw.c
+screens/ask/ask_keys.c
 screens/ask/pfor.c
 games/craft/craft_block.c
 games/craft/craft_hud.c
