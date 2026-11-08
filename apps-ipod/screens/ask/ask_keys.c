@@ -16,6 +16,7 @@
 #include "lcd.h"
 #include "button.h"
 #include "system/shutdown.h"
+#include "audio/sound_feedback.h"
 #include "draw/screen_access.h"
 #include "draw/round_rect.h"
 #include "screens/ask/ask_draw.h"
@@ -122,6 +123,7 @@ int ask_keys(char *buf, int size)
         }
         if (b & BUTTON_REL)
             continue;
+        keyclick_click(true, b);    /* follows the user's click settings */
         switch (b & ~BUTTON_REPEAT)
         {
             case BUTTON_SCROLL_FWD:

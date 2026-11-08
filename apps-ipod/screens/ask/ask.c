@@ -18,6 +18,7 @@
 #include "lcd.h"
 #include "font.h"
 #include "button.h"
+#include "backlight.h"
 #include "file.h"
 #include "core_alloc.h"
 #include "audio.h"
@@ -28,8 +29,7 @@
 #include "draw/viewport.h"
 #include "draw/screen_access.h"
 #include "draw/round_rect.h"
-#include "input/action.h"
-#include "widgets/list.h"
+#include "audio/sound_feedback.h"
 #include "widgets/splash.h"
 #include "root_menu.h"
 #include "screens/ask/ask.h"
@@ -145,63 +145,99 @@ static const char *const suggestions[] = {
 };
 #define SUGGESTIONS ((int)(sizeof(suggestions) / sizeof(*suggestions)))
 
-static int picked;
-
-static const char *pick_name(int item, void *data, char *buf, size_t len)
+/* One row per suggestion, the chosen one on an accent bar; the list scrolls
+ * to keep it in view. */
+static void draw_picker(int sel)
 {
-    (void)data;
-    (void)buf;
-    (void)len;
-    return suggestions[item];
+    struct screen *s = &screens[SCREEN_MAIN];
+    int lh = ask_font_height(ask_font_body), row_h = lh + 14;
+    int top, bottom, rows, first, i, y;
+
+    lcd_set_background(ASK_BG);
+    lcd_clear_display();
+    top = ask_header("Ask AI", "") + 6;
+    bottom = ask_footer("Select ask   Wheel choose   Menu back") - 4;
+    rows = (bottom - top) / row_h;
+    first = sel < rows ? 0 : sel - rows + 1;
+
+    for (i = first, y = top; i < SUGGESTIONS && y + row_h <= bottom;
+         i++, y += row_h)
+    {
+        const char *t = suggestions[i];
+        unsigned color = i == 0 ? ASK_ACCENT : ASK_TEXT;
+        if (i == sel)
+        {
+            lcd_set_foreground(i == 0 ? ASK_ACCENT : ASK_PANEL);
+            fill_round_rect(s, ASK_MARGIN, y, LCD_WIDTH - 2 * ASK_MARGIN,
+                            row_h - 4, 8);
+            color = ASK_TEXT;
+        }
+        ask_text(ask_font_body, 2 * ASK_MARGIN, y + 5, color, t, strlen(t));
+    }
+
+    if (SUGGESTIONS > rows)
+    {
+        int h = (bottom - top) * rows / SUGGESTIONS;
+        lcd_set_foreground(ASK_FAINT);
+        lcd_fillrect(LCD_WIDTH - 3, top + (bottom - top - h) * first /
+                     (SUGGESTIONS - rows), 2, h);
+    }
+    lcd_update();
 }
 
-static int pick_action(int action, struct gui_synclist *lists)
+/* Returns the chosen row, -1 to leave, or -2 for USB. */
+static int pick(int sel)
 {
-#ifdef SIMULATOR
-    if (getenv("ROCKBOX_ASK") && action == ACTION_NONE)
-    {
-        test_save_screen("ask_1_picker.bmp");
-        picked = 0;
-        return ACTION_STD_CANCEL;
-    }
-#endif
-    if (action == ACTION_STD_OK)
-    {
-        picked = gui_synclist_get_sel_pos(lists);
-        return ACTION_STD_CANCEL;
-    }
-    return action;
-}
-
-/* Returns the chosen row, -1 to leave, or -2 for USB or MENU. */
-static int pick(int last)
-{
-    struct simplelist_info info;
-
-    simplelist_info_init(&info, "Ask AI", SUGGESTIONS, NULL);
-    info.get_name = pick_name;
-    info.action_callback = pick_action;
-    info.selection = last;
-    info.speak_onshow = false;
 #ifdef SIMULATOR
     if (getenv("ROCKBOX_ASK"))
-        info.timeout = HZ / 2;
+    {
+        draw_picker(2);
+        test_save_screen("ask_1_picker.bmp");
+        return 0;
+    }
 #endif
-    picked = -1;
-    if (simplelist_show_list(&info))
-        return -2;
-    return picked;
+    while (1)
+    {
+        long b;
+
+        draw_picker(sel);
+        b = button_get_w_tmo(HZ * 30);   /* redraws the battery now and then */
+        if (b == BUTTON_NONE || (b & BUTTON_REL))
+            continue;
+        if (IS_SYSEVENT(b))
+        {
+            if (default_event_handler(b) == SYS_USB_CONNECTED)
+                return -2;
+            continue;
+        }
+        keyclick_click(true, b);
+        switch (b & ~BUTTON_REPEAT)
+        {
+            case BUTTON_SCROLL_FWD:
+                sel = (sel + 1) % SUGGESTIONS;
+                break;
+            case BUTTON_SCROLL_BACK:
+                sel = (sel + SUGGESTIONS - 1) % SUGGESTIONS;
+                break;
+            case BUTTON_SELECT:
+            case BUTTON_PLAY:
+                return sel;
+            case BUTTON_MENU:
+                return -1;
+        }
+    }
 }
 
 /* ---- the answer screen ---- */
 
-enum phase { READING, WRITING, DONE, STOPPED };
+enum phase { READING, WRITING, STOPPING, DONE, STOPPED };
 
 static enum phase phase;
 static int read_done, read_total, words;
 static long write_start;
 static int scroll = -1;         /* pixels from the top, or -1 to follow */
 static int scroll_max;
+static bool usb_seen;
 
 static int count_words(void)
 {
@@ -238,6 +274,10 @@ static void draw_answer(void)
             hints = "Menu stop   Wheel scroll";
             break;
         }
+        case STOPPING:
+            snprintf(status, sizeof(status), "Stopping...");
+            hints = "Finishing the current word";
+            break;
         default:
             snprintf(status, sizeof(status), "%s%d words",
                      phase == STOPPED ? "Stopped  " : "", words);
@@ -317,26 +357,40 @@ static void scroll_by(int lines)
         scroll = MAX(0, at);
 }
 
-/* Handles waiting input while the model runs. Returns 1 to stop, -1 for
- * USB, 0 to carry on. */
-static int poll_input(void)
+/* The model calls this after every layer, about twelve times a word, so the
+ * wheel and MENU answer quickly. Returns nonzero to stop the model. */
+static int poll_input(void *ctx)
 {
     long b;
+    bool redraw = false;
+
+    (void)ctx;
     while ((b = button_get(false)) != BUTTON_NONE)
     {
         if (IS_SYSEVENT(b))
         {
             if (default_event_handler(b) == SYS_USB_CONNECTED)
-                return -1;
+                usb_seen = true;
         }
         else if (b == BUTTON_MENU)
-            return 1;
+        {
+            phase = STOPPING;
+            redraw = true;
+        }
         else if ((b & ~BUTTON_REPEAT) == BUTTON_SCROLL_FWD)
+        {
             scroll_by(1);
+            redraw = true;
+        }
         else if ((b & ~BUTTON_REPEAT) == BUTTON_SCROLL_BACK)
+        {
             scroll_by(-1);
+            redraw = true;
+        }
     }
-    return 0;
+    if (redraw)
+        draw_answer();
+    return usb_seen || phase == STOPPING;
 }
 
 /* Appends a token's bytes, holding back a UTF-8 character until it is
@@ -380,6 +434,17 @@ static void append_utf8(const uint8_t *p, int len)
     answer[answer_len] = '\0';
 }
 
+/* One model step: 0 to go on, 1 when stopped, -1 for USB, 2 on error. */
+static int step(uint32_t token, int score, uint32_t *next)
+{
+    int rc = pfor_step(&model, token, score, next);
+    if (usb_seen)
+        return -1;
+    if (rc == PFOR_STOPPED)
+        return 1;
+    return rc ? 2 : 0;
+}
+
 /* Answers the current question. Returns -1 if USB was plugged in. */
 static int answer_question(void)
 {
@@ -409,17 +474,20 @@ static int answer_question(void)
 
     pfor_reset(&model);
     model.rng = current_tick | 1;
+    model.poll = poll_input;
+    usb_seen = false;
     cpu_boost(true);
+    /* the screen stays lit while the model works */
+    backlight_set_timeout(0);
+    backlight_set_timeout_plugged(0);
     for (i = 0; i < n && !stop; i++)
     {
         read_done = i;
         draw_answer();
-        if (pfor_step(&model, tokens[i], i == n - 1, &next))
-            stop = 2;
-        else
-            stop = poll_input();
+        stop = step(tokens[i], i == n - 1, &next);
     }
-    phase = WRITING;
+    if (!stop)
+        phase = WRITING;
     write_start = current_tick;
     for (i = 0; i < MAX_ANSWER && !stop && next != PFOR_EOS &&
          next != PFOR_IM_END; i++)
@@ -434,11 +502,10 @@ static int answer_question(void)
         if (getenv("ROCKBOX_ASK") && i == 12)
             test_save_screen("ask_3_writing.bmp");
 #endif
-        if (pfor_step(&model, next, 1, &next))
-            stop = 2;
-        else
-            stop = poll_input();
+        stop = step(next, 1, &next);
     }
+    backlight_set_timeout(global_settings.backlight_timeout);
+    backlight_set_timeout_plugged(global_settings.backlight_timeout_plugged);
     cpu_boost(false);
     phase = stop ? STOPPED : DONE;
     if (stop == 2)
@@ -465,7 +532,10 @@ static int review(void)
         else if ((b & ~BUTTON_REPEAT) == BUTTON_SCROLL_BACK)
             scroll_by(-1);
         else if (b == BUTTON_SELECT || b == BUTTON_MENU)
+        {
+            keyclick_click(true, b);
             return 0;
+        }
     }
 }
 
@@ -502,6 +572,7 @@ int ask_screen(void)
         return GO_TO_PREVIOUS;
     }
     push_current_activity(ACTIVITY_PLUGIN);
+    custom_screen(true);
 
     while (!usb)
     {
@@ -511,7 +582,6 @@ int ask_screen(void)
         if (row < 0)
             break;
 
-        custom_screen(true);
         if (row == 0)
         {
             int rc;
@@ -533,10 +603,7 @@ int ask_screen(void)
             if (rc == -2)
                 usb = true;
             if (rc < 0)
-            {
-                custom_screen(false);
                 continue;
-            }
         }
         else
             strlcpy(question, suggestions[row], sizeof(question));
@@ -548,14 +615,17 @@ int ask_screen(void)
         {
             draw_answer();
             test_save_screen("ask_4_done.bmp");
+            phase = STOPPING;
+            draw_answer();
+            test_save_screen("ask_5_stopping.bmp");
             exit(0);
         }
 #endif
         else if (review() < 0)
             usb = true;
-        custom_screen(false);
     }
 
+    custom_screen(false);
     pop_current_activity();
     unload();
     ask_fonts_unload();

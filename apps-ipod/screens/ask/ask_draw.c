@@ -8,6 +8,8 @@
 #include "lcd.h"
 #include "font.h"
 #include "rbpaths.h"
+#include "power.h"
+#include "powermgmt.h"
 #include "draw/screen_access.h"
 #include "draw/round_rect.h"
 #include "screens/ask/ask_draw.h"
@@ -112,17 +114,41 @@ void ask_text(int font, int x, int y, unsigned color, const char *s, int len)
     lcd_set_drawmode(DRMODE_SOLID);
 }
 
+/* A battery outline filled to the charge, the percentage to its left;
+ * returns the x where it starts. */
+static int battery(int right, int h)
+{
+    int pct = battery_level(), bw = 22, bh = 11;
+    int x = right - bw - 2, y = (h - bh) / 2, sh = ask_font_height(ask_font_small);
+    char text[16];
+
+    if (pct < 0)
+        pct = 0;
+    lcd_set_foreground(ASK_DIM);
+    lcd_drawrect(x, y, bw, bh);
+    lcd_fillrect(x + bw, y + 3, 2, bh - 6);
+    lcd_set_foreground(charging_state() ? ASK_ACCENT :
+                       pct <= 15 ? LCD_RGBPACK(0xef, 0x44, 0x44) : ASK_TEXT);
+    lcd_fillrect(x + 2, y + 2, (bw - 4) * MIN(pct, 100) / 100, bh - 4);
+    snprintf(text, sizeof(text), "%d%%", pct);
+    x -= ask_text_width(ask_font_small, text, strlen(text)) + 4;
+    ask_text(ask_font_small, x, (h - sh) / 2, ASK_DIM, text, strlen(text));
+    return x;
+}
+
 int ask_header(const char *title, const char *status)
 {
     int h = ask_font_height(ask_font_body) + 10;
+    int right;
 
     lcd_set_foreground(ASK_PANEL);
     lcd_fillrect(0, 0, LCD_WIDTH, h);
     ask_text(ask_font_body, ASK_MARGIN, 5, ASK_TEXT, title, strlen(title));
+    right = battery(LCD_WIDTH - ASK_MARGIN, h) - 10;
     if (status && *status)
     {
         int sw = ask_text_width(ask_font_small, status, strlen(status));
-        ask_text(ask_font_small, LCD_WIDTH - ASK_MARGIN - sw,
+        ask_text(ask_font_small, right - sw,
                  (h - ask_font_height(ask_font_small)) / 2, ASK_DIM,
                  status, strlen(status));
     }

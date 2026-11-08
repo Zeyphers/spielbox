@@ -18,6 +18,7 @@
 #define PFOR_EOS        32753   /* <|endoftext|> */
 #define PFOR_IM_END     32755   /* <|im_end|> */
 #define PFOR_TOP_K_MAX  64
+#define PFOR_STOPPED    (-3)    /* the poll callback asked to stop */
 
 /* Reads bytes at an absolute offset in the artifact file; 0 on success. */
 typedef int (*pfor_read_fn)(void *ctx, uint32_t offset, void *dst,
@@ -44,6 +45,11 @@ struct pfor
     const uint8_t *tok;         /* LLMTOK01 asset */
     uint32_t tok_byte_ids, tok_offsets, tok_bytes_at, tok_merges;
     uint32_t tok_merge_count;
+
+    /* Called after every layer when set; a nonzero return abandons the
+     * step and pfor_step() returns PFOR_STOPPED. */
+    int (*poll)(void *ctx);
+    void *poll_ctx;
 
     int position;
     int top_k;
@@ -72,7 +78,8 @@ int pfor_encode(const struct pfor *m, const char *text, size_t text_bytes,
 const uint8_t *pfor_piece(const struct pfor *m, uint32_t token, int *len);
 
 /* Runs one token at the current position and advances it. When score is set
- * the next token is sampled into *next. Returns 0 or a negative error. */
+ * the next token is sampled into *next. Returns 0, PFOR_STOPPED, or another
+ * negative error. A stopped step leaves the position for pfor_reset(). */
 int pfor_step(struct pfor *m, uint32_t token, int score, uint32_t *next);
 
 void pfor_reset(struct pfor *m);

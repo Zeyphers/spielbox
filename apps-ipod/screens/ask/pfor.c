@@ -483,6 +483,8 @@ int pfor_step(struct pfor *m, uint32_t token, int score, uint32_t *next)
     {
         ple_slice(m, l);
         layer_step(m, l, m->position);
+        if (m->poll && m->poll(m->poll_ctx))
+            return PFOR_STOPPED;
     }
     m->position++;
     if (score)
