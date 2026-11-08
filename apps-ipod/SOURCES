@@ -182,6 +182,8 @@ games/spike/spike_world.c
 games/quiz/quiz.c
 games/quiz/quiz_pick.c
 games/craft/craft.c
+screens/ask/ask.c
+screens/ask/pfor.c
 games/craft/craft_block.c
 games/craft/craft_hud.c
 games/craft/craft_math.c

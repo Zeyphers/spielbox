@@ -34,6 +34,7 @@
 #include "events.h"
 #include "system/appevents.h"
 #include "games/games_menu.h"
+#include "screens/ask/ask.h"
 #include "games/ps1/ps1.h"
 #include "games/n64/n64.h"
 #include "games/psp/psp.h"
@@ -118,6 +119,7 @@ struct native_game
 
 static const struct native_game native_games[] = {
     { "PodCraft", "podcraft", podcraftbox, podcraft_screen },
+    { "Ask AI", "askai", NULL, ask_screen },
 };
 
 static struct row rows[ROW_MAX];
@@ -463,6 +465,11 @@ int games_screen(void)
 {
     int sel = 0;
     int ret = GO_TO_PREVIOUS;
+
+#ifdef SIMULATOR
+    if (getenv("ROCKBOX_ASK"))
+        return ask_screen();
+#endif
 
     push_current_activity(ACTIVITY_GAMES);
     build_rows();
