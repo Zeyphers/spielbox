@@ -36,6 +36,9 @@
 // and sets up the video mode
 void I_InitGraphics (void);
 
+// Platform sink for the finished 8-bit framebuffer and PLAYPAL.
+void I_SetFrameSink (void (*sink)(const byte *fb, const byte *pal));
+
 
 void I_ShutdownGraphics(void);
 

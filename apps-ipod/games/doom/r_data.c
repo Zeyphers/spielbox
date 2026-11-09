@@ -27,6 +27,8 @@
 static const char
 rcsid[] = "$Id: r_data.c,v 1.4 1997/02/03 16:47:55 b1 Exp $";
 
+#include <ctype.h>
+
 #include "i_system.h"
 #include "z_zone.h"
 
@@ -40,10 +42,6 @@ rcsid[] = "$Id: r_data.c,v 1.4 1997/02/03 16:47:55 b1 Exp $";
 
 #include "doomstat.h"
 #include "r_sky.h"
-
-#ifdef LINUX
-#include  <alloca.h>
-#endif
 
 
 #include "r_data.h"
@@ -81,16 +79,23 @@ typedef struct
 // A DOOM wall texture is a list of patches
 // which are to be combined in a predefined order.
 //
+// This is the on-disk layout and must keep 16-bit and 32-bit fields:
+// masked is a 32-bit boolean, and the compiler would otherwise pad the
+// obsolete column directory on a 64-bit host.
+//
 typedef struct
 {
     char		name[8];
-    boolean		masked;	
-    short		width;
-    short		height;
-    void		**columndirectory;	// OBSOLETE
-    short		patchcount;
+    int32_t		masked;
+    int16_t		width;
+    int16_t		height;
+    int32_t		columndirectory;	// OBSOLETE
+    int16_t		patchcount;
     mappatch_t	patches[1];
-} maptexture_t;
+} __attribute__((packed)) maptexture_t;
+
+_Static_assert(sizeof(maptexture_t) == 32,
+	       "maptexture_t must match the WAD layout");
 
 
 // A single patch from a texture definition,
@@ -191,9 +196,6 @@ R_DrawColumnInCache
     int		count;
     int		position;
     byte*	source;
-    byte*	dest;
-	
-    dest = (byte *)cache + 3;
 	
     while (patch->topdelta != 0xff)
     {
@@ -319,7 +321,7 @@ void R_GenerateLookup (int texnum)
     //  that are covered by more than one patch.
     // Fill in the lump / offset, so columns
     //  with only a single patch are all done.
-    patchcount = (byte *)alloca (texture->width);
+    patchcount = Z_Malloc (texture->width, PU_STATIC, 0);
     memset (patchcount, 0, texture->width);
     patch = texture->patches;
 		
@@ -352,6 +354,7 @@ void R_GenerateLookup (int texnum)
 	{
 	    printf ("R_GenerateLookup: column without a patch (%s)\n",
 		    texture->name);
+	    Z_Free (patchcount);
 	    return;
 	}
 	// I_Error ("R_GenerateLookup: column without a patch");
@@ -371,6 +374,8 @@ void R_GenerateLookup (int texnum)
 	    texturecompositesize[texnum] += texture->height;
 	}
     }	
+
+    Z_Free (patchcount);
 }
 
 
@@ -448,7 +453,8 @@ void R_InitTextures (void)
     names = W_CacheLumpName ("PNAMES", PU_STATIC);
     nummappatches = LONG ( *((int *)names) );
     name_p = names+4;
-    patchlookup = alloca (nummappatches*sizeof(*patchlookup));
+    patchlookup = Z_Malloc (nummappatches*sizeof(*patchlookup),
+			    PU_STATIC, 0);
     
     for (i=0 ; i<nummappatches ; i++)
     {
@@ -479,13 +485,20 @@ void R_InitTextures (void)
     }
     numtextures = numtextures1 + numtextures2;
 	
-    textures = Z_Malloc (numtextures*4, PU_STATIC, 0);
-    texturecolumnlump = Z_Malloc (numtextures*4, PU_STATIC, 0);
-    texturecolumnofs = Z_Malloc (numtextures*4, PU_STATIC, 0);
-    texturecomposite = Z_Malloc (numtextures*4, PU_STATIC, 0);
-    texturecompositesize = Z_Malloc (numtextures*4, PU_STATIC, 0);
-    texturewidthmask = Z_Malloc (numtextures*4, PU_STATIC, 0);
-    textureheight = Z_Malloc (numtextures*4, PU_STATIC, 0);
+    textures = Z_Malloc (numtextures*sizeof(*textures), PU_STATIC, 0);
+    texturecolumnlump = Z_Malloc (numtextures*sizeof(*texturecolumnlump),
+				  PU_STATIC, 0);
+    texturecolumnofs = Z_Malloc (numtextures*sizeof(*texturecolumnofs),
+				 PU_STATIC, 0);
+    texturecomposite = Z_Malloc (numtextures*sizeof(*texturecomposite),
+				 PU_STATIC, 0);
+    texturecompositesize = Z_Malloc (numtextures
+				     *sizeof(*texturecompositesize),
+				     PU_STATIC, 0);
+    texturewidthmask = Z_Malloc (numtextures*sizeof(*texturewidthmask),
+				 PU_STATIC, 0);
+    textureheight = Z_Malloc (numtextures*sizeof(*textureheight),
+			      PU_STATIC, 0);
 
     totalwidth = 0;
     
@@ -531,7 +544,9 @@ void R_InitTextures (void)
 	texture->patchcount = SHORT(mtexture->patchcount);
 
 	memcpy (texture->name, mtexture->name, sizeof(texture->name));
-	mpatch = &mtexture->patches[0];
+	/* 22-byte header: name, 32-bit masked, width, height, column
+	 * directory and patchcount. */
+	mpatch = (mappatch_t *)((byte *)mtexture + 22);
 	patch = &texture->patches[0];
 
 	for (j=0 ; j<texture->patchcount ; j++, mpatch++, patch++)
@@ -545,8 +560,12 @@ void R_InitTextures (void)
 			 texture->name);
 	    }
 	}		
-	texturecolumnlump[i] = Z_Malloc (texture->width*2, PU_STATIC,0);
-	texturecolumnofs[i] = Z_Malloc (texture->width*2, PU_STATIC,0);
+	texturecolumnlump[i] = Z_Malloc (texture->width
+					 *sizeof(*texturecolumnlump[i]),
+					 PU_STATIC,0);
+	texturecolumnofs[i] = Z_Malloc (texture->width
+					*sizeof(*texturecolumnofs[i]),
+					PU_STATIC,0);
 
 	j = 1;
 	while (j*2 <= texture->width)
@@ -561,13 +580,15 @@ void R_InitTextures (void)
     Z_Free (maptex1);
     if (maptex2)
 	Z_Free (maptex2);
+    Z_Free (patchlookup);
     
     // Precalculate whatever possible.	
     for (i=0 ; i<numtextures ; i++)
 	R_GenerateLookup (i);
     
     // Create translation table for global animation.
-    texturetranslation = Z_Malloc ((numtextures+1)*4, PU_STATIC, 0);
+    texturetranslation = Z_Malloc ((numtextures+1)
+				   *sizeof(*texturetranslation), PU_STATIC, 0);
     
     for (i=0 ; i<numtextures ; i++)
 	texturetranslation[i] = i;
@@ -587,7 +608,8 @@ void R_InitFlats (void)
     numflats = lastflat - firstflat + 1;
 	
     // Create translation table for global animation.
-    flattranslation = Z_Malloc ((numflats+1)*4, PU_STATIC, 0);
+    flattranslation = Z_Malloc ((numflats+1)*sizeof(*flattranslation),
+				PU_STATIC, 0);
     
     for (i=0 ; i<numflats ; i++)
 	flattranslation[i] = i;
@@ -609,9 +631,12 @@ void R_InitSpriteLumps (void)
     lastspritelump = W_GetNumForName ("S_END") - 1;
     
     numspritelumps = lastspritelump - firstspritelump + 1;
-    spritewidth = Z_Malloc (numspritelumps*4, PU_STATIC, 0);
-    spriteoffset = Z_Malloc (numspritelumps*4, PU_STATIC, 0);
-    spritetopoffset = Z_Malloc (numspritelumps*4, PU_STATIC, 0);
+    spritewidth = Z_Malloc (numspritelumps*sizeof(*spritewidth),
+			    PU_STATIC, 0);
+    spriteoffset = Z_Malloc (numspritelumps*sizeof(*spriteoffset),
+			     PU_STATIC, 0);
+    spritetopoffset = Z_Malloc (numspritelumps*sizeof(*spritetopoffset),
+				PU_STATIC, 0);
 	
     for (i=0 ; i< numspritelumps ; i++)
     {
@@ -636,10 +661,13 @@ void R_InitColormaps (void)
     
     // Load in the light tables, 
     //  256 byte align tables.
+    uintptr_t	base;
+
     lump = W_GetNumForName("COLORMAP"); 
     length = W_LumpLength (lump) + 255; 
     colormaps = Z_Malloc (length, PU_STATIC, 0); 
-    colormaps = (byte *)( ((int)colormaps + 255)&~0xff); 
+    base = (uintptr_t)colormaps;
+    colormaps = (byte *)( (base + 255)&~(uintptr_t)0xff); 
     W_ReadLump (lump,colormaps); 
 }
 
@@ -702,8 +730,20 @@ int	R_CheckTextureNumForName (char *name)
 	return 0;
 		
     for (i=0 ; i<numtextures ; i++)
-	if (!strncasecmp (textures[i]->name, name, 8) )
+    {
+	int	j;
+	for (j=0 ; j<8 ; j++)
+	{
+	    int c1 = tolower((unsigned char)textures[i]->name[j]);
+	    int c2 = tolower((unsigned char)name[j]);
+	    if (c1 != c2)
+		break;
+	    if (!c1)
+		return i;
+	}
+	if (j == 8)
 	    return i;
+    }
 		
     return -1;
 }
@@ -759,7 +799,7 @@ void R_PrecacheLevel (void)
 	return;
     
     // Precache flats.
-    flatpresent = alloca(numflats);
+    flatpresent = Z_Malloc (numflats, PU_STATIC, 0);
     memset (flatpresent,0,numflats);	
 
     for (i=0 ; i<numsectors ; i++)
@@ -781,7 +821,7 @@ void R_PrecacheLevel (void)
     }
     
     // Precache textures.
-    texturepresent = alloca(numtextures);
+    texturepresent = Z_Malloc (numtextures, PU_STATIC, 0);
     memset (texturepresent,0, numtextures);
 	
     for (i=0 ; i<numsides ; i++)
@@ -816,7 +856,7 @@ void R_PrecacheLevel (void)
     }
     
     // Precache sprites.
-    spritepresent = alloca(numsprites);
+    spritepresent = Z_Malloc (numsprites, PU_STATIC, 0);
     memset (spritepresent,0, numsprites);
 	
     for (th = thinkercap.next ; th != &thinkercap ; th=th->next)
@@ -842,6 +882,10 @@ void R_PrecacheLevel (void)
 	    }
 	}
     }
+
+    Z_Free (flatpresent);
+    Z_Free (texturepresent);
+    Z_Free (spritepresent);
 }
 
 

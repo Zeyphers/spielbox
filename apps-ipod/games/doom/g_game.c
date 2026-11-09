@@ -492,8 +492,8 @@ void G_DoLoadLevel (void)
     joyxmove = joyymove = 0; 
     mousex = mousey = 0; 
     sendpause = sendsave = paused = false; 
-    memset (mousebuttons, 0, sizeof(mousebuttons)); 
-    memset (joybuttons, 0, sizeof(joybuttons)); 
+    memset (mousearray, 0, sizeof(mousearray)); 
+    memset (joyarray, 0, sizeof(joyarray)); 
 } 
  
  
@@ -1213,7 +1213,7 @@ void G_DoLoadGame (void)
     // skip the description field 
     memset (vcheck,0,sizeof(vcheck)); 
     sprintf (vcheck,"version %i",VERSION); 
-    if (strcmp (save_p, vcheck)) 
+    if (strcmp ((char *)save_p, vcheck)) 
 	return;				// bad version 
     save_p += VERSIONSIZE; 
 			 
@@ -1586,11 +1586,17 @@ void G_DoPlayDemo (void)
 	 
     gameaction = ga_nothing; 
     demobuffer = demo_p = W_CacheLumpName (defdemoname, PU_STATIC); 
-    if ( *demo_p++ != VERSION)
     {
-      fprintf( stderr, "Demo is from a different game version!\n");
-      gameaction = ga_nothing;
-      return;
+	int		demoversion = *demo_p++;
+
+	// The 1.9 IWAD demos carry version 109; the 1.9 and 1.10
+	// demo formats are otherwise identical.
+	if (demoversion != VERSION && demoversion != VERSION-1)
+	{
+	    fprintf( stderr, "Demo is from a different game version!\n");
+	    gameaction = ga_nothing;
+	    return;
+	}
     }
     
     skill = *demo_p++; 
@@ -1651,8 +1657,9 @@ boolean G_CheckDemoStatus (void)
     if (timingdemo) 
     { 
 	endtime = I_GetTime (); 
-	I_Error ("timed %i gametics in %i realtics",gametic 
+	printf ("timed %i gametics in %i realtics\n",gametic 
 		 , endtime-starttime); 
+	I_Quit (); 
     } 
 	 
     if (demoplayback) 
@@ -1677,7 +1684,7 @@ boolean G_CheckDemoStatus (void)
     if (demorecording) 
     { 
 	*demo_p++ = DEMOMARKER; 
-	M_WriteFile (demoname, demobuffer, demo_p - demobuffer); 
+	M_WriteFile (demoname, demobuffer, (int)(demo_p - demobuffer)); 
 	Z_Free (demobuffer); 
 	demorecording = false; 
 	I_Error ("Demo %s recorded",demoname); 

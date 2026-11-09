@@ -26,17 +26,9 @@ static const char
 rcsid[] = "$Id: w_wad.c,v 1.5 1997/02/03 16:47:57 b1 Exp $";
 
 
-#ifdef NORMALUNIX
 #include <ctype.h>
-#include <sys/types.h>
+#include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <malloc.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <alloca.h>
-#define O_BINARY		0
-#endif
 
 #include "doomtype.h"
 #include "m_swap.h"
@@ -47,8 +39,6 @@ rcsid[] = "$Id: w_wad.c,v 1.5 1997/02/03 16:47:57 b1 Exp $";
 #pragma implementation "w_wad.h"
 #endif
 #include "w_wad.h"
-
-
 
 
 
@@ -64,21 +54,24 @@ int			numlumps;
 void**			lumpcache;
 
 
-#define strcmpi	strcasecmp
+static int W_StrCaseCmp (const char* a, const char* b)
+{
+    int		ca;
+    int		cb;
+
+    do
+    {
+	ca = tolower((unsigned char)*a++);
+	cb = tolower((unsigned char)*b++);
+    } while (ca && ca == cb);
+
+    return ca - cb;
+}
+
 
 void strupr (char* s)
 {
-    while (*s) { *s = toupper(*s); s++; }
-}
-
-int filelength (int handle) 
-{ 
-    struct stat	fileinfo;
-    
-    if (fstat (handle,&fileinfo) == -1)
-	I_Error ("Error fstating");
-
-    return fileinfo.st_size;
+    while (*s) { *s = toupper((unsigned char)*s); s++; }
 }
 
 
@@ -109,10 +102,9 @@ ExtractFileBase
 	if (++length == 9)
 	    I_Error ("Filename base of %s >8 chars",path);
 
-	*dest++ = toupper((int)*src++);
+	*dest++ = toupper((unsigned char)*src++);
     }
 }
-
 
 
 
@@ -147,8 +139,10 @@ void W_AddFile (char *filename)
     int			length;
     int			startlump;
     filelump_t*		fileinfo;
+    filelump_t*		fileinfo_start;
     filelump_t		singleinfo;
     int			storehandle;
+    int			iswad;
     
     // open the file and add to directory
 
@@ -160,7 +154,7 @@ void W_AddFile (char *filename)
 	reloadlump = numlumps;
     }
 		
-    if ( (handle = open (filename,O_RDONLY | O_BINARY)) == -1)
+    if ( (handle = I_FileOpen (filename, I_MODE_READ)) == -1)
     {
 	printf (" couldn't open %s\n",filename);
 	return;
@@ -169,19 +163,23 @@ void W_AddFile (char *filename)
     printf (" adding %s\n",filename);
     startlump = numlumps;
 	
-    if (strcmpi (filename+strlen(filename)-3 , "wad" ) )
+    iswad = strlen(filename) >= 3
+	&& !W_StrCaseCmp (filename+strlen(filename)-3 , "wad" );
+
+    if (!iswad)
     {
 	// single lump file
-	fileinfo = &singleinfo;
+	fileinfo = fileinfo_start = &singleinfo;
 	singleinfo.filepos = 0;
-	singleinfo.size = LONG(filelength(handle));
+	singleinfo.size = I_FileLength(handle);
 	ExtractFileBase (filename, singleinfo.name);
 	numlumps++;
     }
     else 
     {
 	// WAD file
-	read (handle, &header, sizeof(header));
+	if (I_FileRead (handle, &header, sizeof(header)) != sizeof(header))
+	    I_Error ("Wad file %s is truncated", filename);
 	if (strncmp(header.identification,"IWAD",4))
 	{
 	    // Homebrew levels?
@@ -196,9 +194,10 @@ void W_AddFile (char *filename)
 	header.numlumps = LONG(header.numlumps);
 	header.infotableofs = LONG(header.infotableofs);
 	length = header.numlumps*sizeof(filelump_t);
-	fileinfo = alloca (length);
-	lseek (handle, header.infotableofs, SEEK_SET);
-	read (handle, fileinfo, length);
+	fileinfo = fileinfo_start = Z_Malloc (length, PU_STATIC, 0);
+	I_FileSeek (handle, header.infotableofs);
+	if (I_FileRead (handle, fileinfo, length) != length)
+	    I_Error ("Wad file %s has a bad directory", filename);
 	numlumps += header.numlumps;
     }
 
@@ -213,16 +212,19 @@ void W_AddFile (char *filename)
 	
     storehandle = reloadname ? -1 : handle;
 	
-    for (i=startlump ; i<numlumps ; i++,lump_p++, fileinfo++)
+    for (i=startlump ; i<(unsigned)numlumps ; i++,lump_p++, fileinfo++)
     {
 	lump_p->handle = storehandle;
 	lump_p->position = LONG(fileinfo->filepos);
 	lump_p->size = LONG(fileinfo->size);
 	strncpy (lump_p->name, fileinfo->name, 8);
     }
+
+    if (iswad)
+	Z_Free (fileinfo_start);
 	
     if (reloadname)
-	close (handle);
+	I_FileClose (handle);
 }
 
 
@@ -246,22 +248,24 @@ void W_Reload (void)
     if (!reloadname)
 	return;
 		
-    if ( (handle = open (reloadname,O_RDONLY | O_BINARY)) == -1)
+    if ( (handle = I_FileOpen (reloadname, I_MODE_READ)) == -1)
 	I_Error ("W_Reload: couldn't open %s",reloadname);
 
-    read (handle, &header, sizeof(header));
+    if (I_FileRead (handle, &header, sizeof(header)) != sizeof(header))
+	I_Error ("W_Reload: couldn't read %s",reloadname);
     lumpcount = LONG(header.numlumps);
     header.infotableofs = LONG(header.infotableofs);
     length = lumpcount*sizeof(filelump_t);
-    fileinfo = alloca (length);
-    lseek (handle, header.infotableofs, SEEK_SET);
-    read (handle, fileinfo, length);
+    fileinfo = Z_Malloc (length, PU_STATIC, 0);
+    I_FileSeek (handle, header.infotableofs);
+    if (I_FileRead (handle, fileinfo, length) != length)
+	I_Error ("W_Reload: couldn't read %s directory",reloadname);
     
     // Fill in lumpinfo
     lump_p = &lumpinfo[reloadlump];
 	
     for (i=reloadlump ;
-	 i<reloadlump+lumpcount ;
+	 i<(unsigned)reloadlump+lumpcount ;
 	 i++,lump_p++, fileinfo++)
     {
 	if (lumpcache[i])
@@ -270,8 +274,9 @@ void W_Reload (void)
 	lump_p->position = LONG(fileinfo->filepos);
 	lump_p->size = LONG(fileinfo->size);
     }
-	
-    close (handle);
+
+    Z_Free (fileinfo - lumpcount);
+    I_FileClose (handle);
 }
 
 
@@ -297,7 +302,7 @@ void W_InitMultipleFiles (char** filenames)
     numlumps = 0;
 
     // will be realloced as lumps are added
-    lumpinfo = malloc(1);	
+    lumpinfo = NULL;	
 
     for ( ; *filenames ; filenames++)
 	W_AddFile (*filenames);
@@ -350,27 +355,22 @@ int W_NumLumps (void)
 
 int W_CheckNumForName (char* name)
 {
-    union {
-	char	s[9];
-	int	x[2];
-	
-    } name8;
-    
-    int		v1;
-    int		v2;
+    char	name8[9];
+    uint32_t	v1;
+    uint32_t	v2;
     lumpinfo_t*	lump_p;
+    uint32_t	n1;
+    uint32_t	n2;
 
     // make the name into two integers for easy compares
-    strncpy (name8.s,name,8);
-
-    // in case the name was a fill 8 chars
-    name8.s[8] = 0;
+    memset (name8, 0, sizeof(name8));
+    strncpy (name8,name,8);
 
     // case insensitive
-    strupr (name8.s);		
+    strupr (name8);		
 
-    v1 = name8.x[0];
-    v2 = name8.x[1];
+    memcpy (&v1, name8, 4);
+    memcpy (&v2, name8+4, 4);
 
 
     // scan backwards so patch lump files take precedence
@@ -378,8 +378,9 @@ int W_CheckNumForName (char* name)
 
     while (lump_p-- != lumpinfo)
     {
-	if ( *(int *)lump_p->name == v1
-	     && *(int *)&lump_p->name[4] == v2)
+	memcpy (&n1, lump_p->name, 4);
+	memcpy (&n2, lump_p->name+4, 4);
+	if ( n1 == v1 && n2 == v2)
 	{
 	    return lump_p - lumpinfo;
 	}
@@ -447,21 +448,21 @@ W_ReadLump
     if (l->handle == -1)
     {
 	// reloadable file, so use open / read / close
-	if ( (handle = open (reloadname,O_RDONLY | O_BINARY)) == -1)
+	if ( (handle = I_FileOpen (reloadname, I_MODE_READ)) == -1)
 	    I_Error ("W_ReadLump: couldn't open %s",reloadname);
     }
     else
 	handle = l->handle;
 		
-    lseek (handle, l->position, SEEK_SET);
-    c = read (handle, dest, l->size);
+    I_FileSeek (handle, l->position);
+    c = I_FileRead (handle, dest, l->size);
 
     if (c < l->size)
 	I_Error ("W_ReadLump: only read %i of %i on lump %i",
 		 c,l->size,lump);	
 
     if (l->handle == -1)
-	close (handle);
+	I_FileClose (handle);
 		
     // ??? I_EndRead ();
 }
@@ -479,7 +480,7 @@ W_CacheLumpNum
 {
     byte*	ptr;
 
-    if ((unsigned)lump >= numlumps)
+    if ((unsigned)lump >= (unsigned)numlumps)
 	I_Error ("W_CacheLumpNum: %i >= numlumps",lump);
 		
     if (!lumpcache[lump])
@@ -573,5 +574,3 @@ void W_Profile (void)
     }
     fclose (f);
 }
-
-

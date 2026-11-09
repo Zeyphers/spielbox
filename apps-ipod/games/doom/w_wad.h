@@ -28,24 +28,28 @@
 #pragma interface
 #endif
 
+#include <stdint.h>
+
 
 //
 // TYPES
+// The on-disk structures use fixed-width fields: the WAD format is
+// 32-bit whatever the host pointer size is.
 //
 typedef struct
 {
     // Should be "IWAD" or "PWAD".
     char		identification[4];		
-    int			numlumps;
-    int			infotableofs;
+    int32_t		numlumps;
+    int32_t		infotableofs;
     
 } wadinfo_t;
 
 
 typedef struct
 {
-    int			filepos;
-    int			size;
+    int32_t		filepos;
+    int32_t		size;
     char		name[8];
     
 } filelump_t;

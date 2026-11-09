@@ -71,17 +71,14 @@ FixedDiv2
 ( fixed_t	a,
   fixed_t	b )
 {
-#if 0
     long long c;
+
+    if (!b)
+	I_Error("FixedDiv: divide by zero");
+
     c = ((long long)a<<16) / ((long long)b);
-    return (fixed_t) c;
-#endif
 
-    double c;
-
-    c = ((double)a) / ((double)b) * FRACUNIT;
-
-    if (c >= 2147483648.0 || c < -2147483648.0)
+    if (c >= 2147483648LL || c < -2147483648LL)
 	I_Error("FixedDiv: divide by zero");
     return (fixed_t) c;
 }

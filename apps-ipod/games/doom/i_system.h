@@ -83,6 +83,23 @@ void I_Quit (void);
 // just mallocs under unix
 byte* I_AllocLow (int length);
 
+
+//
+// File access. The engine never calls the host's file API directly;
+// each platform's i_* layer implements these.
+//
+#define I_MODE_READ	0
+#define I_MODE_WRITE	1
+
+int	I_FileOpen (const char *name, int mode);
+int	I_FileRead (int handle, void *buf, int count);
+int	I_FileWrite (int handle, const void *buf, int count);
+int	I_FileSeek (int handle, int offset);
+int	I_FileLength (int handle);
+void	I_FileClose (int handle);
+int	I_FileExists (const char *name);
+int	I_MakeDir (const char *name);
+
 void I_Tactile (int on, int off, int total);
 
 

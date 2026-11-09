@@ -42,6 +42,12 @@ rcsid[] = "$Id: z_zone.c,v 1.4 1997/02/03 16:47:58 b1 Exp $";
  
 #define ZONEID	0x1d4a11
 
+/* Blocks start on a pointer boundary so memblock_t is always aligned. */
+#define ZONE_ALIGN	(sizeof(void *))
+
+_Static_assert(sizeof(memblock_t) % ZONE_ALIGN == 0,
+	       "memblock_t must stay pointer aligned");
+
 
 typedef struct
 {
@@ -129,7 +135,7 @@ void Z_Free (void* ptr)
     if (block->id != ZONEID)
 	I_Error ("Z_Free: freed a pointer without ZONEID");
 		
-    if (block->user > (void **)0x100)
+    if ((uintptr_t)block->user > 0x100)
     {
 	// smaller values are not pointers
 	// Note: OS-dependend?
@@ -192,7 +198,7 @@ Z_Malloc
     memblock_t* newblock;
     memblock_t*	base;
 
-    size = (size + 3) & ~3;
+    size = (size + ZONE_ALIGN - 1) & ~(ZONE_ALIGN - 1);
     
     // scan through the block list,
     // looking for the first free block
@@ -437,7 +443,7 @@ Z_ChangeTag2
     if (block->id != ZONEID)
 	I_Error ("Z_ChangeTag: freed a pointer without ZONEID");
 
-    if (tag >= PU_PURGELEVEL && (unsigned)block->user < 0x100)
+    if (tag >= PU_PURGELEVEL && (uintptr_t)block->user < 0x100)
 	I_Error ("Z_ChangeTag: an owner is required for purgable blocks");
 
     block->tag = tag;
