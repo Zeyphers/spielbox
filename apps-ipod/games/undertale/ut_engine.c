@@ -317,6 +317,51 @@ static void set_cursor(int32_t cursor)
     (void)cursor;
 }
 
+static bool ut_data_file(const char *dir, char *path, size_t len)
+{
+    snprintf(path, len, "%s/game.ios", dir);
+    if (file_present(path))
+        return true;
+    snprintf(path, len, "%s/data.win", dir);
+    return file_present(path);
+}
+
+static DataWin *ut_parse_data_win(const char *path)
+{
+    DataWinParserOptions options = {0};
+
+    options.parseGen8 = true;
+    options.parseOptn = true;
+    options.parseLang = true;
+    options.parseExtn = true;
+    options.parseSond = true;
+    options.parseAgrp = true;
+    options.parseSprt = true;
+    options.parseBgnd = true;
+    options.parsePath = true;
+    options.parseScpt = true;
+    options.parseGlob = true;
+    options.parseShdr = true;
+    options.parseFont = true;
+    options.parseTmln = true;
+    options.parseObjt = true;
+    options.parseRoom = true;
+    options.parseTpag = true;
+    options.parseCode = true;
+    options.parseVari = true;
+    options.parseFunc = true;
+    options.parseStrg = true;
+    options.parseTxtr = true;
+    options.parseAudo = true;
+    options.skipLoadingPreciseMasksForNonPreciseSprites = true;
+    options.loadType = DATAWINLOADTYPE_LOAD_PER_CHUNK;
+    options.lazyLoadRooms = true;
+    options.lazyLoadTextures = true;
+    options.lazyLoadAudio = true;
+
+    return DataWin_parse(path, options);
+}
+
 int ut_engine_run(const char *dir)
 {
     char path[256];
@@ -338,15 +383,10 @@ int ut_engine_run(const char *dir)
     volatile int measured_frames = 0;
 #endif
 
-    snprintf(path, sizeof(path), "%s/game.ios", dir);
-    if (!file_present(path))
+    if (!ut_data_file(dir, path, sizeof(path)))
     {
-        snprintf(path, sizeof(path), "%s/data.win", dir);
-        if (!file_present(path))
-        {
-            ut_log("UNDERTALE: no game.ios or data.win in %s\n", dir);
-            return UT_ERR_NO_DATA;
-        }
+        ut_log("UNDERTALE: no game.ios or data.win in %s\n", dir);
+        return UT_ERR_NO_DATA;
     }
 
     ut_log("UNDERTALE: loading %s\n", path);
@@ -359,46 +399,13 @@ int ut_engine_run(const char *dir)
     }
 
     {
-        DataWinParserOptions options = {0};
-
-        options.parseGen8 = true;
-        options.parseOptn = true;
-        options.parseLang = true;
-        options.parseExtn = true;
-        options.parseSond = true;
-        options.parseAgrp = true;
-        options.parseSprt = true;
-        options.parseBgnd = true;
-        options.parsePath = true;
-        options.parseScpt = true;
-        options.parseGlob = true;
-        options.parseShdr = true;
-        options.parseFont = true;
-        options.parseTmln = true;
-        options.parseObjt = true;
-        options.parseRoom = true;
-        options.parseTpag = true;
-        options.parseCode = true;
-        options.parseVari = true;
-        options.parseFunc = true;
-        options.parseStrg = true;
-        options.parseTxtr = true;
-        options.parseAudo = true;
-        options.skipLoadingPreciseMasksForNonPreciseSprites = true;
-        options.loadType = DATAWINLOADTYPE_LOAD_PER_CHUNK;
-        options.lazyLoadRooms = true;
-        options.lazyLoadTextures = true;
-        options.lazyLoadAudio = true;
-
-        {
 #ifdef SIMULATOR
-            uint64_t t0 = ut_now_us();
+        uint64_t t0 = ut_now_us();
 #endif
-            data_win = DataWin_parse(path, options);
+        data_win = ut_parse_data_win(path);
 #ifdef SIMULATOR
-            parse_us = ut_now_us() - t0;
+        parse_us = ut_now_us() - t0;
 #endif
-        }
     }
     if (!data_win)
     {
@@ -411,6 +418,8 @@ int ut_engine_run(const char *dir)
 
     vm = VM_create(data_win);
     renderer = SWRenderer_create();
+    if (renderer)
+        SWRenderer_setGameDir(renderer, dir);
     ut_log_heap("after vm+renderer");
     snprintf(save_dir, sizeof(save_dir), "%s/save", dir);
     fs = ut_file_system_create(dir, save_dir);
@@ -595,3 +604,44 @@ cleanup:
         return UT_ERR_NO_MEMORY;
     return result;
 }
+
+#ifdef SIMULATOR
+int ut_engine_prebuild_cache(const char *dir)
+{
+    char path[256];
+    DataWin *data_win;
+    Renderer *renderer;
+    uint32_t page_count;
+    int built;
+
+    if (!ut_data_file(dir, path, sizeof(path)))
+    {
+        ut_log("UNDERTALE: no game.ios or data.win in %s\n", dir);
+        return UT_ERR_NO_DATA;
+    }
+    data_win = ut_parse_data_win(path);
+    if (!data_win)
+    {
+        ut_log("UNDERTALE: DataWin_parse failed\n");
+        return UT_ERR_LOAD;
+    }
+
+    page_count = data_win->txtr.count;
+    renderer = SWRenderer_create();
+    if (!renderer)
+    {
+        DataWin_free(data_win);
+        return UT_ERR_NO_MEMORY;
+    }
+
+    SWRenderer_setGameDir(renderer, dir);
+    renderer->vtable->init(renderer, data_win);
+    built = SWRenderer_prebuildCache(renderer);
+    ut_log("UNDERTALE: prebuilt %d of %u texture pages in %s/cache\n",
+           built, (unsigned) page_count, dir);
+
+    renderer->vtable->destroy(renderer);
+    DataWin_free(data_win);
+    return built == (int) page_count ? UT_OK : UT_ERR_LOAD;
+}
+#endif

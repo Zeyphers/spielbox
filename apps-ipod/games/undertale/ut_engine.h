@@ -27,6 +27,12 @@
  * game directory). */
 int ut_engine_run(const char *dir);
 
+#ifdef SIMULATOR
+/* Decodes every texture page and writes its cache file, without running the
+ * game. Used by the host harness to pre-build a cache. */
+int ut_engine_prebuild_cache(const char *dir);
+#endif
+
 /* Implemented by undertale.c, outside the localised object. */
 void ut_present_frame(const uint16_t *fb, int w, int h);
 uint32_t ut_buttons(void);

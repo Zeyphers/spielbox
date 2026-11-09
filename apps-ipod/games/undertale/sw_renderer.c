@@ -1,5 +1,6 @@
 #include "sw_renderer.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -7,6 +8,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+
+#include "dir.h"
 
 #include "utils.h"
 #include "text_utils.h"
@@ -19,8 +22,23 @@
 // RGB565 plus an 8-bit alpha plane (or a 1-bit mask when the source alpha is
 // only ever 0/255). This keeps a 2048x2048 page around 8.5 MB instead of the
 // 16 MB RGBA the decoder hands us.
-#define SW_TEXTURE_CACHE_BUDGET (14u * 1024u * 1024u)
+//
+// Converted pages are also cached on disk, so a page is decoded once. The file
+// is a 32-byte little-endian header, the RGB565 plane, then the mask or alpha
+// plane. The data.win blob offset and size key it to the data file it was made
+// from; the total size is checked exactly, so a partial write is rejected.
 #define SW_HEAP_HEADROOM (2u * 1024u * 1024u)
+#define SW_TEXTURE_CACHE_MIN (14u * 1024u * 1024u)
+#define SW_HEAP_RESERVE (23u * 1024u * 1024u)
+
+#define SW_TXTR_MAGIC 0x43585455u /* "UTXC" */
+#define SW_TXTR_VERSION 1u
+#define SW_TXTR_HEADER_BYTES 32u
+#define SW_TXTR_MAX_DIM 4096u
+#define SW_TXTR_ALPHA_MASK 1u
+#define SW_TXTR_ALPHA_8BIT 2u
+#define SW_TXTR_CACHE_DIR_BYTES 512u
+#define SW_TXTR_CACHE_PATH_BYTES 640u
 
 typedef struct {
     uint16_t* rgb;
@@ -101,6 +119,9 @@ typedef struct SWRenderer {
     bool warnedTiledLimit;
     bool warnedSurfacePixels;
     bool droppedMappedTextures;
+
+    char cacheDir[SW_TXTR_CACHE_DIR_BYTES];
+    bool cacheWriteFailed;
 } SWRenderer;
 
 // ===[ Small helpers ]===
@@ -316,9 +337,20 @@ static bool swEvictOldest(SWRenderer* r, uint32_t keepId) {
     return true;
 }
 
+// The cache gets the heap minus a reserve for the parsed data file, the VM and
+// the engine's own allocations. Decode temporaries are not charged to it.
+static size_t swTextureBudget(void) {
+    size_t limit = 0;
+    ut_heap_stats(NULL, NULL, &limit);
+    if (limit <= SW_HEAP_RESERVE) return SW_TEXTURE_CACHE_MIN;
+    limit -= SW_HEAP_RESERVE;
+    return limit < SW_TEXTURE_CACHE_MIN ? SW_TEXTURE_CACHE_MIN : limit;
+}
+
 // Cached pages are held to the budget.
 static void swEvictFor(SWRenderer* r, size_t need, uint32_t keepId) {
-    while (r->textureBytes + need > SW_TEXTURE_CACHE_BUDGET) {
+    size_t budget = swTextureBudget();
+    while (r->textureBytes + need > budget) {
         if (!swEvictOldest(r, keepId)) break;
     }
 }
@@ -357,6 +389,198 @@ static bool swBlobDimensions(const uint8_t* blob, size_t size, int32_t* w, int32
     return *w > 0 && *h > 0;
 }
 
+// ===[ Texture disk cache ]===
+
+static void swPutU32LE(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+    p[2] = (uint8_t) (v >> 16);
+    p[3] = (uint8_t) (v >> 24);
+}
+
+static uint32_t swGetU32LE(const uint8_t* p) {
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
+           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+static bool swReadFull(FILE* f, void* buf, size_t size) {
+    uint8_t* p = (uint8_t*) buf;
+    while (size > 0) {
+        size_t n = fread(p, 1, size, f);
+        if (n == 0) return false;
+        p += n;
+        size -= n;
+    }
+    return true;
+}
+
+static bool swWriteFull(FILE* f, const void* buf, size_t size) {
+    const uint8_t* p = (const uint8_t*) buf;
+    while (size > 0) {
+        size_t n = fwrite(p, 1, size, f);
+        if (n == 0) return false;
+        p += n;
+        size -= n;
+    }
+    return true;
+}
+
+static bool swCachePath(SWRenderer* r, uint32_t pageId, const char* suffix,
+                        char* path, size_t len) {
+    int n;
+
+    if (r->cacheDir[0] == '\0') return false;
+    n = snprintf(path, len, "%s/txtr-%u.%s", r->cacheDir, (unsigned) pageId,
+                 suffix);
+    return n > 0 && (size_t) n < len;
+}
+
+// Reads a converted page if the file exists and matches the data file. Any
+// mismatch falls back to a decode; the caller never sees a partial page.
+static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
+    DataWin* dw = r->base.dataWin;
+    Texture* txtr = &dw->txtr.textures[pageId];
+    char path[SW_TXTR_CACHE_PATH_BYTES];
+    uint8_t header[SW_TXTR_HEADER_BYTES];
+    uint32_t w, h, kind, keyOffset, keySize;
+    size_t count, rgbBytes, planeBytes, need;
+    uint16_t* rgb;
+    uint8_t* plane;
+    FILE* f;
+
+    if (txtr->blobOffset == 0 || txtr->blobSize == 0) return false;
+    if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return false;
+    f = fopen(path, "rb");
+    if (!f) return false;
+
+    if (!swReadFull(f, header, sizeof(header))) goto reject;
+    if (swGetU32LE(header + 0) != SW_TXTR_MAGIC) goto reject;
+    if (swGetU32LE(header + 4) != SW_TXTR_VERSION) goto reject;
+    if (swGetU32LE(header + 8) != pageId) goto reject;
+    w = swGetU32LE(header + 12);
+    h = swGetU32LE(header + 16);
+    kind = swGetU32LE(header + 20);
+    keyOffset = swGetU32LE(header + 24);
+    keySize = swGetU32LE(header + 28);
+    if (w == 0 || h == 0 || w > SW_TXTR_MAX_DIM || h > SW_TXTR_MAX_DIM)
+        goto reject;
+    if (kind != SW_TXTR_ALPHA_MASK && kind != SW_TXTR_ALPHA_8BIT) goto reject;
+    if (keyOffset != txtr->blobOffset || keySize != txtr->blobSize)
+        goto reject;
+
+    count = (size_t) w * (size_t) h;
+    rgbBytes = count * sizeof(uint16_t);
+    planeBytes = kind == SW_TXTR_ALPHA_MASK ? (count + 7u) / 8u : count;
+    need = rgbBytes + planeBytes;
+
+    // Both targets are little-endian, so the planes are read as written.
+    swEvictFor(r, need, pageId);
+    rgb = (uint16_t*) malloc(rgbBytes);
+    plane = (uint8_t*) malloc(planeBytes);
+    if (!rgb || !plane) {
+        free(rgb);
+        free(plane);
+        while (swEvictOldest(r, pageId)) {}
+        rgb = (uint16_t*) malloc(rgbBytes);
+        plane = (uint8_t*) malloc(planeBytes);
+        if (!rgb || !plane) {
+            free(rgb);
+            free(plane);
+            goto reject;
+        }
+        ut_heap_clear_oom();
+    }
+    if (!swReadFull(f, rgb, rgbBytes) || !swReadFull(f, plane, planeBytes) ||
+        fgetc(f) != EOF) {
+        free(rgb);
+        free(plane);
+        goto reject;
+    }
+    fclose(f);
+
+    t->rgb = rgb;
+    t->alpha = kind == SW_TXTR_ALPHA_8BIT ? plane : NULL;
+    t->mask = kind == SW_TXTR_ALPHA_MASK ? plane : NULL;
+    t->w = (int32_t) w;
+    t->h = (int32_t) h;
+    t->loaded = true;
+    t->bytes = need;
+    t->lastUse = ++r->useCounter;
+    r->textureBytes += need;
+
+    {
+        size_t heapUsed = 0, heapPeak = 0;
+        ut_heap_stats(&heapUsed, &heapPeak, NULL);
+        logInfo("SW: Loaded TXTR page %u (%dx%d, %s, from cache, "
+                "cache %.1f MB, heap %u peak %u MB)\n",
+                (unsigned) pageId, (int) w, (int) h,
+                kind == SW_TXTR_ALPHA_MASK ? "1-bit alpha" : "8-bit alpha",
+                (double) r->textureBytes / (1024.0 * 1024.0),
+                (unsigned) (heapUsed >> 20), (unsigned) (heapPeak >> 20));
+    }
+    return true;
+
+reject:
+    fclose(f);
+    return false;
+}
+
+// Writes a decoded page through a temporary name, so a reset mid-write leaves
+// no file the next run will accept.
+static void swSaveCache(SWRenderer* r, uint32_t pageId, const SWTexture* t) {
+    DataWin* dw = r->base.dataWin;
+    Texture* txtr = &dw->txtr.textures[pageId];
+    char path[SW_TXTR_CACHE_PATH_BYTES];
+    char tmp[SW_TXTR_CACHE_PATH_BYTES];
+    uint8_t header[SW_TXTR_HEADER_BYTES];
+    size_t count = (size_t) t->w * (size_t) t->h;
+    size_t rgbBytes = count * sizeof(uint16_t);
+    size_t planeBytes = t->mask ? (count + 7u) / 8u : count;
+    const uint8_t* plane = t->mask ? t->mask : t->alpha;
+    FILE* f;
+    bool ok;
+
+    if (r->cacheDir[0] == '\0' || r->cacheWriteFailed) return;
+    if (txtr->blobOffset == 0 || txtr->blobSize == 0) return;
+    if (!dir_exists(r->cacheDir) && mkdir(r->cacheDir) != 0 &&
+        !dir_exists(r->cacheDir)) {
+        r->cacheWriteFailed = true;
+        logWarn("SW: Cannot create texture cache %s\n", r->cacheDir);
+        return;
+    }
+    if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return;
+    if (!swCachePath(r, pageId, "tmp", tmp, sizeof(tmp))) return;
+
+    swPutU32LE(header + 0, SW_TXTR_MAGIC);
+    swPutU32LE(header + 4, SW_TXTR_VERSION);
+    swPutU32LE(header + 8, pageId);
+    swPutU32LE(header + 12, (uint32_t) t->w);
+    swPutU32LE(header + 16, (uint32_t) t->h);
+    swPutU32LE(header + 20, t->mask ? SW_TXTR_ALPHA_MASK : SW_TXTR_ALPHA_8BIT);
+    swPutU32LE(header + 24, txtr->blobOffset);
+    swPutU32LE(header + 28, txtr->blobSize);
+
+    f = fopen(tmp, "wb");
+    if (!f) {
+        r->cacheWriteFailed = true;
+        logWarn("SW: Cannot write texture cache %s\n", tmp);
+        return;
+    }
+    ok = swWriteFull(f, header, sizeof(header)) &&
+         swWriteFull(f, t->rgb, rgbBytes) &&
+         plane != NULL && swWriteFull(f, plane, planeBytes);
+    if (fclose(f) != 0) ok = false;
+
+    if (ok && rename(tmp, path) == 0) {
+        logInfo("SW: Cached TXTR page %u (%u KB)\n", (unsigned) pageId,
+                (unsigned) ((SW_TXTR_HEADER_BYTES + rgbBytes + planeBytes) >> 10));
+    } else {
+        remove(tmp);
+        r->cacheWriteFailed = true;
+        logWarn("SW: Cannot write texture cache %s\n", path);
+    }
+}
+
 static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTexture) {
     *outTexture = nullptr;
     if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
@@ -368,6 +592,11 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
         return true;
     }
     if (t->failed) return false;
+
+    if (swLoadCache(r, (uint32_t) pageId, t)) {
+        *outTexture = t;
+        return true;
+    }
 
     DataWin* dw = r->base.dataWin;
     Texture* txtr = &dw->txtr.textures[pageId];
@@ -472,9 +701,11 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     t->lastUse = ++r->useCounter;
     r->textureBytes += need;
 
+    swSaveCache(r, (uint32_t) pageId, t);
+
     size_t heapUsed = 0, heapPeak = 0;
     ut_heap_stats(&heapUsed, &heapPeak, NULL);
-    logInfo("SW: Loaded TXTR page %u (%dx%d, %s, cache %.1f MB, heap %u peak %u MB)\n",
+    logInfo("SW: Loaded TXTR page %u (%dx%d, %s, decoded, cache %.1f MB, heap %u peak %u MB)\n",
             (uint32_t) pageId, w, h, binary ? "1-bit alpha" : "8-bit alpha",
             (double) r->textureBytes / (1024.0 * 1024.0),
             (unsigned) (heapUsed >> 20), (unsigned) (heapPeak >> 20));
@@ -2523,6 +2754,34 @@ Renderer* SWRenderer_create(void) {
     r->base.blendFactors.srcAlpha = bm_src_alpha;
     r->base.blendFactors.dstAlpha = bm_inv_src_alpha;
     return (Renderer*) r;
+}
+
+void SWRenderer_setGameDir(Renderer* renderer, const char* gameDir) {
+    SWRenderer* r = swRenderer(renderer);
+    int n;
+
+    if (!r) return;
+    r->cacheDir[0] = '\0';
+    r->cacheWriteFailed = false;
+    if (!gameDir || gameDir[0] == '\0') return;
+    n = snprintf(r->cacheDir, sizeof(r->cacheDir), "%s/cache", gameDir);
+    if (n < 0 || (size_t) n >= sizeof(r->cacheDir)) r->cacheDir[0] = '\0';
+}
+
+int SWRenderer_prebuildCache(Renderer* renderer) {
+    SWRenderer* r = swRenderer(renderer);
+    int pages = 0;
+
+    if (!r || !r->textures || !r->base.dataWin) return 0;
+    for (uint32_t i = 0; i < r->textureCount; i++) {
+        SWTexture* t = NULL;
+
+        if (swEnsureTexture(r, (int32_t) i, &t)) pages++;
+        /* The file is on disk, so a resident page only fragments the heap the
+         * next decode needs. */
+        while (swEvictOldest(r, UINT32_MAX)) {}
+    }
+    return pages;
 }
 
 void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {

@@ -14,6 +14,15 @@
 // through its vtable like any other renderer.
 Renderer* SWRenderer_create(void);
 
+// Sets the game directory. Converted texture pages are cached in
+// <gameDir>/cache; NULL or "" disables the disk cache.
+void SWRenderer_setGameDir(Renderer* renderer, const char* gameDir);
+
+// Decodes every texture page, writing each one's cache file. Returns the
+// number of pages decoded. The renderer must have been initialized with a
+// DataWin.
+int SWRenderer_prebuildCache(Renderer* renderer);
+
 // Clears the 320x240 platform framebuffer (not the current render target).
 // main.c calls this at the start of each frame, mirroring the GL clear.
 void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color);
