@@ -225,6 +225,15 @@ uint64_t ut_now_us(void)
     return (uint64_t)current_tick * 1000000u / HZ;
 }
 
+uint32_t ut_usec(void)
+{
+#ifdef SIMULATOR
+    return (uint32_t)ut_now_us();
+#else
+    return USEC_TIMER;
+#endif
+}
+
 void ut_sleep_us(uint32_t us)
 {
     uint32_t ticks = (uint32_t)(((uint64_t)us * HZ + 999999u) / 1000000u);

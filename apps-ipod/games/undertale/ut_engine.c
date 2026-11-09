@@ -70,6 +70,109 @@ static void ut_log_heap(const char *label)
            (unsigned)(peak >> 20));
 }
 
+/* Where a frame's time goes. Draw is the whole draw pass, game code in draw
+ * events included; raster is the part of it spent inside the renderer. */
+enum { T_STEP, T_AUDIO, T_DRAW, T_RASTER, T_PRESENT, T_ROOM, T_COUNT };
+static uint32_t s_sect_us[T_COUNT];
+static uint32_t s_sect_t0;
+
+static void sect_start(void)
+{
+    s_sect_t0 = ut_usec();
+}
+
+static void sect_end(int which)
+{
+    uint32_t now = ut_usec();
+
+    s_sect_us[which] += now - s_sect_t0;
+    s_sect_t0 = now;
+}
+
+static RendererVtable s_raw;
+
+#define RASTER(call) do { uint32_t t0_ = ut_usec(); call; \
+    s_sect_us[T_RASTER] += ut_usec() - t0_; } while (0)
+
+static void p_drawSprite(Renderer *r, int32_t tp, float x, float y, float ox,
+                         float oy, float xs, float ys, float ang, uint32_t c,
+                         float a)
+{
+    RASTER(s_raw.drawSprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a));
+}
+
+static void p_drawSpritePart(Renderer *r, int32_t tp, int32_t sx, int32_t sy,
+                             int32_t sw, int32_t sh, float x, float y,
+                             float xs, float ys, float ang, float px, float py,
+                             uint32_t c, float a)
+{
+    RASTER(s_raw.drawSpritePart(r, tp, sx, sy, sw, sh, x, y, xs, ys, ang,
+                                px, py, c, a));
+}
+
+static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
+                            float y2, uint32_t c, float a, bool outline)
+{
+    RASTER(s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
+}
+
+static void p_drawText(Renderer *r, const char *t, float x, float y, float xs,
+                       float ys, float ang, float sep)
+{
+    RASTER(s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
+}
+
+static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
+                            float xs, float ys, float ang, int32_t c1,
+                            int32_t c2, int32_t c3, int32_t c4, float a,
+                            float sep)
+{
+    RASTER(s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
+                               sep));
+}
+
+static void p_drawSpriteTiled(Renderer *r, int32_t tp, float ox, float oy,
+                              float x, float y, float xs, float ys, bool tx,
+                              bool ty, float rw, float rh, uint32_t c, float a)
+{
+    RASTER(s_raw.drawSpriteTiled(r, tp, ox, oy, x, y, xs, ys, tx, ty, rw, rh,
+                                 c, a));
+}
+
+static void p_drawSurface(Renderer *r, int32_t id, int32_t sl, int32_t st,
+                          int32_t sw, int32_t sh, float x, float y, float xs,
+                          float ys, float ang, uint32_t c, float a)
+{
+    RASTER(s_raw.drawSurface(r, id, sl, st, sw, sh, x, y, xs, ys, ang, c, a));
+}
+
+static void p_clearScreen(Renderer *r, uint32_t c, float a)
+{
+    RASTER(s_raw.clearScreen(r, c, a));
+}
+
+static void p_endFrameEnd(Renderer *r)
+{
+    RASTER(s_raw.endFrameEnd(r));
+}
+
+/* Times the renderer's pixel work by wrapping its heaviest entry points. */
+static void profile_renderer(Renderer *r)
+{
+    RendererVtable *v = r->vtable;
+
+    s_raw = *v;
+    v->drawSprite = p_drawSprite;
+    v->drawSpritePart = p_drawSpritePart;
+    v->drawRectangle = p_drawRectangle;
+    v->drawText = p_drawText;
+    v->drawTextColor = p_drawTextColor;
+    v->drawSpriteTiled = p_drawSpriteTiled;
+    v->drawSurface = p_drawSurface;
+    v->clearScreen = p_clearScreen;
+    v->endFrameEnd = p_endFrameEnd;
+}
+
 /* Logs the game's own work per frame, sleep excluded, every 150 frames. */
 static void ut_frame_stats(uint64_t frame_us)
 {
@@ -88,6 +191,15 @@ static void ut_frame_stats(uint64_t frame_us)
                (unsigned)(total_us / 150000u), (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
                (unsigned)(peak >> 20));
+        ut_log("UNDERTALE: ms/frame step %u, audio %u, draw %u (raster %u), "
+               "present %u, room %u\n",
+               (unsigned)(s_sect_us[T_STEP] / 150000u),
+               (unsigned)(s_sect_us[T_AUDIO] / 150000u),
+               (unsigned)(s_sect_us[T_DRAW] / 150000u),
+               (unsigned)(s_sect_us[T_RASTER] / 150000u),
+               (unsigned)(s_sect_us[T_PRESENT] / 150000u),
+               (unsigned)(s_sect_us[T_ROOM] / 150000u));
+        memset(s_sect_us, 0, sizeof(s_sect_us));
         total_us = 0;
         worst_us = 0;
     }
@@ -308,6 +420,7 @@ int ut_engine_run(const char *dir)
         ut_log("UNDERTALE: could not create runtime objects\n");
         goto cleanup;
     }
+    profile_renderer(renderer);
 
     runner = Runner_create(data_win, vm, renderer, fs, audio);
     if (!runner)
@@ -347,15 +460,18 @@ int ut_engine_run(const char *dir)
         RunnerGamepad_beginFrame(runner->gamepads);
         RunnerMouse_beginFrame(runner->mouse);
         input_frame(runner);
+        sect_start();
 
         speed = (runner->currentRoom && runner->currentRoom->speed > 0)
                     ? (int)runner->currentRoom->speed : 30;
         runner->deltaTime = 1000000.0 / (double)speed;
 
         Runner_step(runner);
+        sect_end(T_STEP);
         audio->vtable->update(audio, (float)(runner->deltaTime / 1000000.0));
+        sect_end(T_AUDIO);
 
-        SWRenderer_clearFrameBuffer(renderer, 0);
+        RASTER(SWRenderer_clearFrameBuffer(renderer, 0));
 
         if (!runner->appSurfaceEnabled)
         {
@@ -391,10 +507,12 @@ int ut_engine_run(const char *dir)
             renderer->vtable->endFrameEnd(renderer);
             Runner_drawGUI(runner, UT_SCREEN_W, UT_SCREEN_H, game_w, game_h);
 
+            sect_end(T_DRAW);
             fb = SWRenderer_getFrameBuffer(renderer, &fb_w, &fb_h);
             if (fb)
             {
                 ut_present_frame(fb, fb_w, fb_h);
+                sect_end(T_PRESENT);
 #ifdef SIMULATOR
                 ut_harness_frame_end(fb, fb_w, fb_h);
 #endif
@@ -402,7 +520,9 @@ int ut_engine_run(const char *dir)
             ut_frames++;
         }
 
+        sect_start();
         Runner_handlePendingRoomChange(runner);
+        sect_end(T_ROOM);
 
 #ifdef SIMULATOR
         {

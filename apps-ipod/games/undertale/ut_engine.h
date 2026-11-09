@@ -31,6 +31,9 @@ int ut_engine_run(const char *dir);
 void ut_present_frame(const uint16_t *fb, int w, int h);
 uint32_t ut_buttons(void);
 uint64_t ut_now_us(void);
+/* Microsecond counter for profiling; wraps, so only differences mean
+ * anything. Tick resolution in the simulator. */
+uint32_t ut_usec(void);
 void ut_sleep_us(uint32_t us);
 void ut_yield(void);
 void ut_thread_exit(void) __attribute__((noreturn));
