@@ -29,7 +29,6 @@
 #include "draw/viewport.h"
 #include "widgets/splash.h"
 #include "root_menu.h"
-#include "logf.h"
 
 #include "games/undertale/undertale.h"
 #include "games/undertale/ut_engine.h"
@@ -40,6 +39,8 @@
 
 #define UT_DIR          "/Undertale"
 #define UT_SAVE_DIR     "/Undertale/save"
+#define UT_LOG          "/Undertale/log.txt"
+#define UT_LOG_MAX_LINES 2000
 #define UT_HEAP_MAX     (56 * 1024 * 1024)
 #define UT_HEAP_MIN     (28 * 1024 * 1024)
 #define UT_RESERVE      (2 * 1024 * 1024)
@@ -54,6 +55,14 @@ static void *s_pool_data;
 static size_t s_pool_size;
 static const char *s_dir;
 static int s_result;
+static int s_log_lines;
+
+#define UT_COVER_SIDE 160
+bool ut_cover_render(const char *path, fb_data *cover, int size);
+bool ut_cover_jpeg(int x, int y, int size);
+static fb_data s_cover[UT_COVER_SIDE * UT_COVER_SIDE];
+static int s_cover_size;        /* rendered side, 0 untried, -1 failed */
+static const char *s_cover_path;
 
 volatile int ut_frames;
 volatile int ut_running;
@@ -247,7 +256,20 @@ void ut_log(const char *fmt, ...)
 #ifdef SIMULATOR
     fputs(buf, stderr);
 #else
-    logf("%s", buf);
+    /* Opened and closed per line so the log survives a hard reset. */
+    if (s_log_lines < UT_LOG_MAX_LINES)
+    {
+        int fd = open(UT_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666);
+
+        if (fd >= 0)
+        {
+            unsigned long t = current_tick;
+
+            fdprintf(fd, "[%lu.%02lu] %s", t / HZ, t % HZ * 100 / HZ, buf);
+            close(fd);
+            s_log_lines++;
+        }
+    }
 #endif
 }
 
@@ -265,6 +287,57 @@ static void ut_thread(void)
     }
 }
 
+static void ut_cover_thread(void)
+{
+    if (!ut_cover_render(s_cover_path, s_cover, s_cover_size))
+        s_cover_size = -1;
+}
+
+/* Parsing the data file costs seconds on the player, so the cover is rendered
+ * once per size and redrawn from s_cover. */
+bool undertale_cover_draw(int x, int y, int size)
+{
+    char path[64];
+    unsigned int id;
+
+    if (size < 8)
+        return false;
+    if (size > UT_COVER_SIDE)
+        size = UT_COVER_SIDE;
+    if (file_exists("/Undertale/cover.jpg"))
+        return ut_cover_jpeg(x, y, size);
+    if (s_cover_size == -1)
+        return false;
+
+    if (s_cover_size != size)
+    {
+        if (!data_path(path, sizeof(path)))
+            return false;
+        s_cover_path = path;
+        s_cover_size = size;
+        id = create_thread(ut_cover_thread, s_stack, sizeof(s_stack), 0,
+                           "undertale cover"
+                           IF_PRIO(, PRIORITY_USER_INTERFACE)
+                           IF_COP(, CPU));
+        if (id == 0)
+        {
+            s_cover_size = 0;
+            return false;
+        }
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+        cpu_boost(true);
+#endif
+        thread_wait(id);
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+        cpu_boost(false);
+#endif
+        if (s_cover_size == -1)
+            return false;
+    }
+    lcd_bitmap(s_cover, x, y, size, size);
+    return true;
+}
+
 int undertale_screen(void)
 {
     char path[64];
@@ -278,6 +351,9 @@ int undertale_screen(void)
 
     mkdir(UT_DIR);
     mkdir(UT_SAVE_DIR);
+    remove(UT_LOG);
+    s_log_lines = 0;
+    splash(0, "Loading Undertale...");
 
     if (!pool_take())
     {

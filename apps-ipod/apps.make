@@ -128,7 +128,7 @@ UT_SYM_PREFIX :=
 endif
 
 UT_KEEP := ut_engine_run ut_heap_init ut_heap_deinit ut_heap_stats ut_heap_oom \
-    undertale_cover_draw ut_audio_set_capture
+    ut_cover_render ut_cover_jpeg ut_audio_set_capture
 UT_KEEP_FLAGS := $(foreach s,$(UT_KEEP),--keep-global-symbol=$(UT_SYM_PREFIX)$(s))
 
 $(UT_OBJ_DIR)/cin/%.o: $(UT_CIN)/%.c

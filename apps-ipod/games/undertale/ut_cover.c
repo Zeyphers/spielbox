@@ -1,9 +1,9 @@
 /***************************************************************************
  * GNU General Public License (version 2+)
  *
- * Undertale on PodBox: the Games-menu cover. /Undertale/cover.jpg wins;
- * otherwise the title logo is decoded out of the game's own texture pages.
- * False means no cover is available and the menu keeps its own art.
+ * Undertale on PodBox: the Games-menu cover, from /Undertale/cover.jpg or
+ * decoded out of the game's own texture pages. The texture decode needs the
+ * game thread's stack; undertale.c runs it there and keeps the result.
  ****************************************************************************/
 
 #include <stdbool.h>
@@ -125,7 +125,7 @@ static bool ut_cover_draw_sprite(DataWin *dw, int index, int size,
     return true;
 }
 
-static bool ut_cover_from_data(const char *path, int x, int y, int size)
+bool ut_cover_render(const char *path, fb_data *cover, int size)
 {
     void *pool = NULL;
     int handle = -1;
@@ -134,7 +134,6 @@ static bool ut_cover_from_data(const char *path, int x, int y, int size)
     DataWinParserOptions options = {0};
     DataWin *dw;
     int sprite;
-    fb_data *cover;
 
     avail = core_allocatable();
     if (avail <= UT_COVER_RESERVE)
@@ -186,36 +185,19 @@ static bool ut_cover_from_data(const char *path, int x, int y, int size)
         return false;
     }
 
-    cover = malloc((size_t)size * size * sizeof(fb_data));
-    if (!cover)
-    {
-        DataWin_free(dw);
-        ut_heap_deinit();
-        core_put_data_pinned(pool);
-        core_free(handle);
-        return false;
-    }
     memset(cover, 0, (size_t)size * size * sizeof(fb_data));
-    if (!ut_cover_draw_sprite(dw, sprite, size, cover))
     {
-        free(cover);
+        bool ok = ut_cover_draw_sprite(dw, sprite, size, cover);
+
         DataWin_free(dw);
         ut_heap_deinit();
         core_put_data_pinned(pool);
         core_free(handle);
-        return false;
+        return ok;
     }
-    lcd_bitmap(cover, x, y, size, size);
-    free(cover);
-
-    DataWin_free(dw);
-    ut_heap_deinit();
-    core_put_data_pinned(pool);
-    core_free(handle);
-    return true;
 }
 
-static bool ut_cover_from_jpeg(int x, int y, int size)
+bool ut_cover_jpeg(int x, int y, int size)
 {
     struct bitmap bm;
     unsigned char *buf;
@@ -245,25 +227,4 @@ static bool ut_cover_from_jpeg(int x, int y, int size)
     core_unpin(handle);
     core_free(handle);
     return ok;
-}
-
-bool undertale_cover_draw(int x, int y, int size)
-{
-    char path[64];
-
-    if (size < 8)
-        return false;
-    if (size > 160)
-        size = 160;
-
-    if (file_exists("/Undertale/cover.jpg"))
-        return ut_cover_from_jpeg(x, y, size);
-
-    snprintf(path, sizeof(path), "/Undertale/game.ios");
-    if (!file_exists(path))
-        snprintf(path, sizeof(path), "/Undertale/data.win");
-    if (!file_exists(path))
-        return false;
-
-    return ut_cover_from_data(path, x, y, size);
 }
