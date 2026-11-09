@@ -369,7 +369,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
             swEvictFor(r, (size_t) blobW * (size_t) blobH * 7u, (uint32_t) pageId);
     }
 
-    int32_t w = 0, h = 0;
+    int w = 0, h = 0;
     bool gm2022_5 = DataWin_isVersionAtLeast(dw, 2022, 5, 0, 0);
     uint8_t* pixels = ImageDecoder_decodeToRgba(txtr->blobData, (size_t) txtr->blobSize, gm2022_5, &w, &h);
     if (pixels == nullptr || w <= 0 || h <= 0) {
@@ -684,12 +684,18 @@ static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture*
     if (swAbsf(det) < 1e-6f) return;
 
     float minX = p0x, maxX = p0x, minY = p0y, maxY = p0y;
-    if (p1x < minX) minX = p1x; if (p1x > maxX) maxX = p1x;
-    if (p2x < minX) minX = p2x; if (p2x > maxX) maxX = p2x;
-    if (p3x < minX) minX = p3x; if (p3x > maxX) maxX = p3x;
-    if (p1y < minY) minY = p1y; if (p1y > maxY) maxY = p1y;
-    if (p2y < minY) minY = p2y; if (p2y > maxY) maxY = p2y;
-    if (p3y < minY) minY = p3y; if (p3y > maxY) maxY = p3y;
+    if (p1x < minX) minX = p1x;
+    if (p1x > maxX) maxX = p1x;
+    if (p2x < minX) minX = p2x;
+    if (p2x > maxX) maxX = p2x;
+    if (p3x < minX) minX = p3x;
+    if (p3x > maxX) maxX = p3x;
+    if (p1y < minY) minY = p1y;
+    if (p1y > maxY) maxY = p1y;
+    if (p2y < minY) minY = p2y;
+    if (p2y > maxY) maxY = p2y;
+    if (p3y < minY) minY = p3y;
+    if (p3y > maxY) maxY = p3y;
 
     int32_t ix0 = (int32_t) ceilf(minX - 0.5f);
     int32_t ix1 = (int32_t) ceilf(maxX - 0.5f);
@@ -820,10 +826,14 @@ static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
     if (swAbsf(det) < 1e-6f) return;
 
     float minX = p0x, maxX = p0x, minY = p0y, maxY = p0y;
-    if (p1x < minX) minX = p1x; if (p1x > maxX) maxX = p1x;
-    if (p2x < minX) minX = p2x; if (p2x > maxX) maxX = p2x;
-    if (p1y < minY) minY = p1y; if (p1y > maxY) maxY = p1y;
-    if (p2y < minY) minY = p2y; if (p2y > maxY) maxY = p2y;
+    if (p1x < minX) minX = p1x;
+    if (p1x > maxX) maxX = p1x;
+    if (p2x < minX) minX = p2x;
+    if (p2x > maxX) maxX = p2x;
+    if (p1y < minY) minY = p1y;
+    if (p1y > maxY) maxY = p1y;
+    if (p2y < minY) minY = p2y;
+    if (p2y > maxY) maxY = p2y;
 
     int32_t ix0 = (int32_t) ceilf(minX - 0.5f);
     int32_t ix1 = (int32_t) ceilf(maxX - 0.5f);
@@ -1085,12 +1095,18 @@ static void swFillQuadColors(SWRenderer* r, float x0, float y0, float x1, float 
             Matrix4f_transformPoint(&r->drawTransform, x2, y2, &p2x, &p2y);
             Matrix4f_transformPoint(&r->drawTransform, x3, y3, &p3x, &p3y);
             float minX = p0x, maxX = p0x, minY = p0y, maxY = p0y;
-            if (p1x < minX) minX = p1x; if (p1x > maxX) maxX = p1x;
-            if (p2x < minX) minX = p2x; if (p2x > maxX) maxX = p2x;
-            if (p3x < minX) minX = p3x; if (p3x > maxX) maxX = p3x;
-            if (p1y < minY) minY = p1y; if (p1y > maxY) maxY = p1y;
-            if (p2y < minY) minY = p2y; if (p2y > maxY) maxY = p2y;
-            if (p3y < minY) minY = p3y; if (p3y > maxY) maxY = p3y;
+            if (p1x < minX) minX = p1x;
+            if (p1x > maxX) maxX = p1x;
+            if (p2x < minX) minX = p2x;
+            if (p2x > maxX) maxX = p2x;
+            if (p3x < minX) minX = p3x;
+            if (p3x > maxX) maxX = p3x;
+            if (p1y < minY) minY = p1y;
+            if (p1y > maxY) maxY = p1y;
+            if (p2y < minY) minY = p2y;
+            if (p2y > maxY) maxY = p2y;
+            if (p3y < minY) minY = p3y;
+            if (p3y > maxY) maxY = p3y;
             swFillRectFb(r,
                          (int32_t) ceilf(minX - 0.5f), (int32_t) ceilf(minY - 0.5f),
                          (int32_t) ceilf(maxX - 0.5f), (int32_t) ceilf(maxY - 0.5f),

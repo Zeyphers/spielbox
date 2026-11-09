@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ut_audio.h"
 #include "ut_engine.h"
 #include "ut_harness.h"
 #include "ut_input.h"
@@ -34,6 +35,78 @@ static int s_shot_every;
 static int s_run_frames;
 static const char *s_shots;
 static bool s_active;
+static FILE *s_wav;
+static uint32_t s_wav_bytes;
+
+static void ut_wav_u16(FILE *f, uint16_t v)
+{
+    fputc(v & 0xff, f);
+    fputc((v >> 8) & 0xff, f);
+}
+
+static void ut_wav_u32(FILE *f, uint32_t v)
+{
+    fputc(v & 0xff, f);
+    fputc((v >> 8) & 0xff, f);
+    fputc((v >> 16) & 0xff, f);
+    fputc((v >> 24) & 0xff, f);
+}
+
+static void ut_audio_capture(const int16_t *frames, int count, void *user)
+{
+    int i;
+
+    (void)user;
+    if (!s_wav)
+        return;
+    for (i = 0; i < count * 2; i++)
+        ut_wav_u16(s_wav, (uint16_t)frames[i]);
+    s_wav_bytes += (uint32_t)count * 4;
+}
+
+static void ut_audio_capture_start(void)
+{
+    const char *path = getenv("UNDERTALE_AUDIO");
+
+    if (!path || !path[0])
+        return;
+    s_wav = fopen(path, "wb");
+    if (!s_wav)
+    {
+        fprintf(stderr, "UNDERTALE: cannot write %s\n", path);
+        return;
+    }
+    fwrite("RIFF", 1, 4, s_wav);
+    ut_wav_u32(s_wav, 0);
+    fwrite("WAVEfmt ", 1, 8, s_wav);
+    ut_wav_u32(s_wav, 16);
+    ut_wav_u16(s_wav, 1);
+    ut_wav_u16(s_wav, 2);
+    ut_wav_u32(s_wav, 44100);
+    ut_wav_u32(s_wav, 44100 * 4);
+    ut_wav_u16(s_wav, 4);
+    ut_wav_u16(s_wav, 16);
+    fwrite("data", 1, 4, s_wav);
+    ut_wav_u32(s_wav, 0);
+    s_wav_bytes = 0;
+    ut_audio_set_capture(ut_audio_capture, NULL);
+    fprintf(stderr, "UNDERTALE: audio capture -> %s\n", path);
+}
+
+void ut_harness_stop(void)
+{
+    if (!s_wav)
+        return;
+    fseek(s_wav, 4, SEEK_SET);
+    ut_wav_u32(s_wav, 36 + s_wav_bytes);
+    fseek(s_wav, 40, SEEK_SET);
+    ut_wav_u32(s_wav, s_wav_bytes);
+    fclose(s_wav);
+    s_wav = NULL;
+    ut_audio_set_capture(NULL, NULL);
+    fprintf(stderr, "UNDERTALE: audio capture %u bytes\n",
+            (unsigned)s_wav_bytes);
+}
 
 static uint32_t ut_button_name(const char *name, size_t len)
 {
@@ -134,6 +207,7 @@ void ut_harness_start(void)
     if (keys && *keys)
         ut_parse_keys(keys);
 
+    ut_audio_capture_start();
     fprintf(stderr, "UNDERTALE: harness %d keys, run %d, shots %s every %d\n",
             s_key_count, s_run_frames, s_shots ? s_shots : "(none)",
             s_shot_every);

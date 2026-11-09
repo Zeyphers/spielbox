@@ -66,11 +66,24 @@ UT_VENDOR_SOURCES := $(wildcard $(UT_CIN)/vendor/bzip2/*.c) \
     $(UT_CIN)/vendor/sha1/sha1.c
 UT_POD_SOURCES := $(addprefix $(UT_DIR)/, sw_renderer.c ut_engine.c \
     ut_file_system.c ut_stdio.c ut_heap.c ut_compat.c ut_math.c \
-    ut_cover.c ut_stb_impl.c)
+    ut_cover.c ut_stb_impl.c ut_audio.c ut_audio_mem.c ut_audio_rockbox.c \
+    ut_ogg_alloc.c)
+
+# The game's audio decodes Ogg Vorbis with the fixed-point decoder the codec
+# system already carries. It is compiled here a second time because a .codec is
+# a separate binary and the game's music is not a codec request.
+UT_TREMOR_DIR := $(ROOTDIR)/lib/rbcodec/codecs/libtremor
+UT_CODECLIB_DIR := $(ROOTDIR)/lib/rbcodec/codecs/lib
+UT_TREMOR_SOURCES := $(filter-out $(UT_TREMOR_DIR)/oggmalloc.c \
+    $(UT_TREMOR_DIR)/ctype.c, $(wildcard $(UT_TREMOR_DIR)/*.c))
+UT_TREMOR_OBJS := $(patsubst $(UT_TREMOR_DIR)/%.c,\
+    $(UT_OBJ_DIR)/tremor/%.o,$(UT_TREMOR_SOURCES)) \
+    $(UT_OBJ_DIR)/tremor/mdct.o $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o \
+    $(UT_OBJ_DIR)/tremor/mdct_lookup.o
 
 UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
 UT_CIN_OBJS := $(patsubst $(UT_CIN)/%.c,$(UT_OBJ_DIR)/cin/%.o,$(UT_CIN_SOURCES) $(UT_VENDOR_SOURCES))
-UT_ALL_OBJS := $(UT_CIN_OBJS) $(UT_POD_OBJS)
+UT_ALL_OBJS := $(UT_CIN_OBJS) $(UT_POD_OBJS) $(UT_TREMOR_OBJS)
 
 UT_DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
     -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H
@@ -84,6 +97,14 @@ UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
     -I$(UT_CIN)/vendor/sha1
 UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
     -include $(UT_DIR)/ut_cinnamon_compat.h
+
+# The decoder is imported and builds with warnings off. config.h supplies
+# CPU_ARM on the players so its ARM assembly is used, and the compat guard stops
+# the forced include above from declaring FILE as void there.
+UT_TREMOR_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
+    -DUT_CINNAMON_COMPAT_H -include config.h -include stdbool.h \
+    -include $(UT_DIR)/tremor_shim/no_iram.h \
+    -I$(UT_DIR)/tremor_shim -I$(UT_TREMOR_DIR) -I$(UT_CODECLIB_DIR) -w
 
 ifeq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
 UT_OBJCOPY := $(shell command -v llvm-objcopy 2>/dev/null)
@@ -105,7 +126,7 @@ UT_SYM_PREFIX :=
 endif
 
 UT_KEEP := ut_engine_run ut_heap_init ut_heap_deinit ut_heap_stats ut_heap_oom \
-    undertale_cover_draw
+    undertale_cover_draw ut_audio_set_capture
 UT_KEEP_FLAGS := $(foreach s,$(UT_KEEP),--keep-global-symbol=$(UT_SYM_PREFIX)$(s))
 
 $(UT_OBJ_DIR)/cin/%.o: $(UT_CIN)/%.c
@@ -116,10 +137,33 @@ $(UT_OBJ_DIR)/pod/%.o: $(UT_DIR)/%.c
 	$(SILENT)mkdir -p $(dir $@)
 	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -c $< -o $@
 
-# The imported software renderer predates this tree's warning policy.
-$(UT_OBJ_DIR)/pod/sw_renderer.o: $(UT_DIR)/sw_renderer.c
+# ut_audio.c names the fixed-point Vorbis API, whose headers sit with the
+# decoder and whose Rockbox dependencies are answered by the shim directory.
+$(UT_OBJ_DIR)/pod/ut_audio.o: $(UT_DIR)/ut_audio.c
 	$(SILENT)mkdir -p $(dir $@)
-	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -w -c $< -o $@
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -I$(UT_DIR)/tremor_shim \
+	    -I$(UT_TREMOR_DIR) -c $< -o $@
+
+$(UT_OBJ_DIR)/tremor/%.o: $(UT_TREMOR_DIR)/%.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) -c $< -o $@
+
+# mdct.c and its two companions live in codecs/lib, not libtremor, and need a
+# shim in front of their Rockbox-only headers.
+$(UT_OBJ_DIR)/tremor/mdct.o: $(UT_CODECLIB_DIR)/mdct.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) \
+	    -include $(UT_DIR)/tremor_shim/mdct_pre.h -c $< -o $@
+
+$(UT_OBJ_DIR)/tremor/fft-ffmpeg.o: $(UT_CODECLIB_DIR)/fft-ffmpeg.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) \
+	    -include $(UT_DIR)/tremor_shim/mdct_pre.h -c $< -o $@
+
+$(UT_OBJ_DIR)/tremor/mdct_lookup.o: $(UT_CODECLIB_DIR)/mdct_lookup.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) \
+	    -include $(UT_DIR)/tremor_shim/mdct_pre.h -c $< -o $@
 
 $(UT_OBJ_DIR)/undertale_engine.o: $(UT_ALL_OBJS)
 	$(SILENT)echo "  LD  $(subst $(BUILDDIR)/,,$@)"

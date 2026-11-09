@@ -20,7 +20,6 @@
 #include "data_win.h"
 #include "file_system.h"
 #include "log.h"
-#include "noop_audio_system.h"
 #include "runner.h"
 #include "runner_gamepad.h"
 #include "runner_keyboard.h"
@@ -30,6 +29,7 @@
 #include "vm.h"
 #pragma GCC diagnostic pop
 
+#include "ut_audio.h"
 #include "ut_engine.h"
 #include "ut_input.h"
 #ifdef SIMULATOR
@@ -196,6 +196,12 @@ int ut_engine_run(const char *dir)
     volatile int result = UT_ERR_LOAD;
     int speed = 30;
     uint64_t next_frame;
+#ifdef SIMULATOR
+    volatile uint64_t parse_us = 0;
+    volatile uint64_t frame_total_us = 0;
+    volatile uint64_t frame_worst_us = 0;
+    volatile int measured_frames = 0;
+#endif
 
     snprintf(path, sizeof(path), "%s/game.ios", dir);
     if (!file_present(path))
@@ -242,14 +248,22 @@ int ut_engine_run(const char *dir)
         options.parseFunc = true;
         options.parseStrg = true;
         options.parseTxtr = true;
-        options.parseAudo = false;
+        options.parseAudo = true;
         options.skipLoadingPreciseMasksForNonPreciseSprites = true;
         options.loadType = DATAWINLOADTYPE_LOAD_PER_CHUNK;
         options.lazyLoadRooms = true;
         options.lazyLoadTextures = true;
         options.lazyLoadAudio = true;
 
-        data_win = DataWin_parse(path, options);
+        {
+#ifdef SIMULATOR
+            uint64_t t0 = ut_now_us();
+#endif
+            data_win = DataWin_parse(path, options);
+#ifdef SIMULATOR
+            parse_us = ut_now_us() - t0;
+#endif
+        }
     }
     if (!data_win)
     {
@@ -265,7 +279,7 @@ int ut_engine_run(const char *dir)
     ut_log_heap("after vm+renderer");
     snprintf(save_dir, sizeof(save_dir), "%s/save", dir);
     fs = ut_file_system_create(dir, save_dir);
-    audio = (AudioSystem *)NoopAudioSystem_create();
+    audio = ut_audio_create();
     if (!vm || !renderer || !fs || !audio)
     {
         ut_log("UNDERTALE: could not create runtime objects\n");
@@ -302,6 +316,8 @@ int ut_engine_run(const char *dir)
     while (!s_quit && !runner->shouldExit)
     {
 #ifdef SIMULATOR
+        uint64_t frame_t0 = ut_now_us();
+
         ut_harness_frame_begin();
 #endif
         RunnerKeyboard_beginFrame(runner->keyboard);
@@ -365,6 +381,17 @@ int ut_engine_run(const char *dir)
 
         Runner_handlePendingRoomChange(runner);
 
+#ifdef SIMULATOR
+        {
+            uint64_t frame_us = ut_now_us() - frame_t0;
+
+            frame_total_us += frame_us;
+            if (frame_us > frame_worst_us)
+                frame_worst_us = frame_us;
+            measured_frames++;
+        }
+#endif
+
         if (ut_frames % 300 == 0)
         {
             size_t used, peak, limit;
@@ -393,6 +420,14 @@ int ut_engine_run(const char *dir)
     }
 
     ut_log("UNDERTALE: quit at frame %d\n", ut_frames);
+#ifdef SIMULATOR
+    ut_log("UNDERTALE: sim parse %llu us, frame mean %llu us, worst %llu us "
+           "over %d frames\n",
+           (unsigned long long)parse_us,
+           (unsigned long long)(measured_frames ?
+               frame_total_us / (uint64_t)measured_frames : 0),
+           (unsigned long long)frame_worst_us, measured_frames);
+#endif
     result = UT_OK;
 
 cleanup:

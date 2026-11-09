@@ -267,22 +267,14 @@ void *realloc(void *ptr, size_t size)
     need = ut_align(size + sizeof(struct ut_block));
     if (b->next && b->next->free && b->size + b->next->size >= need)
     {
-        size_t grown = b->next->size;
+        size_t before = b->size;
 
         ut_merge_next(b);
-        s_used += grown;
+        if (need + UT_MIN_SPLIT <= b->size)
+            ut_split(b, need);
+        s_used += b->size - before;
         if (s_used > s_peak)
             s_peak = s_used;
-        if (need + UT_MIN_SPLIT <= b->size)
-        {
-            size_t before = b->size;
-
-            ut_split(b, need);
-            if (before > b->size && before - b->size <= s_used)
-                s_used -= before - b->size;
-            else
-                s_used = 0;
-        }
         return ptr;
     }
 

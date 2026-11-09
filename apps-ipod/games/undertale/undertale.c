@@ -308,6 +308,9 @@ int undertale_screen(void)
                        IF_COP(, CPU));
     if (id == 0)
     {
+#ifdef SIMULATOR
+        ut_harness_stop();
+#endif
         screen_give_back();
         ut_running = 0;
         ut_heap_deinit();
@@ -322,6 +325,9 @@ int undertale_screen(void)
     thread_wait(id);
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
     cpu_boost(false);
+#endif
+#ifdef SIMULATOR
+    ut_harness_stop();
 #endif
 
     screen_give_back();
