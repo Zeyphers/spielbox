@@ -37,6 +37,9 @@ static size_t s_limit;
 static size_t s_used;
 static size_t s_peak;
 static bool s_oom;
+static ut_heap_release_fn s_release;
+static bool s_releasing;
+static unsigned s_released;
 
 static void ut_oom(const char *what, size_t size)
 {
@@ -73,6 +76,9 @@ bool ut_heap_init(void *pool, size_t size)
     s_used = 0;
     s_peak = 0;
     s_oom = false;
+    s_release = NULL;
+    s_releasing = false;
+    s_released = 0;
 
     if (!pool || size < UT_MIN_POOL)
         return false;
@@ -102,6 +108,9 @@ void ut_heap_deinit(void)
     s_pool = NULL;
     s_limit = 0;
     s_used = 0;
+    s_release = NULL;
+    if (s_released)
+        ut_log("UNDERTALE: heap reclaimed %u cached pages\n", s_released);
 }
 
 void ut_heap_stats(size_t *used, size_t *peak, size_t *limit)
@@ -124,6 +133,29 @@ void ut_heap_clear_oom(void)
     s_oom = false;
 }
 
+void ut_heap_set_release_hook(ut_heap_release_fn hook)
+{
+    s_release = hook;
+    s_releasing = false;
+}
+
+/* One page per call, so a request that needs only part of the cache stops as
+ * soon as it fits. A hook that allocates would recurse through malloc(); the
+ * flag makes that nested call fail instead. */
+static bool ut_release_one(void)
+{
+    bool released;
+
+    if (s_release == NULL || s_releasing)
+        return false;
+    s_releasing = true;
+    released = s_release();
+    s_releasing = false;
+    if (released)
+        s_released++;
+    return released;
+}
+
 void *malloc(size_t size)
 {
     struct ut_hdr *h;
@@ -141,6 +173,12 @@ void *malloc(size_t size)
 
     need = size + sizeof(*h);
     h = malloc_ex(need, s_pool);
+    while (!h && ut_release_one())
+    {
+        h = malloc_ex(need, s_pool);
+        if (h)
+            s_oom = false;
+    }
     if (!h)
     {
         ut_oom("malloc", size);
@@ -209,6 +247,12 @@ void *realloc(void *ptr, size_t size)
 
     need = size + sizeof(*n);
     n = realloc_ex(h, need, s_pool);
+    while (!n && ut_release_one())
+    {
+        n = realloc_ex(h, need, s_pool);
+        if (n)
+            s_oom = false;
+    }
     if (!n)
     {
         ut_oom("realloc", size);

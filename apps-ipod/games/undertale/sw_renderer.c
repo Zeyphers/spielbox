@@ -29,7 +29,7 @@
 // from; the total size is checked exactly, so a partial write is rejected.
 #define SW_HEAP_HEADROOM (2u * 1024u * 1024u)
 #define SW_TEXTURE_CACHE_MIN (14u * 1024u * 1024u)
-#define SW_HEAP_RESERVE (23u * 1024u * 1024u)
+#define SW_HEAP_RESERVE (16u * 1024u * 1024u)
 
 #define SW_TXTR_MAGIC 0x43585455u /* "UTXC" */
 #define SW_TXTR_VERSION 1u
@@ -45,6 +45,7 @@ typedef struct {
     uint8_t* alpha;     // 8-bit alpha, or NULL when mask is used
     uint8_t* mask;      // 1-bit alpha, used when source alpha is binary
     int32_t w, h;
+    int32_t cropX, cropY;
     bool loaded;
     bool failed;
     uint32_t lastUse;
@@ -126,8 +127,19 @@ typedef struct SWRenderer {
 
 // ===[ Small helpers ]===
 
-static inline uint32_t swDiv255(uint32_t x) {
+static inline __attribute__((always_inline)) uint32_t swDiv255(uint32_t x) {
     return (x + 1u + (x >> 8)) >> 8;
+}
+
+static void swFillRGB565Row(uint16_t* dst, size_t count, uint16_t c)
+{
+    uint8_t lo = (uint8_t) (c & 0xFFu);
+    uint8_t hi = (uint8_t) (c >> 8);
+    if (lo == hi) {
+        memset(dst, lo, count * sizeof(uint16_t));
+        return;
+    }
+    for (size_t i = 0; i < count; i++) dst[i] = c;
 }
 
 static inline uint16_t swPack(int32_t r5, int32_t g6, int32_t b5) {
@@ -161,6 +173,13 @@ static SWTarget* swCurrentTarget(SWRenderer* r) {
     if ((uint32_t) r->targetSurface >= r->surfaceCount) return &r->host;
     if (!r->surfaces[r->targetSurface].used) return &r->host;
     return &r->surfaces[r->targetSurface].target;
+}
+
+static inline bool swFastWhiteNormal(const SWRenderer* r, const SWColorState* cs) {
+    return r->blendEnabled && r->blendMode == bm_normal &&
+           !r->fogEnabled && !r->alphaTestEnabled &&
+           r->colorWriteR && r->colorWriteG && r->colorWriteB && r->colorWriteA &&
+           cs->white;
 }
 
 static void swSetClipFull(SWRenderer* r, SWTarget* t) {
@@ -337,6 +356,41 @@ static bool swEvictOldest(SWRenderer* r, uint32_t keepId) {
     return true;
 }
 
+static SWRenderer* s_cacheOwner;
+
+// Cache allocations run their own eviction, so the heap's release hook must
+// not run inside them and evict the page they are loading.
+static int s_cacheAllocDepth;
+
+static void* swCacheMalloc(size_t size)
+{
+    void* p;
+
+    s_cacheAllocDepth++;
+    p = malloc(size);
+    s_cacheAllocDepth--;
+    return p;
+}
+
+// The heap calls this when an allocation cannot be met: free the least
+// recently used page and let the caller retry.
+static bool swReleaseCachePage(void)
+{
+    SWRenderer* r = s_cacheOwner;
+
+    if (r == nullptr || s_cacheAllocDepth > 0) return false;
+    // The newest page may be the one a draw call is reading right now.
+    uint32_t newest = UINT32_MAX;
+    uint32_t newestUse = 0;
+    for (uint32_t i = 0; i < r->textureCount; i++) {
+        if (r->textures[i].loaded && r->textures[i].lastUse >= newestUse) {
+            newestUse = r->textures[i].lastUse;
+            newest = i;
+        }
+    }
+    return swEvictOldest(r, newest);
+}
+
 // The cache gets the heap minus a reserve for the parsed data file, the VM and
 // the engine's own allocations. Decode temporaries are not charged to it.
 static size_t swTextureBudget(void) {
@@ -475,14 +529,24 @@ static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
 
     // Both targets are little-endian, so the planes are read as written.
     swEvictFor(r, need, pageId);
-    rgb = (uint16_t*) malloc(rgbBytes);
-    plane = (uint8_t*) malloc(planeBytes);
+    swEvictForTemp(r, need, pageId);
+    rgb = (uint16_t*) swCacheMalloc(rgbBytes);
+    plane = (uint8_t*) swCacheMalloc(planeBytes);
     if (!rgb || !plane) {
         free(rgb);
         free(plane);
-        while (swEvictOldest(r, pageId)) {}
-        rgb = (uint16_t*) malloc(rgbBytes);
-        plane = (uint8_t*) malloc(planeBytes);
+        rgb = nullptr;
+        plane = nullptr;
+        for (;;) {
+            if (!swEvictOldest(r, pageId)) break;
+            rgb = (uint16_t*) swCacheMalloc(rgbBytes);
+            plane = (uint8_t*) swCacheMalloc(planeBytes);
+            if (rgb && plane) break;
+            free(rgb);
+            free(plane);
+            rgb = nullptr;
+            plane = nullptr;
+        }
         if (!rgb || !plane) {
             free(rgb);
             free(plane);
@@ -503,6 +567,8 @@ static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
     t->mask = kind == SW_TXTR_ALPHA_MASK ? plane : NULL;
     t->w = (int32_t) w;
     t->h = (int32_t) h;
+    t->cropX = 0;
+    t->cropY = 0;
     t->loaded = true;
     t->bytes = need;
     t->lastUse = ++r->useCounter;
@@ -523,6 +589,171 @@ static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
 reject:
     fclose(f);
     return false;
+}
+
+static bool swCacheDims(SWRenderer* r, uint32_t pageId, int32_t* outW, int32_t* outH)
+{
+    DataWin* dw = r->base.dataWin;
+    Texture* txtr = &dw->txtr.textures[pageId];
+    char path[SW_TXTR_CACHE_PATH_BYTES];
+    uint8_t header[SW_TXTR_HEADER_BYTES];
+    uint32_t w, h, keyOffset, keySize;
+    FILE* f;
+
+    if (txtr->blobOffset == 0 || txtr->blobSize == 0) return false;
+    if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return false;
+    f = fopen(path, "rb");
+    if (!f) return false;
+    if (!swReadFull(f, header, sizeof(header)) ||
+        swGetU32LE(header + 0) != SW_TXTR_MAGIC ||
+        swGetU32LE(header + 4) != SW_TXTR_VERSION ||
+        swGetU32LE(header + 8) != pageId) {
+        fclose(f);
+        return false;
+    }
+    w = swGetU32LE(header + 12);
+    h = swGetU32LE(header + 16);
+    keyOffset = swGetU32LE(header + 24);
+    keySize = swGetU32LE(header + 28);
+    fclose(f);
+    if (w == 0 || h == 0 || w > SW_TXTR_MAX_DIM || h > SW_TXTR_MAX_DIM ||
+        keyOffset != txtr->blobOffset || keySize != txtr->blobSize) return false;
+    *outW = (int32_t) w;
+    *outH = (int32_t) h;
+    return true;
+}
+
+static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
+                            int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                            SWTexture* t)
+{
+    DataWin* dw = r->base.dataWin;
+    Texture* txtr = &dw->txtr.textures[pageId];
+    char path[SW_TXTR_CACHE_PATH_BYTES];
+    uint8_t header[SW_TXTR_HEADER_BYTES];
+    uint32_t fw, fh, kind, keyOffset, keySize;
+    size_t count, rgbBytes, planeBytes, need;
+    uint16_t* rgb = nullptr;
+    uint8_t* plane = nullptr;
+    uint8_t* maskRow = nullptr;
+    FILE* f;
+    bool ok = false;
+
+    if (txtr->blobOffset == 0 || txtr->blobSize == 0) return false;
+    if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return false;
+    f = fopen(path, "rb");
+    if (!f) return false;
+    if (!swReadFull(f, header, sizeof(header))) goto done;
+    if (swGetU32LE(header + 0) != SW_TXTR_MAGIC ||
+        swGetU32LE(header + 4) != SW_TXTR_VERSION ||
+        swGetU32LE(header + 8) != pageId) goto done;
+    fw = swGetU32LE(header + 12);
+    fh = swGetU32LE(header + 16);
+    kind = swGetU32LE(header + 20);
+    keyOffset = swGetU32LE(header + 24);
+    keySize = swGetU32LE(header + 28);
+    if (fw == 0 || fh == 0 || fw > SW_TXTR_MAX_DIM || fh > SW_TXTR_MAX_DIM)
+        goto done;
+    if (kind != SW_TXTR_ALPHA_MASK && kind != SW_TXTR_ALPHA_8BIT) goto done;
+    if (keyOffset != txtr->blobOffset || keySize != txtr->blobSize) goto done;
+
+    if (sx < 0) { sw += sx; sx = 0; }
+    if (sy < 0) { sh += sy; sy = 0; }
+    if (sw <= 0 || sh <= 0) goto done;
+    if ((uint32_t) (sx + sw) > fw) sw = (int32_t) fw - sx;
+    if ((uint32_t) (sy + sh) > fh) sh = (int32_t) fh - sy;
+    if (sw <= 0 || sh <= 0) goto done;
+    if (sx == 0 && sy == 0 && sw == (int32_t) fw && sh == (int32_t) fh)
+        goto done;
+
+    count = (size_t) sw * (size_t) sh;
+    rgbBytes = count * sizeof(uint16_t);
+    planeBytes = kind == SW_TXTR_ALPHA_MASK ? (count + 7u) / 8u : count;
+    need = rgbBytes + planeBytes;
+    swEvictFor(r, need, pageId);
+    swEvictForTemp(r, need, pageId);
+    rgb = (uint16_t*) swCacheMalloc(rgbBytes);
+    plane = (uint8_t*) swCacheMalloc(planeBytes);
+    if (!rgb || !plane) {
+        free(rgb);
+        free(plane);
+        rgb = nullptr;
+        plane = nullptr;
+        for (;;) {
+            if (!swEvictOldest(r, pageId)) break;
+            rgb = (uint16_t*) swCacheMalloc(rgbBytes);
+            plane = (uint8_t*) swCacheMalloc(planeBytes);
+            if (rgb && plane) break;
+            free(rgb);
+            free(plane);
+            rgb = nullptr;
+            plane = nullptr;
+        }
+        if (!rgb || !plane) goto done;
+        ut_heap_clear_oom();
+    }
+
+    if (kind == SW_TXTR_ALPHA_MASK) {
+        size_t rowBytes = ((size_t) fw + 7u) / 8u;
+        maskRow = (uint8_t*) swCacheMalloc(rowBytes);
+        if (!maskRow) goto done;
+        memset(plane, 0, planeBytes);
+        for (int32_t y = 0; y < sh; y++) {
+            long row = (long) sy + y;
+            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + row * (long) fw * 2 +
+                         (long) sx * 2, SEEK_SET) != 0)
+                goto done;
+            if (!swReadFull(f, rgb + (size_t) y * (size_t) sw, (size_t) sw * 2))
+                goto done;
+            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + (long) fw * (long) fh * 2 +
+                         row * (long) rowBytes, SEEK_SET) != 0)
+                goto done;
+            if (!swReadFull(f, maskRow, rowBytes)) goto done;
+            for (int32_t x = 0; x < sw; x++) {
+                int32_t srcBit = sx + x;
+                if (maskRow[srcBit >> 3] & (1u << (srcBit & 7))) {
+                    size_t dstBit = (size_t) y * (size_t) sw + (size_t) x;
+                    plane[dstBit >> 3] |= (uint8_t) (1u << (dstBit & 7));
+                }
+            }
+        }
+    } else {
+        for (int32_t y = 0; y < sh; y++) {
+            long row = (long) sy + y;
+            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + row * (long) fw * 2 +
+                         (long) sx * 2, SEEK_SET) != 0)
+                goto done;
+            if (!swReadFull(f, rgb + (size_t) y * (size_t) sw, (size_t) sw * 2))
+                goto done;
+            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + (long) fw * (long) fh * 2 +
+                         row * (long) fw + (long) sx, SEEK_SET) != 0)
+                goto done;
+            if (!swReadFull(f, plane + (size_t) y * (size_t) sw, (size_t) sw))
+                goto done;
+        }
+    }
+
+    t->rgb = rgb;
+    t->alpha = kind == SW_TXTR_ALPHA_8BIT ? plane : NULL;
+    t->mask = kind == SW_TXTR_ALPHA_MASK ? plane : NULL;
+    t->w = sw;
+    t->h = sh;
+    t->cropX = sx;
+    t->cropY = sy;
+    t->loaded = true;
+    t->bytes = need;
+    t->lastUse = ++r->useCounter;
+    r->textureBytes += need;
+    ok = true;
+
+done:
+    free(maskRow);
+    if (!ok) {
+        free(rgb);
+        free(plane);
+    }
+    fclose(f);
+    return ok;
 }
 
 // Writes a decoded page through a temporary name, so a reset mid-write leaves
@@ -650,8 +881,8 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
 
     // Detect alpha content and build the RGB565 image. The mask path costs
     // 1/8th of an alpha plane, which is the common case for GameMaker pages.
-    uint8_t* mask = (uint8_t*) malloc(maskBytes);
-    uint16_t* rgb = (uint16_t*) malloc(rgbBytes);
+    uint8_t* mask = (uint8_t*) swCacheMalloc(maskBytes);
+    uint16_t* rgb = (uint16_t*) swCacheMalloc(rgbBytes);
     if (!rgb || !mask) {
         free(rgb);
         free(mask);
@@ -676,7 +907,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     if (!binary) {
         free(mask);
         mask = nullptr;
-        alpha = (uint8_t*) malloc(count);
+        alpha = (uint8_t*) swCacheMalloc(count);
         if (!alpha) {
             free(rgb);
             free(pixels);
@@ -696,6 +927,8 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     t->mask = mask;
     t->w = w;
     t->h = h;
+    t->cropX = 0;
+    t->cropY = 0;
     t->loaded = true;
     t->bytes = need;
     t->lastUse = ++r->useCounter;
@@ -714,6 +947,44 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     return true;
 }
 
+static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
+                                int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                                SWTexture** outTexture)
+{
+    *outTexture = nullptr;
+    if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
+
+    SWTexture* t = &r->textures[pageId];
+    if (t->loaded) {
+        if (sx >= t->cropX && sy >= t->cropY &&
+            sx + sw <= t->cropX + t->w && sy + sh <= t->cropY + t->h) {
+            t->lastUse = ++r->useCounter;
+            *outTexture = t;
+            return true;
+        }
+        int32_t nx0 = sx < t->cropX ? sx : t->cropX;
+        int32_t ny0 = sy < t->cropY ? sy : t->cropY;
+        int32_t nx1 = sx + sw > t->cropX + t->w ? sx + sw : t->cropX + t->w;
+        int32_t ny1 = sy + sh > t->cropY + t->h ? sy + sh : t->cropY + t->h;
+        swEvictTexture(r, (uint32_t) pageId);
+        sx = nx0;
+        sy = ny0;
+        sw = nx1 - nx0;
+        sh = ny1 - ny0;
+    }
+
+    int32_t fw = 0, fh = 0;
+    if (sw > 0 && sh > 0 && swCacheDims(r, (uint32_t) pageId, &fw, &fh) &&
+        (size_t) fw * (size_t) fh >= 3u * 1024u * 1024u &&
+        (size_t) sw * (size_t) sh <= (size_t) fw * (size_t) fh / 2u) {
+        if (swLoadCacheRect(r, (uint32_t) pageId, sx, sy, sw, sh, t)) {
+            *outTexture = t;
+            return true;
+        }
+    }
+    return swEnsureTexture(r, pageId, outTexture);
+}
+
 static bool swResolveTexture(SWRenderer* r, int32_t tpagIndex, TexturePageItem** outTpag, SWTexture** outTex) {
     *outTpag = nullptr;
     *outTex = nullptr;
@@ -721,7 +992,8 @@ static bool swResolveTexture(SWRenderer* r, int32_t tpagIndex, TexturePageItem**
     if (0 > tpagIndex || (uint32_t) tpagIndex >= dw->tpag.count) return false;
     TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
     if (0 > tpag->texturePageId || (uint32_t) tpag->texturePageId >= r->textureCount) return false;
-    if (!swEnsureTexture(r, tpag->texturePageId, outTex)) return false;
+    if (!swEnsureTextureRect(r, tpag->texturePageId, tpag->sourceX, tpag->sourceY,
+                             tpag->sourceWidth, tpag->sourceHeight, outTex)) return false;
     *outTpag = tpag;
     return true;
 }
@@ -858,6 +1130,127 @@ static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture*
                                     uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
                                     uint8_t alpha, bool multiColor);
 
+static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
+                                       int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
+                                       int32_t uStart, int32_t uStep, int32_t v, int32_t vStep,
+                                       uint8_t drawA) {
+    const int32_t texW = tex->w;
+    const int32_t texH = tex->h;
+    const int32_t dstW = t->w;
+    uint16_t* dstRgb = t->rgb;
+    uint8_t* dstAlpha = t->alpha;
+    const uint16_t* srcRgb = tex->rgb;
+
+    if (tex->alpha) {
+        const uint8_t* srcAlpha = tex->alpha;
+        for (int32_t y = iy0; y < iy1; y++) {
+            int32_t ty = v >> 16;
+            if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+            const uint16_t* srcRow = srcRgb + (size_t) ty * (size_t) texW;
+            const uint8_t* alphaRow = srcAlpha + (size_t) ty * (size_t) texW;
+            int32_t u = uStart;
+            int32_t dstIdx = y * dstW + ix0;
+            for (int32_t x = ix0; x < ix1; x++) {
+                int32_t tx = u >> 16;
+                if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+                uint32_t ta = alphaRow[tx];
+                if (ta != 0) {
+                    uint32_t a = drawA == 255 ? ta : swDiv255(ta * drawA);
+                    if (a != 0) {
+                        uint16_t s = srcRow[tx];
+                        int32_t sr = (s >> 11) & 31;
+                        int32_t sg = (s >> 5) & 63;
+                        int32_t sb = s & 31;
+                        uint16_t d = dstRgb[dstIdx];
+                        int32_t dr = (d >> 11) & 31;
+                        int32_t dg = (d >> 5) & 63;
+                        int32_t db = d & 31;
+                        uint32_t invA = 255u - a;
+                        int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
+                        int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
+                        int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
+                        dstRgb[dstIdx] = swPack(or_, og, ob);
+                        if (dstAlpha) {
+                            int32_t da = dstAlpha[dstIdx];
+                            int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
+                            if (oa > 255) oa = 255;
+                            dstAlpha[dstIdx] = (uint8_t) oa;
+                        }
+                    }
+                }
+                u += uStep;
+                dstIdx++;
+            }
+            v += vStep;
+        }
+        return;
+    }
+
+    const uint8_t* mask = tex->mask;
+    if (drawA == 255) {
+        for (int32_t y = iy0; y < iy1; y++) {
+            int32_t ty = v >> 16;
+            if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+            const uint16_t* srcRow = srcRgb + (size_t) ty * (size_t) texW;
+            int32_t srcBase = ty * texW;
+            int32_t u = uStart;
+            int32_t dstIdx = y * dstW + ix0;
+            for (int32_t x = ix0; x < ix1; x++) {
+                int32_t tx = u >> 16;
+                if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+                int32_t srcIdx = srcBase + tx;
+                if (!mask || (mask[srcIdx >> 3] & (1u << (srcIdx & 7)))) {
+                    dstRgb[dstIdx] = srcRow[tx];
+                    if (dstAlpha) dstAlpha[dstIdx] = 255;
+                }
+                u += uStep;
+                dstIdx++;
+            }
+            v += vStep;
+        }
+        return;
+    }
+
+    uint32_t a = drawA;
+    uint32_t invA = 255u - a;
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t ty = v >> 16;
+        if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+        const uint16_t* srcRow = srcRgb + (size_t) ty * (size_t) texW;
+        int32_t srcBase = ty * texW;
+        int32_t u = uStart;
+        int32_t dstIdx = y * dstW + ix0;
+        for (int32_t x = ix0; x < ix1; x++) {
+            int32_t tx = u >> 16;
+            if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+            int32_t srcIdx = srcBase + tx;
+            if (!mask || (mask[srcIdx >> 3] & (1u << (srcIdx & 7)))) {
+                uint16_t s = srcRow[tx];
+                int32_t sr = (s >> 11) & 31;
+                int32_t sg = (s >> 5) & 63;
+                int32_t sb = s & 31;
+                uint16_t d = dstRgb[dstIdx];
+                int32_t dr = (d >> 11) & 31;
+                int32_t dg = (d >> 5) & 63;
+                int32_t db = d & 31;
+                int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
+                int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
+                int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
+                dstRgb[dstIdx] = swPack(or_, og, ob);
+                if (dstAlpha) {
+                    int32_t da = dstAlpha[dstIdx];
+                    int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
+                    if (oa > 255) oa = 255;
+                    dstAlpha[dstIdx] = (uint8_t) oa;
+                }
+            }
+            u += uStep;
+            dstIdx++;
+        }
+        v += vStep;
+    }
+}
+
 static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* tex,
                                   float u0, float v0, float u1, float v1,
                                   float p0x, float p0y, float p1x, float p1y,
@@ -900,6 +1293,12 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
     SWColorState cs;
     swColorStateInit(&cs, color, alpha);
     if (cs.alpha == 0) return;
+
+    if (swFastWhiteNormal(r, &cs)) {
+        swDrawTextureQuadAxisWhite(t, tex, ix0, ix1, iy0, iy1,
+                                   uStart, uStep, v, vStep, cs.alpha);
+        return;
+    }
 
     int32_t texW = tex->w;
     int32_t texH = tex->h;
@@ -1047,6 +1446,11 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                               uint8_t alpha, bool multiColor) {
     if (!tex || !tex->rgb || !r->wvpValid) return;
 
+    u0 -= (float) tex->cropX;
+    v0 -= (float) tex->cropY;
+    u1 -= (float) tex->cropX;
+    v1 -= (float) tex->cropY;
+
     SWTarget* t = swCurrentTarget(r);
     if (!t || !t->rgb) return;
 
@@ -1071,6 +1475,12 @@ static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
                                   float p0x, float p0y, float p1x, float p1y,
                                   float p2x, float p2y, uint8_t alpha) {
     if (!tex || !tex->rgb || alpha == 0) return;
+    u0 -= (float) tex->cropX;
+    v0 -= (float) tex->cropY;
+    u1 -= (float) tex->cropX;
+    v1 -= (float) tex->cropY;
+    u2 -= (float) tex->cropX;
+    v2 -= (float) tex->cropY;
     SWTarget* t = swCurrentTarget(r);
     if (!t || !t->rgb) return;
 
@@ -1180,6 +1590,46 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
 
     uint16_t src = swRGB565FromBGR(color);
     if (r->fogEnabled) src = r->fogRGB;
+
+    if (r->blendEnabled && r->blendMode == bm_normal && !r->fogEnabled &&
+        r->colorWriteR && r->colorWriteG && r->colorWriteB && r->colorWriteA) {
+        int32_t width = x1 - x0;
+        if (alpha == 255) {
+            for (int32_t y = y0; y < y1; y++) {
+                size_t idx = (size_t) y * (size_t) t->w + (size_t) x0;
+                swFillRGB565Row(t->rgb + idx, (size_t) width, src);
+                if (t->alpha) memset(t->alpha + idx, 255, (size_t) width);
+            }
+        } else {
+            uint32_t a = alpha;
+            uint32_t invA = 255u - a;
+            for (int32_t y = y0; y < y1; y++) {
+                int32_t idx = y * t->w + x0;
+                for (int32_t x = x0; x < x1; x++) {
+                    uint16_t d = t->rgb[idx];
+                    int32_t dr = (d >> 11) & 31;
+                    int32_t dg = (d >> 5) & 63;
+                    int32_t db = d & 31;
+                    int32_t sr = (src >> 11) & 31;
+                    int32_t sg = (src >> 5) & 63;
+                    int32_t sb = src & 31;
+                    int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
+                    int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
+                    int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
+                    t->rgb[idx] = swPack(or_, og, ob);
+                    if (t->alpha) {
+                        int32_t da = t->alpha[idx];
+                        int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
+                        if (oa > 255) oa = 255;
+                        t->alpha[idx] = (uint8_t) oa;
+                    }
+                    idx++;
+                }
+            }
+        }
+        return;
+    }
+
     for (int32_t y = y0; y < y1; y++) {
         int32_t idx = y * t->w + x0;
         for (int32_t x = x0; x < x1; x++) {
@@ -1621,7 +2071,8 @@ static bool swResolveGlyph(SWRenderer* r, SWFontState* state, FontGlyph* glyph,
         if (0 > tpagIdx || (uint32_t) tpagIdx >= dw->tpag.count) return false;
         TexturePageItem* tpag = &dw->tpag.items[tpagIdx];
         SWTexture* tex;
-        if (!swEnsureTexture(r, tpag->texturePageId, &tex)) return false;
+        if (!swEnsureTextureRect(r, tpag->texturePageId, tpag->sourceX, tpag->sourceY,
+                                 glyph->sourceWidth, glyph->sourceHeight, &tex)) return false;
 
         *outTex = tex;
         *outTpag = tpag;
@@ -1635,7 +2086,10 @@ static bool swResolveGlyph(SWRenderer* r, SWFontState* state, FontGlyph* glyph,
         TexturePageItem* tpag = state->fontTpag;
         if (!tpag) return false;
         SWTexture* tex;
-        if (!swEnsureTexture(r, tpag->texturePageId, &tex)) return false;
+        if (!swEnsureTextureRect(r, tpag->texturePageId,
+                                 tpag->sourceX + glyph->sourceX,
+                                 tpag->sourceY + glyph->sourceY,
+                                 glyph->sourceWidth, glyph->sourceHeight, &tex)) return false;
 
         *outTex = tex;
         *outTpag = tpag;
@@ -2273,6 +2727,25 @@ static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
     int32_t startX = (SW_RENDERER_WIDTH - effW) / 2;
     int32_t startY = (SW_RENDERER_HEIGHT - effH) / 2;
 
+    if (s->target.w == effW) {
+        size_t rowBytes = (size_t) effW * sizeof(uint16_t);
+        if (s->target.h == effH && startX == 0 && startY == 0 &&
+            r->host.w == effW) {
+            memcpy(r->host.rgb, s->target.rgb, rowBytes * (size_t) effH);
+            if (r->host.alpha) memset(r->host.alpha, 255, (size_t) effW * (size_t) effH);
+            return;
+        }
+        for (int32_t y = 0; y < effH; y++) {
+            int32_t sy = y * s->target.h / effH;
+            if (sy >= s->target.h) sy = s->target.h - 1;
+            size_t di = (size_t) (startY + y) * (size_t) r->host.w + (size_t) startX;
+            size_t si = (size_t) sy * (size_t) s->target.w;
+            memcpy(r->host.rgb + di, s->target.rgb + si, rowBytes);
+            if (r->host.alpha) memset(r->host.alpha + di, 255, (size_t) effW);
+        }
+        return;
+    }
+
     for (int32_t y = 0; y < effH; y++) {
         int32_t sy = y * s->target.h / effH;
         if (sy >= s->target.h) sy = s->target.h - 1;
@@ -2363,7 +2836,7 @@ static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
     uint16_t c = swRGB565FromBGR(color);
     uint8_t a = swAlphaByte(alpha);
     size_t count = (size_t) t->w * (size_t) t->h;
-    for (size_t i = 0; i < count; i++) t->rgb[i] = c;
+    swFillRGB565Row(t->rgb, count, c);
     if (t->alpha) memset(t->alpha, a, count);
 }
 
@@ -2619,6 +3092,10 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
     r->textures = (SWTexture*) calloc(r->textureCount ? r->textureCount : 1u, sizeof(SWTexture));
     r->textureBytes = 0;
     r->useCounter = 0;
+    if (r->textures) {
+        s_cacheOwner = r;
+        ut_heap_set_release_hook(swReleaseCachePage);
+    }
     r->wvpValid = false;
     r->targetSurface = -1;
     r->clipX0 = 0;
@@ -2649,6 +3126,10 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
 
 static void swDestroy(Renderer* renderer) {
     SWRenderer* r = swRenderer(renderer);
+    if (s_cacheOwner == r) {
+        ut_heap_set_release_hook(nullptr);
+        s_cacheOwner = nullptr;
+    }
     if (r->textures) {
         for (uint32_t i = 0; i < r->textureCount; i++) swEvictTexture(r, i);
         free(r->textures);
@@ -2789,7 +3270,7 @@ void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
     if (!r || !r->host.rgb) return;
     uint16_t c = swRGB565FromBGR(color);
     size_t count = (size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT;
-    for (size_t i = 0; i < count; i++) r->host.rgb[i] = c;
+    swFillRGB565Row(r->host.rgb, count, c);
     if (r->host.alpha) memset(r->host.alpha, 255, count);
 }
 

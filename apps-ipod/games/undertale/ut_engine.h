@@ -54,6 +54,12 @@ void ut_heap_stats(size_t *used, size_t *peak, size_t *limit);
 void ut_heap_clear_oom(void);
 bool ut_heap_oom(void);
 
+/* Called by ut_heap.c when an allocation cannot be met: release one cached
+ * texture page and return true, or false when nothing is left. The hook is
+ * registered by the renderer and must not allocate from this heap. */
+typedef bool (*ut_heap_release_fn)(void);
+void ut_heap_set_release_hook(ut_heap_release_fn hook);
+
 /* Frames presented since the engine started. */
 extern volatile int ut_frames;
 
