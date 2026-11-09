@@ -83,7 +83,9 @@ UT_TREMOR_OBJS := $(patsubst $(UT_TREMOR_DIR)/%.c,\
 
 UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
 UT_CIN_OBJS := $(patsubst $(UT_CIN)/%.c,$(UT_OBJ_DIR)/cin/%.o,$(UT_CIN_SOURCES) $(UT_VENDOR_SOURCES))
-UT_ALL_OBJS := $(UT_CIN_OBJS) $(UT_POD_OBJS) $(UT_TREMOR_OBJS)
+UT_TLSF_SRC := $(ROOTDIR)/lib/tlsf/src/tlsf.c
+UT_TLSF_OBJ := $(UT_OBJ_DIR)/tlsf/tlsf.o
+UT_ALL_OBJS := $(UT_CIN_OBJS) $(UT_POD_OBJS) $(UT_TREMOR_OBJS) $(UT_TLSF_OBJ)
 
 UT_DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
     -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H
@@ -91,7 +93,7 @@ ifneq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
 UT_DEFS += -DNO_ISNAN -DNO_ISINF
 endif
 UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
-    -I$(UT_SRC)/image -I$(UT_CIN)/vendor/stb/image \
+    -I$(ROOTDIR)/lib/tlsf/src -I$(UT_SRC)/image -I$(UT_CIN)/vendor/stb/image \
     -I$(UT_CIN)/vendor/stb/ds -I$(UT_CIN)/vendor/bzip2 \
     -I$(UT_CIN)/vendor/base64 -I$(UT_CIN)/vendor/md5 \
     -I$(UT_CIN)/vendor/sha1
@@ -143,6 +145,12 @@ $(UT_OBJ_DIR)/pod/ut_audio.o: $(UT_DIR)/ut_audio.c
 	$(SILENT)mkdir -p $(dir $@)
 	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -I$(UT_DIR)/tremor_shim \
 	    -I$(UT_TREMOR_DIR) -c $< -o $@
+
+# tlsf.c's feature test reads CONFIG_PLATFORM and PLATFORM_HOSTED before
+# any header defines them; that is the library's own build's concern.
+$(UT_TLSF_OBJ): $(UT_TLSF_SRC)
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -Wno-undef -c $< -o $@
 
 $(UT_OBJ_DIR)/tremor/%.o: $(UT_TREMOR_DIR)/%.c
 	$(SILENT)mkdir -p $(dir $@)

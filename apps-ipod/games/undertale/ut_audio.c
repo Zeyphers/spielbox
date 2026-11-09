@@ -32,11 +32,17 @@
 #include "ut_engine.h"
 
 #define UT_RATE             44100
-#define UT_BLOCK_FRAMES     512
+#define UT_BLOCK_FRAMES     1024
 #define UT_BLOCK_COUNT      16
 #define UT_VOICES           8
 #define UT_FIFO_FRAMES      2048
 #define UT_STREAM_SLOTS     8
+
+/* The game thread mixes, so the queue has to carry a frame that stalls in
+ * texture decode (about 250 ms on the player). Mixing runs this far ahead of
+ * the frame clock; sounds triggered later share that much latency. */
+#define UT_QUEUE_TARGET     (UT_RATE * 280 / 1000)
+#define UT_TOPUP_MAX        (4 * UT_BLOCK_FRAMES)
 #define UT_GAIN_ONE         65536
 #define UT_INSTANCE_BASE    0x40000000
 #define UT_STREAM_BASE      0x20000000
@@ -123,13 +129,23 @@ static int32_t s_master_gain = UT_GAIN_ONE;
 static bool s_all_paused;
 static char s_dir[256];
 
-static int16_t s_blocks[UT_BLOCK_COUNT][UT_BLOCK_FRAMES * 2];
+/* The PCM mixer aligns each buffer to 4 bytes; the blocks are handed to it
+ * directly, so they must start there. */
+static int16_t s_blocks[UT_BLOCK_COUNT][UT_BLOCK_FRAMES * 2]
+    __attribute__((aligned(4)));
 static int16_t s_fill[UT_BLOCK_FRAMES * 2];
 static int32_t s_fill_frames;
 static volatile uint32_t s_head;
 static volatile uint32_t s_tail;
 static bool s_output_open;
 static bool s_output_started;
+
+/* One-pole DC blocker at about 3.5 Hz. mus_story.ogg carries a +1776 DC
+ * bias of its own; removing it keeps the output centred and the headroom
+ * for the audible signal. */
+#define UT_DC_R 65503           /* 0.9995 in Q16 */
+static int32_t s_dc_x[2];
+static int64_t s_dc_y[2];
 
 static double s_frames_wanted;
 static uint64_t s_frames_mixed;
@@ -711,6 +727,25 @@ static void voice_advance_gain(struct ut_voice *v)
     }
 }
 
+static void dc_block(int16_t *dst, int frames)
+{
+    int i, c;
+
+    for (i = 0; i < frames; i++)
+    {
+        for (c = 0; c < 2; c++)
+        {
+            int32_t x = dst[i * 2 + c];
+            int64_t y = ((int64_t)(x - s_dc_x[c]) << 16) +
+                        ((UT_DC_R * s_dc_y[c]) >> 16);
+
+            s_dc_x[c] = x;
+            s_dc_y[c] = y;
+            dst[i * 2 + c] = ut_clip16((int32_t)((y + 32768) >> 16));
+        }
+    }
+}
+
 static void mix_frames(int16_t *dst, int frames)
 {
     int i;
@@ -749,6 +784,8 @@ static void mix_frames(int16_t *dst, int frames)
             dst[i * 2 + 1] = ut_clip16(r);
         }
     }
+
+    dc_block(dst, frames);
 }
 
 static bool any_voice_active(void)
@@ -769,6 +806,8 @@ static void queue_reset(void)
     s_tail = 0;
     s_fill_frames = 0;
     s_output_started = false;
+    s_dc_x[0] = s_dc_x[1] = 0;
+    s_dc_y[0] = s_dc_y[1] = 0;
 }
 
 static void queue_capture(const int16_t *data, int frames)
@@ -779,6 +818,10 @@ static void queue_capture(const int16_t *data, int frames)
 
 static void queue_block(const int16_t *data, int frames)
 {
+    /* The capture is a record of what was mixed, not of what the output
+     * accepted; a block the queue cannot hold still belongs in the WAV. */
+    queue_capture(data, frames);
+
     if (s_head - s_tail >= UT_BLOCK_COUNT - 1)
     {
         s_dropped_frames += (uint64_t)frames;
@@ -789,7 +832,6 @@ static void queue_block(const int16_t *data, int frames)
            (size_t)frames * 2 * sizeof(int16_t));
     __asm__ __volatile__("" ::: "memory");
     s_head++;
-    queue_capture(data, frames);
 
     if (!s_output_started)
     {
@@ -798,6 +840,26 @@ static void queue_block(const int16_t *data, int frames)
          * tail is advanced, which makes tail outrun head. */
         s_output_started = true;
         ut_audio_output_start(NULL, 0);
+    }
+}
+
+/* Mixes `want` output frames into the queue, in whole blocks. */
+static void mix_queue(int want)
+{
+    while (want > 0)
+    {
+        int space = UT_BLOCK_FRAMES - s_fill_frames;
+        int n = want < space ? want : space;
+
+        mix_frames(s_fill + s_fill_frames * 2, n);
+        s_fill_frames += n;
+        want -= n;
+        s_frames_mixed += (uint64_t)n;
+        if (s_fill_frames == UT_BLOCK_FRAMES)
+        {
+            queue_block(s_fill, s_fill_frames);
+            s_fill_frames = 0;
+        }
     }
 }
 
@@ -1085,20 +1147,18 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
     if (want > UT_RATE)
         want = UT_RATE;
 
-    while (want > 0)
-    {
-        int space = UT_BLOCK_FRAMES - s_fill_frames;
-        int n = want < space ? want : space;
+    mix_queue(want);
 
-        mix_frames(s_fill + s_fill_frames * 2, n);
-        s_fill_frames += n;
-        want -= n;
-        s_frames_mixed += (uint64_t)n;
-        if (s_fill_frames == UT_BLOCK_FRAMES)
-        {
-            queue_block(s_fill, s_fill_frames);
-            s_fill_frames = 0;
-        }
+    if (s_output_started && any_voice_active())
+    {
+        int queued = (int)(s_head - s_tail) * UT_BLOCK_FRAMES +
+                     s_fill_frames;
+        int extra = UT_QUEUE_TARGET - queued;
+
+        if (extra > UT_TOPUP_MAX)
+            extra = UT_TOPUP_MAX;
+        if (extra > 0)
+            mix_queue(extra);
     }
 
     if (!any_voice_active())
