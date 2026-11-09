@@ -27,7 +27,7 @@
 #ifndef __Z_ZONE__
 #define __Z_ZONE__
 
-#include <stdio.h>
+#include "doom_stdio.h"
 
 //
 // ZONE MEMORY

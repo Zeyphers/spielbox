@@ -42,6 +42,10 @@ endif
 
 SRC += $(call preprocess, $(APPSDIR)/SOURCES)
 
+# DOOM's cleanup path uses setjmp/longjmp so an engine error can return to
+# the Games list. The native build carries the assembly implementation.
+CORE_LIBS += $(SETJMPLIB)
+
 # apps/features.txt is a file that (is preprocessed and) lists named features
 # based on defines in the config-*.h files. The named features will be passed
 # to genlang and thus (translated) phrases can be used based on those names.

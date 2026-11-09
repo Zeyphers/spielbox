@@ -139,6 +139,7 @@ void D_QuitNetGame (void);
 
 //? how many ticks to run?
 void TryRunTics (void);
+void D_ResetNet (void);
 
 
 #endif

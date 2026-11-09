@@ -234,6 +234,39 @@ int G_CmdChecksum (ticcmd_t* cmd)
 // or reads it from the demo buffer. 
 // If recording a demo, write it out 
 // 
+void G_NextWeapon (void)
+{
+    player_t *p = &players[consoleplayer];
+    int i;
+
+    if (p->playerstate != PST_LIVE)
+	return;
+    for (i = 1; i < NUMWEAPONS; i++)
+    {
+	int n = (p->readyweapon + i) % NUMWEAPONS;
+	if (p->weaponowned[n])
+	{
+	    p->pendingweapon = n;
+	    return;
+	}
+    }
+}
+
+
+void G_ResetInput (void)
+{
+    memset (gamekeydown, 0, sizeof(gamekeydown));
+    memset (mousearray, 0, sizeof(mousearray));
+    memset (joyarray, 0, sizeof(joyarray));
+    turnheld = 0;
+    mousex = mousey = 0;
+    joyxmove = joyymove = 0;
+    dclicktime = dclickstate = dclicks = 0;
+    dclicktime2 = dclickstate2 = dclicks2 = 0;
+    sendpause = sendsave = false;
+}
+
+
 void G_BuildTiccmd (ticcmd_t* cmd) 
 { 
     int		i; 

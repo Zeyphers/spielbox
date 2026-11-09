@@ -30,6 +30,7 @@
 
 // We need globally shared data structures,
 //  for defining the global state variables.
+#include "doom_stdio.h"
 #include "doomdata.h"
 #include "d_net.h"
 

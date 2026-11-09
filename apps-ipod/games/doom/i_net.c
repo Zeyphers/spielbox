@@ -23,11 +23,12 @@
 #include "i_net.h"
 
 
+static doomcom_t doomcom_storage;
+
+
 void I_InitNetwork (void)
 {
-    doomcom = malloc (sizeof(*doomcom));
-    if (!doomcom)
-	I_Error ("I_InitNetwork: couldn't allocate doomcom");
+    doomcom = &doomcom_storage;
     memset (doomcom, 0, sizeof(*doomcom));
 
     doomcom->id = DOOMCOM_ID;

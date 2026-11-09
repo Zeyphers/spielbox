@@ -23,11 +23,18 @@
 
 static byte		palette[768];
 static void		(*frame_sink)(const byte *fb, const byte *pal);
+static void		(*palette_sink)(const byte *pal);
 
 
 void I_SetFrameSink (void (*sink)(const byte *fb, const byte *pal))
 {
     frame_sink = sink;
+}
+
+
+void I_SetPaletteSink (void (*sink)(const byte *pal))
+{
+    palette_sink = sink;
 }
 
 
@@ -44,6 +51,8 @@ void I_ShutdownGraphics (void)
 void I_SetPalette (byte *pal)
 {
     memcpy (palette, pal, sizeof(palette));
+    if (palette_sink)
+	palette_sink (palette);
 }
 
 

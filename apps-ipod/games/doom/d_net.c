@@ -628,17 +628,29 @@ void D_QuitNetGame (void)
 //
 int	frametics[4];
 int	frameon;
-int	frameskip[4];
-int	oldnettics;
+int	frameskip[4];int		oldnettics;
+static int	oldentertics;
+
 
 extern	boolean	advancedemo;
+
+
+void D_ResetNet (void)
+{
+    oldentertics = 0;
+    gametic = 0;
+    maketic = 0;
+    gametime = 0;
+    oldnettics = 0;
+    frameon = 0;
+    memset (frameskip, 0, sizeof(frameskip));
+}
 
 void TryRunTics (void)
 {
     int		i;
     int		lowtic;
     int		entertic;
-    static int	oldentertics;
     int		realtics;
     int		availabletics;
     int		counts;

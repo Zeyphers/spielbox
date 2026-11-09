@@ -69,6 +69,17 @@ void G_Ticker (void);
 boolean G_Responder (event_t*	ev);
 
 void G_ScreenShot (void);
+void G_NextWeapon (void);
+void G_ResetInput (void);
+
+extern boolean gamekeydown[256];
+extern int key_up;
+extern int key_down;
+extern int key_strafeleft;
+extern int key_straferight;
+extern int key_fire;
+extern int key_use;
+extern int key_speed;
 
 
 #endif

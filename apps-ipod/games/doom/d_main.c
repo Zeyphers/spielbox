@@ -70,6 +70,7 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 
 #include "d_main.h"
+#include "d_net.h"
 
 //
 // D-DoomLoop()
@@ -534,6 +535,34 @@ char            title[128];
 //
 // D_AddFile
 //
+extern boolean menuactive;
+extern int messageToPrint;
+
+
+void D_Reset (void)
+{
+    int i;
+
+    for (i = 0; i < MAXWADFILES && wadfiles[i]; i++)
+	free (wadfiles[i]);
+    memset (wadfiles, 0, sizeof(wadfiles));
+    W_Shutdown ();
+    D_ResetNet ();
+    G_ResetInput ();
+    eventhead = eventtail = 0;
+    gameaction = ga_nothing;
+    gamestate = GS_DEMOSCREEN;
+    paused = false;
+    demoplayback = false;
+    demorecording = false;
+    usergame = false;
+    automapactive = false;
+    viewactive = true;
+    menuactive = false;
+    messageToPrint = 0;
+}
+
+
 void D_AddFile (char *file)
 {
     int     numwadfiles;
@@ -566,7 +595,6 @@ void IdentifyVersion (void)
     char*	plutoniawad;
     char*	tntwad;
 
-    char *home;
     char *doomwaddir;
     doomwaddir = getenv("DOOMWADDIR");
     if (!doomwaddir)
@@ -601,10 +629,8 @@ void IdentifyVersion (void)
     doom2fwad = malloc(strlen(doomwaddir)+1+10+1);
     sprintf(doom2fwad, "%s/doom2f.wad", doomwaddir);
 
-    home = getenv("HOME");
-    if (!home)
-      I_Error("Please set $HOME to your home directory");
-    sprintf(basedefault, "%s/.doomrc", home);
+    /* Configuration belongs beside the WAD, not in a host home directory. */
+    strcpy(basedefault, "doom.cfg");
 
     if (M_CheckParm ("-shdev"))
     {
@@ -713,6 +739,10 @@ void IdentifyVersion (void)
 //
 void FindResponseFile (void)
 {
+#if defined(ROCKBOX) && !defined(SIMULATOR)
+    /* No command line on the player. */
+    return;
+#else
     int             i;
 #define MAXARGVS        100
 	
@@ -779,6 +809,7 @@ void FindResponseFile (void)
 
 	    break;
 	}
+#endif /* ROCKBOX && !SIMULATOR */
 }
 
 

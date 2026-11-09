@@ -44,7 +44,9 @@
 
 
 
-extern	byte*		screens[5];
+/* screen_access.c owns the name `screens` in the Rockbox build. */
+#define screens doom_screens
+extern	byte*		doom_screens[5];
 
 extern  int	dirtybox[4];
 

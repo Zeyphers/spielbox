@@ -6,6 +6,7 @@
  ****************************************************************************/
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "string-extra.h"
 #include "config.h"
@@ -39,6 +40,7 @@
 #include "games/n64/n64.h"
 #include "games/psp/psp.h"
 #include "games/craft/craft.h"
+#include "games/doom/doom_podbox.h"
 #include "bitmaps/podcraftbox.h"
 
 #ifdef SIMULATOR
@@ -115,11 +117,13 @@ struct native_game
     const char *cover_id;
     const unsigned short *art;  /* built-in cover, used when no JPEG is found */
     int (*launch)(void);
+    bool (*cover_draw)(int x, int y, int size);
 };
 
 static const struct native_game native_games[] = {
-    { "PodCraft", "podcraft", podcraftbox, podcraft_screen },
-    { "Ask AI", "askai", NULL, ask_screen },
+    { "PodCraft", "podcraft", podcraftbox, podcraft_screen, NULL },
+    { "Ask AI", "askai", NULL, ask_screen, NULL },
+    { "DOOM", "doom", NULL, doom_screen, doom_cover_draw },
 };
 
 static struct row rows[ROW_MAX];
@@ -291,13 +295,20 @@ static void draw_cover(int item, bool force_reload)
                        cached_cover_w, cached_cover_h);
             core_unpin(cover_handle);
         }
-        else if (!rows[item].heading && rows[item].console == CONSOLE_NATIVE
-                 && native_games[rows[item].game].art)
+        else if (!rows[item].heading && rows[item].console == CONSOLE_NATIVE)
         {
-            lcd_bitmap((const fb_data *)native_games[rows[item].game].art,
-                       (cover_vp.width - BMPWIDTH_podcraftbox) / 2,
-                       (cover_vp.height - BMPHEIGHT_podcraftbox) / 2,
-                       BMPWIDTH_podcraftbox, BMPHEIGHT_podcraftbox);
+            const struct native_game *ng = &native_games[rows[item].game];
+            bool drawn = false;
+
+            if (ng->cover_draw)
+                drawn = ng->cover_draw((cover_vp.width - cover_side) / 2,
+                                       (cover_vp.height - cover_side) / 2,
+                                       cover_side);
+            if (!drawn && ng->art)
+                lcd_bitmap((const fb_data *)ng->art,
+                           (cover_vp.width - BMPWIDTH_podcraftbox) / 2,
+                           (cover_vp.height - BMPHEIGHT_podcraftbox) / 2,
+                           BMPWIDTH_podcraftbox, BMPHEIGHT_podcraftbox);
         }
     }
     else
@@ -473,6 +484,23 @@ int games_screen(void)
 
     push_current_activity(ACTIVITY_GAMES);
     build_rows();
+#ifdef SIMULATOR
+    if (getenv("ROCKBOX_AUTO_DOOM"))
+    {
+        int runs = atoi(getenv("ROCKBOX_AUTO_DOOM"));
+        int i;
+
+        if (runs < 1)
+            runs = 1;
+        for (i = 0; i < runs; i++)
+        {
+            doom_screen();
+            fprintf(stderr, "DOOM: returned to Games\n");
+        }
+        if (getenv("DOOM_RUN"))
+            exit(0);
+    }
+#endif
     while (1)
     {
         sel = choose(sel);

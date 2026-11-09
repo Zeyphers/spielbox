@@ -295,10 +295,12 @@ void M_SaveDefaults (void)
 {
     int		i;
     int		v;
-    FILE*	f;
+    int		handle;
+    int		len;
+    char	line[256];
 	
-    f = fopen (defaultfile, "w");
-    if (!f)
+    handle = I_FileOpen (defaultfile, I_MODE_WRITE);
+    if (handle == -1)
 	return; // can't write the file, but don't complain
 		
     for (i=0 ; i<numdefaults ; i++)
@@ -306,14 +308,17 @@ void M_SaveDefaults (void)
 	if (defaults[i].location)
 	{
 	    v = *defaults[i].location;
-	    fprintf (f,"%s\t\t%i\n",defaults[i].name,v);
-	} else {
-	    fprintf (f,"%s\t\t\"%s\"\n",defaults[i].name,
-		     *defaults[i].strlocation);
+	    len = snprintf (line, sizeof(line), "%s\t\t%i\n",
+			    defaults[i].name, v);
 	}
+	else
+	    len = snprintf (line, sizeof(line), "%s\t\t\"%s\"\n",
+			    defaults[i].name, *defaults[i].strlocation);
+	if (len > 0)
+	    I_FileWrite (handle, line, len);
     }
 	
-    fclose (f);
+    I_FileClose (handle);
 }
 
 
@@ -326,7 +331,9 @@ void M_LoadDefaults (void)
 {
     int		i;
     int		len;
-    FILE*	f;
+    int		handle;
+    int		length;
+    char	*buf, *p, *end, *nl;
     char	def[80];
     char	strparm[100];
     char*	newstring;
@@ -354,47 +361,81 @@ void M_LoadDefaults (void)
 	defaultfile = basedefault;
     
     // read the file in, overriding any set defaults
-    f = fopen (defaultfile, "r");
-    if (f)
+    handle = I_FileOpen (defaultfile, I_MODE_READ);
+    if (handle == -1)
+	return;
+
+    length = I_FileLength (handle);
+    if (length <= 0)
     {
-	while (!feof(f))
-	{
-	    isstring = false;
-	    if (fscanf (f, "%79s %[^\n]\n", def, strparm) == 2)
-	    {
-		if (strparm[0] == '"')
-		{
-		    // get a string default
-		    isstring = true;
-		    len = strlen(strparm);
-		    newstring = (char *) malloc(len);
-		    strparm[len-1] = 0;
-		    strcpy(newstring, strparm+1);
-		}
-		else if (strparm[0] == '0' && strparm[1] == 'x')
-		    sscanf(strparm+2, "%x", &parm);
-		else
-		    sscanf(strparm, "%i", &parm);
-		for (i=0 ; i<numdefaults ; i++)
-		    if (!strcmp(def, defaults[i].name))
-		    {
-			if (!isstring)
-			{
-			    if (defaults[i].location)
-				*defaults[i].location = parm;
-			}
-			else
-			{
-			    if (defaults[i].strlocation)
-				*defaults[i].strlocation = newstring;
-			}
-			break;
-		    }
-	    }
-	}
-		
-	fclose (f);
+	I_FileClose (handle);
+	return;
     }
+
+    buf = malloc (length + 1);
+    if (!buf || I_FileRead (handle, buf, length) != length)
+    {
+	free (buf);
+	I_FileClose (handle);
+	return;
+    }
+    I_FileClose (handle);
+    buf[length] = 0;
+    end = buf + length;
+
+    for (p = buf; p < end; p = nl + 1)
+    {
+	nl = strchr (p, '\n');
+	if (!nl)
+	    nl = end;
+	else
+	    *nl = 0;
+
+	len = strlen (p);
+	while (len > 0 && p[len-1] == '\r')
+	    p[--len] = 0;
+
+	isstring = false;
+	newstring = NULL;
+	if (sscanf (p, "%79s %[^\n]", def, strparm) == 2)
+	{
+	    len = strlen (strparm);
+	    if (len >= 2 && strparm[0] == '"' && strparm[len-1] == '"')
+	    {
+		isstring = true;
+		newstring = malloc (len - 1);
+		if (newstring)
+		{
+		    memcpy (newstring, strparm + 1, len - 2);
+		    newstring[len-2] = 0;
+		}
+	    }
+	    else if (strparm[0] == '0' && strparm[1] == 'x')
+		sscanf (strparm+2, "%x", &parm);
+	    else
+		sscanf (strparm, "%i", &parm);
+
+	    for (i=0 ; i<numdefaults ; i++)
+		if (!strcmp(def, defaults[i].name))
+		{
+		    if (!isstring)
+		    {
+			if (defaults[i].location)
+			    *defaults[i].location = parm;
+		    }
+		    else if (defaults[i].strlocation)
+			*defaults[i].strlocation = newstring;
+		    break;
+		}
+	}
+	if (newstring && i == numdefaults)
+	    free (newstring);
+
+	if (nl == end)
+	    break;
+    }
+
+    free (buf);
 }
 
 

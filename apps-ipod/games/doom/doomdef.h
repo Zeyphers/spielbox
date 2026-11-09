@@ -23,7 +23,7 @@
 #ifndef __DOOMDEF__
 #define __DOOMDEF__
 
-#include <stdio.h>
+#include "doom_stdio.h"
 #include <string.h>
 
 //

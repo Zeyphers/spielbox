@@ -294,10 +294,24 @@ void W_Reload (void)
 // The name searcher looks backwards, so a later file
 //  does override all earlier ones.
 //
+void W_Shutdown (void)
+{
+    free (lumpinfo);
+    lumpinfo = NULL;
+    free (lumpcache);
+    lumpcache = NULL;
+    numlumps = 0;
+    reloadname = NULL;
+    reloadlump = 0;
+}
+
+
 void W_InitMultipleFiles (char** filenames)
 {	
     int		size;
     
+    W_Shutdown ();
+
     // open all the files, load headers, and count lumps
     numlumps = 0;
 
