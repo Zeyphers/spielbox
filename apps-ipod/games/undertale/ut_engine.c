@@ -70,6 +70,29 @@ static void ut_log_heap(const char *label)
            (unsigned)(peak >> 20));
 }
 
+/* Logs the game's own work per frame, sleep excluded, every 150 frames. */
+static void ut_frame_stats(uint64_t frame_us)
+{
+    static uint64_t total_us, worst_us;
+
+    total_us += frame_us;
+    if (frame_us > worst_us)
+        worst_us = frame_us;
+    if (ut_frames % 150 == 0)
+    {
+        size_t used, peak, limit;
+
+        ut_heap_stats(&used, &peak, &limit);
+        ut_log("UNDERTALE: frame %d, work mean %u ms worst %u ms, "
+               "heap %u/%u MB (peak %u)\n", ut_frames,
+               (unsigned)(total_us / 150000u), (unsigned)(worst_us / 1000u),
+               (unsigned)(used >> 20), (unsigned)(limit >> 20),
+               (unsigned)(peak >> 20));
+        total_us = 0;
+        worst_us = 0;
+    }
+}
+
 static bool file_present(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -315,9 +338,9 @@ int ut_engine_run(const char *dir)
 
     while (!s_quit && !runner->shouldExit)
     {
-#ifdef SIMULATOR
         uint64_t frame_t0 = ut_now_us();
 
+#ifdef SIMULATOR
         ut_harness_frame_begin();
 #endif
         RunnerKeyboard_beginFrame(runner->keyboard);
@@ -391,16 +414,7 @@ int ut_engine_run(const char *dir)
             measured_frames++;
         }
 #endif
-
-        if (ut_frames % 300 == 0)
-        {
-            size_t used, peak, limit;
-
-            ut_heap_stats(&used, &peak, &limit);
-            ut_log("UNDERTALE: frame %d, heap %u/%u MB (peak %u)\n",
-                   ut_frames, (unsigned)(used >> 20),
-                   (unsigned)(limit >> 20), (unsigned)(peak >> 20));
-        }
+        ut_frame_stats(ut_now_us() - frame_t0);
 
         next_frame += 1000000u / (unsigned)speed;
         {

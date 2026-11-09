@@ -119,6 +119,11 @@ bool ut_heap_oom(void)
     return s_oom;
 }
 
+void ut_heap_clear_oom(void)
+{
+    s_oom = false;
+}
+
 void *malloc(size_t size)
 {
     struct ut_hdr *h;

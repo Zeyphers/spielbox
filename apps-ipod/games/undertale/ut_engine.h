@@ -41,6 +41,8 @@ void ut_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 bool ut_heap_init(void *pool, size_t size);
 void ut_heap_deinit(void);
 void ut_heap_stats(size_t *used, size_t *peak, size_t *limit);
+/* For a failed allocation the caller recovered from. */
+void ut_heap_clear_oom(void);
 bool ut_heap_oom(void);
 
 /* Frames presented since the engine started. */

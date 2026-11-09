@@ -64,13 +64,17 @@ static bool ut_cover_draw_sprite(DataWin *dw, int index, int size,
         (uint32_t)tpag->texturePageId >= dw->txtr.count)
         return false;
 
+    ut_log("UNDERTALE: cover page %d\n", (int)tpag->texturePageId);
     DataWin_loadTxtrIfNeeded(dw, (uint32_t)tpag->texturePageId);
     txtr = &dw->txtr.textures[tpag->texturePageId];
     if (!txtr->blobData || txtr->blobSize == 0)
         return false;
+    ut_log("UNDERTALE: cover page read, %u bytes, %.4s\n",
+           (unsigned)txtr->blobSize, (const char *)txtr->blobData);
 
     rgba = ImageDecoder_decodeToRgba(txtr->blobData, txtr->blobSize, false,
                                      &tw, &th);
+    ut_log("UNDERTALE: cover page decoded %dx%d\n", tw, th);
     if (!rgba || tw <= 0 || th <= 0)
     {
         free(rgba);
@@ -172,6 +176,8 @@ bool ut_cover_render(const char *path, fb_data *cover, int size)
     options.skipLoadingPreciseMasksForNonPreciseSprites = true;
 
     dw = DataWin_parse(path, options);
+    ut_log("UNDERTALE: cover parse done, %u sprites\n",
+           dw ? (unsigned)dw->sprt.count : 0);
     sprite = dw ? ut_find_sprite(dw, "spr_undertaletitle") : -1;
     if (sprite < 0 && dw)
         sprite = ut_find_sprite(dw, "spr_heart");
@@ -189,10 +195,13 @@ bool ut_cover_render(const char *path, fb_data *cover, int size)
     {
         bool ok = ut_cover_draw_sprite(dw, sprite, size, cover);
 
+        ut_log("UNDERTALE: cover drawn %d\n", ok);
         DataWin_free(dw);
+        ut_log("UNDERTALE: cover data freed\n");
         ut_heap_deinit();
         core_put_data_pinned(pool);
         core_free(handle);
+        ut_log("UNDERTALE: cover pool freed\n");
         return ok;
     }
 }

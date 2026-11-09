@@ -20,6 +20,7 @@
 // only ever 0/255). This keeps a 2048x2048 page around 8.5 MB instead of the
 // 16 MB RGBA the decoder hands us.
 #define SW_TEXTURE_CACHE_BUDGET (14u * 1024u * 1024u)
+#define SW_HEAP_HEADROOM (2u * 1024u * 1024u)
 
 typedef struct {
     uint16_t* rgb;
@@ -298,21 +299,39 @@ static void swEvictTexture(SWRenderer* r, uint32_t idx) {
     }
 }
 
+static bool swEvictOldest(SWRenderer* r, uint32_t keepId) {
+    uint32_t oldest = UINT32_MAX;
+    uint32_t oldestUse = UINT32_MAX;
+    for (uint32_t i = 0; i < r->textureCount; i++) {
+        if (i == keepId) continue;
+        SWTexture* t = &r->textures[i];
+        if (!t->loaded) continue;
+        if (t->lastUse < oldestUse) {
+            oldestUse = t->lastUse;
+            oldest = i;
+        }
+    }
+    if (oldest == UINT32_MAX) return false;
+    swEvictTexture(r, oldest);
+    return true;
+}
+
+// Cached pages are held to the budget.
 static void swEvictFor(SWRenderer* r, size_t need, uint32_t keepId) {
     while (r->textureBytes + need > SW_TEXTURE_CACHE_BUDGET) {
-        uint32_t oldest = UINT32_MAX;
-        uint32_t oldestUse = UINT32_MAX;
-        for (uint32_t i = 0; i < r->textureCount; i++) {
-            if (i == keepId) continue;
-            SWTexture* t = &r->textures[i];
-            if (!t->loaded) continue;
-            if (t->lastUse < oldestUse) {
-                oldestUse = t->lastUse;
-                oldest = i;
-            }
-        }
-        if (oldest == UINT32_MAX) break;
-        swEvictTexture(r, oldest);
+        if (!swEvictOldest(r, keepId)) break;
+    }
+}
+
+// A decode's temporaries are freed before the page is cached, so they only
+// need free heap. Charging them to the budget empties the cache on every
+// 1024x2048 page.
+static void swEvictForTemp(SWRenderer* r, size_t need, uint32_t keepId) {
+    for (;;) {
+        size_t used = 0, limit = 0;
+        ut_heap_stats(&used, NULL, &limit);
+        if (used + need + SW_HEAP_HEADROOM <= limit) break;
+        if (!swEvictOldest(r, keepId)) break;
     }
 }
 
@@ -366,12 +385,18 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     if (txtr->blobData != nullptr && txtr->blobSize != 0) {
         int32_t blobW = 0, blobH = 0;
         if (swBlobDimensions(txtr->blobData, txtr->blobSize, &blobW, &blobH))
-            swEvictFor(r, (size_t) blobW * (size_t) blobH * 7u, (uint32_t) pageId);
+            swEvictForTemp(r, (size_t) blobW * (size_t) blobH * 8u, (uint32_t) pageId);
     }
 
     int w = 0, h = 0;
     bool gm2022_5 = DataWin_isVersionAtLeast(dw, 2022, 5, 0, 0);
     uint8_t* pixels = ImageDecoder_decodeToRgba(txtr->blobData, (size_t) txtr->blobSize, gm2022_5, &w, &h);
+    // Free heap can be too fragmented for the decoder; an empty cache is not.
+    if (pixels == nullptr && swEvictOldest(r, (uint32_t) pageId)) {
+        while (swEvictOldest(r, (uint32_t) pageId)) {}
+        pixels = ImageDecoder_decodeToRgba(txtr->blobData, (size_t) txtr->blobSize, gm2022_5, &w, &h);
+        if (pixels != nullptr) ut_heap_clear_oom();
+    }
     if (pixels == nullptr || w <= 0 || h <= 0) {
         free(pixels);
         t->failed = true;
@@ -392,7 +417,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
 
     // Reserve room before allocating this page's converted buffers, so the
     // old cache and the new page do not both sit in memory at peak.
-    swEvictFor(r, rgbBytes + count, (uint32_t) pageId);
+    swEvictForTemp(r, rgbBytes + count, (uint32_t) pageId);
 
     // Detect alpha content and build the RGB565 image. The mask path costs
     // 1/8th of an alpha plane, which is the common case for GameMaker pages.

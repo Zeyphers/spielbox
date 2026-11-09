@@ -331,6 +331,7 @@ bool undertale_cover_draw(int x, int y, int size)
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
         cpu_boost(false);
 #endif
+        ut_log("UNDERTALE: cover thread done\n");
         if (s_cover_size == -1)
             return false;
     }
@@ -343,6 +344,9 @@ int undertale_screen(void)
     char path[64];
     unsigned int id;
 
+    s_log_lines = 0;
+    ut_log("--- launch ---\n");
+
     if (!data_path(path, sizeof(path)))
     {
         splash(HZ * 2, "Put game.ios in /Undertale");
@@ -351,9 +355,8 @@ int undertale_screen(void)
 
     mkdir(UT_DIR);
     mkdir(UT_SAVE_DIR);
-    remove(UT_LOG);
-    s_log_lines = 0;
     splash(0, "Loading Undertale...");
+    ut_log("UNDERTALE: splash shown\n");
 
     if (!pool_take())
     {
