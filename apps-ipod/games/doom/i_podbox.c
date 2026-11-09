@@ -34,6 +34,7 @@
 #include "dir.h"
 #include "core_alloc.h"
 #include "audio.h"
+#include "pcm_mixer.h"
 #include "settings/settings.h"
 #include "system/activity.h"
 #include "draw/viewport.h"
@@ -46,18 +47,6 @@
 #undef VERSION
 #undef true
 #undef false
-
-#if !defined(SIMULATOR) && !defined(ROCKBOX_HAS_LOGF)
-/* The PS1 import table names the CPU-boost logging hook even on a target
- * built without logf.  Forward it to the real boost; there is no log to
- * write on such a target. */
-void cpu_boost_(bool on_off, char *location, int line)
-{
-    (void)location;
-    (void)line;
-    cpu_boost(on_off);
-}
-#endif
 
 #include "doomdef.h"
 #include "doomstat.h"
@@ -100,6 +89,107 @@ static int abort_code;
 static char abort_msg[256];
 
 static long time_base;
+
+#define DOOM_PCM_FRAMES MIX_FRAME_SAMPLES
+#define DOOM_OUT_RATE 44100
+static int16_t doom_pcm[DOOM_PCM_FRAMES * 2];
+static bool doom_pcm_started;
+
+#ifdef SIMULATOR
+static FILE *doom_wav;
+static uint32_t doom_wav_bytes;
+
+static void doom_wav_open(void)
+{
+    const char *path = getenv("DOOM_AUDIO");
+    unsigned char header[44] = { 0 };
+
+    if (!path || !*path)
+        return;
+    doom_wav = fopen(path, "wb");
+    if (!doom_wav)
+        return;
+    memcpy(header, "RIFF", 4);
+    memcpy(header + 8, "WAVEfmt ", 8);
+    header[16] = 16;
+    header[20] = 1;
+    header[22] = 2;
+    header[24] = 44100 & 0xff;
+    header[25] = (44100 >> 8) & 0xff;
+    header[28] = 44100 * 4 & 0xff;
+    header[29] = (44100 * 4 >> 8) & 0xff;
+    header[32] = 4;
+    header[34] = 16;
+    memcpy(header + 36, "data", 4);
+    fwrite(header, 1, sizeof(header), doom_wav);
+    doom_wav_bytes = 0;
+}
+
+static void doom_wav_close(void)
+{
+    unsigned char size[4];
+
+    if (!doom_wav)
+        return;
+    size[0] = (doom_wav_bytes + 36) & 0xff;
+    size[1] = ((doom_wav_bytes + 36) >> 8) & 0xff;
+    size[2] = ((doom_wav_bytes + 36) >> 16) & 0xff;
+    size[3] = ((doom_wav_bytes + 36) >> 24) & 0xff;
+    fseek(doom_wav, 4, SEEK_SET);
+    fwrite(size, 1, 4, doom_wav);
+    size[0] = doom_wav_bytes & 0xff;
+    size[1] = (doom_wav_bytes >> 8) & 0xff;
+    size[2] = (doom_wav_bytes >> 16) & 0xff;
+    size[3] = (doom_wav_bytes >> 24) & 0xff;
+    fseek(doom_wav, 40, SEEK_SET);
+    fwrite(size, 1, 4, doom_wav);
+    fclose(doom_wav);
+    doom_wav = NULL;
+}
+#endif
+
+static void doom_pcm_get_more(const void **start, size_t *size)
+{
+    I_SoundFill(doom_pcm, DOOM_PCM_FRAMES);
+#ifdef SIMULATOR
+    if (doom_wav)
+    {
+        fwrite(doom_pcm, sizeof(int16_t), DOOM_PCM_FRAMES * 2, doom_wav);
+        doom_wav_bytes += DOOM_PCM_FRAMES * 4;
+    }
+#endif
+    *start = doom_pcm;
+    *size = sizeof(doom_pcm);
+}
+
+static const struct mixer_play_cbs doom_pcm_cbs =
+{
+    doom_pcm_get_more,
+    NULL,
+};
+
+static void doom_audio_start(void)
+{
+    if (doom_pcm_started)
+        return;
+#ifdef SIMULATOR
+    doom_wav_open();
+#endif
+    mixer_set_frequency(DOOM_OUT_RATE);
+    mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &doom_pcm_cbs, NULL, 0);
+    doom_pcm_started = true;
+}
+
+static void doom_audio_stop(void)
+{
+    if (!doom_pcm_started)
+        return;
+    mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+    doom_pcm_started = false;
+#ifdef SIMULATOR
+    doom_wav_close();
+#endif
+}
 
 static int pending_turn;
 
@@ -1139,6 +1229,7 @@ void I_Tactile(int on, int off, int total)
 void I_Init(void)
 {
     I_InitSound();
+    doom_audio_start();
 }
 
 void I_Quit(void)
@@ -1146,6 +1237,7 @@ void I_Quit(void)
     D_QuitNetGame();
     I_ShutdownSound();
     I_ShutdownMusic();
+    doom_audio_stop();
     M_SaveDefaults();
     I_ShutdownGraphics();
 
@@ -1162,6 +1254,9 @@ void I_Error(char *error, ...)
     vsnprintf(abort_msg, sizeof(abort_msg), error, ap);
     va_end(ap);
 
+    I_ShutdownSound();
+    I_ShutdownMusic();
+    doom_audio_stop();
     I_ShutdownGraphics();
 
     abort_code = 1;
@@ -1215,6 +1310,8 @@ int doom_screen(void)
     }
 
     mkdir(DOOM_DIR);
+    if (audio_status())
+        audio_pause();
     screen_take();
 
     if (!zone_take())

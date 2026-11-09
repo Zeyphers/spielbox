@@ -58,6 +58,17 @@ struct ps1_game
 int (*ps1_silent_hill)(struct ps1_disc *disc) __attribute__((weak)) = NULL;
 int (*ps1_gran_turismo_2)(struct ps1_disc *disc) __attribute__((weak)) = NULL;
 
+#if !defined(SIMULATOR) && !defined(ROCKBOX_HAS_LOGF)
+/* The import table names the CPU-boost logging hook even on a target built
+ * without logf.  Forward it to the real boost; there is no log to write. */
+void cpu_boost_(bool on_off, char *location, int line)
+{
+    (void)location;
+    (void)line;
+    cpu_boost(on_off);
+}
+#endif
+
 static const struct ps1_game games[] = {
     { "SLUS-00707", "Silent Hill", "sh1", &ps1_silent_hill },
     { "SCUS-94488", "Gran Turismo 2", "gt2", &ps1_gran_turismo_2 },

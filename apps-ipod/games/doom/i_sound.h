@@ -38,7 +38,7 @@ extern char* sndserver_filename;
 
 
 // Init at program start...
-void I_InitSound();
+void I_InitSound(void);
 
 // ... update sound buffer and audio device at runtime...
 void I_UpdateSound(void);
@@ -53,7 +53,7 @@ void I_ShutdownSound(void);
 //
 
 // Initialize channels?
-void I_SetChannels();
+void I_SetChannels(void);
 
 // Get raw data lump index for sound descriptor.
 int I_GetSfxLumpNum (sfxinfo_t* sfxinfo );
@@ -112,7 +112,10 @@ void I_StopSong(int handle);
 // See above (register), then think backwards
 void I_UnRegisterSong(int handle);
 
-
+// Fill a stereo buffer with the current effects and music.  The platform
+// sink calls this from the PCM callback; the host build calls it when it
+// wants to inspect or benchmark the mixer.
+void I_SoundFill(int16_t *stereo, int frames);
 
 #endif
 //-----------------------------------------------------------------------------

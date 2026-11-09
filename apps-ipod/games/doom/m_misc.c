@@ -193,6 +193,7 @@ extern int	showMessages;
 extern int	detailLevel;
 
 extern int	screenblocks;
+extern int	autorun;
 
 extern int	showMessages;
 
@@ -262,10 +263,11 @@ default_t	defaults[] =
     {"joyb_use",&joybuse, NULL, 3, NULL},
     {"joyb_speed",&joybspeed, NULL, 2, NULL},
 
-    {"screenblocks",&screenblocks, NULL, 9, NULL},
+    {"autorun",&autorun, NULL, 1, NULL},
+    {"screenblocks",&screenblocks, NULL, 10, NULL},
     {"detaillevel",&detailLevel, NULL, 0, NULL},
 
-    {"snd_channels",&numChannels, NULL, 3, NULL},
+    {"snd_channels",&numChannels, NULL, 8, NULL},
 
 
 

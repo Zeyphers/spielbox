@@ -80,6 +80,7 @@ extern int key_straferight;
 extern int key_fire;
 extern int key_use;
 extern int key_speed;
+extern int autorun;
 
 
 #endif

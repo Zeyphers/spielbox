@@ -214,6 +214,8 @@ games/doom/hu_stuff.c
 games/doom/i_net.c
 games/doom/i_podbox.c
 games/doom/i_sound.c
+games/doom/doom_music.c
+games/doom/doom_opl.c
 games/doom/i_video.c
 games/doom/info.c
 games/doom/m_argv.c
