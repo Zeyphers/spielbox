@@ -191,14 +191,14 @@ static void ut_frame_stats(uint64_t frame_us)
                (unsigned)(total_us / 150000u), (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
                (unsigned)(peak >> 20));
-        ut_log("UNDERTALE: ms/frame step %u, audio %u, draw %u (raster %u), "
+        ut_log("UNDERTALE: us/frame step %u, audio %u, draw %u (raster %u), "
                "present %u, room %u\n",
-               (unsigned)(s_sect_us[T_STEP] / 150000u),
-               (unsigned)(s_sect_us[T_AUDIO] / 150000u),
-               (unsigned)(s_sect_us[T_DRAW] / 150000u),
-               (unsigned)(s_sect_us[T_RASTER] / 150000u),
-               (unsigned)(s_sect_us[T_PRESENT] / 150000u),
-               (unsigned)(s_sect_us[T_ROOM] / 150000u));
+               (unsigned)(s_sect_us[T_STEP] / 150u),
+               (unsigned)(s_sect_us[T_AUDIO] / 150u),
+               (unsigned)(s_sect_us[T_DRAW] / 150u),
+               (unsigned)(s_sect_us[T_RASTER] / 150u),
+               (unsigned)(s_sect_us[T_PRESENT] / 150u),
+               (unsigned)(s_sect_us[T_ROOM] / 150u));
         memset(s_sect_us, 0, sizeof(s_sect_us));
         total_us = 0;
         worst_us = 0;

@@ -3624,7 +3624,9 @@ void Runner_handlePendingRoomChange(Runner* runner) {
         require(runner->dataWin->room.count > (uint32_t) newRoomIndex);
         const char* newRoomName = runner->dataWin->room.rooms[newRoomIndex].name;
 
-        logInfo("Room changed: %s (room %d) -> %s (room %d)\n", oldRoomName, oldRoomIndex, newRoomName, newRoomIndex);
+        logInfo("Room changed: %s (room %d) -> %s (room %d) at frame %d\n",
+                oldRoomName, oldRoomIndex, newRoomName, newRoomIndex,
+                runner->frameCount);
 
         // If the old room is persistent, save its instance and visual state
         if (oldRoom->persistent) {
