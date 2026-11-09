@@ -1,0 +1,342 @@
+/***************************************************************************
+ * GNU General Public License (version 2+)
+ *
+ * Undertale on PodBox: the Rockbox side of the engine. The game runs on its
+ * own thread because the UI stack cannot hold the loader or a 2048x2048
+ * texture page, and because thread_wait() is how the Games list gets its
+ * screen back. The heap is one pinned core_alloc block.
+ ****************************************************************************/
+
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+
+#include "config.h"
+#include "system.h"
+#include "kernel.h"
+#include "tick.h"
+#include "lcd.h"
+#include "font.h"
+#include "button.h"
+#include "backlight.h"
+#include "file.h"
+#include "dir.h"
+#include "core_alloc.h"
+#include "audio.h"
+#include "settings/settings.h"
+#include "draw/viewport.h"
+#include "widgets/splash.h"
+#include "root_menu.h"
+#include "logf.h"
+
+#include "games/undertale/undertale.h"
+#include "games/undertale/ut_engine.h"
+#include "games/undertale/ut_input.h"
+#ifdef SIMULATOR
+#include "games/undertale/ut_harness.h"
+#endif
+
+#define UT_DIR          "/Undertale"
+#define UT_SAVE_DIR     "/Undertale/save"
+#define UT_HEAP_MAX     (56 * 1024 * 1024)
+#define UT_HEAP_MIN     (28 * 1024 * 1024)
+#define UT_RESERVE      (2 * 1024 * 1024)
+
+/* 2 MB survived the loader and a full texture page on the host; the UI
+ * thread's 8 KB IRAM stack cannot. */
+#define UT_STACK_BYTES  (2 * 1024 * 1024)
+static long long s_stack[UT_STACK_BYTES / sizeof(long long)];
+
+static int s_pool_handle = -1;
+static void *s_pool_data;
+static size_t s_pool_size;
+static const char *s_dir;
+static int s_result;
+
+volatile int ut_frames;
+volatile int ut_running;
+#ifdef SIMULATOR
+volatile uint32_t ut_sim_buttons;
+volatile int ut_sim_owned;
+#endif
+
+/* The load path names one of these two files. */
+static const char *data_path(char *path, size_t len)
+{
+    snprintf(path, len, "%s/game.ios", UT_DIR);
+    if (file_exists(path))
+        return path;
+    snprintf(path, len, "%s/data.win", UT_DIR);
+    if (file_exists(path))
+        return path;
+    return NULL;
+}
+
+static bool pool_take(void)
+{
+    size_t avail = core_allocatable();
+    size_t want;
+
+    ut_log("UNDERTALE: %u MB free, audio buffer %u MB\n",
+           (unsigned)(avail >> 20), (unsigned)(audio_buffer_size() >> 20));
+
+    if (avail < UT_HEAP_MIN + UT_RESERVE && audio_status())
+    {
+        audio_stop();
+        avail = core_allocatable();
+    }
+
+    if (avail <= UT_RESERVE)
+        return false;
+    want = avail - UT_RESERVE;
+    if (want > UT_HEAP_MAX)
+        want = UT_HEAP_MAX;
+#ifdef SIMULATOR
+    {
+        const char *cap = getenv("UNDERTALE_HEAP_MB");
+
+        if (cap)
+        {
+            size_t mb = (size_t)atoi(cap);
+
+            if (mb > 0 && mb * 1024 * 1024 < want)
+                want = mb * 1024 * 1024;
+        }
+    }
+#endif
+    if (want < UT_HEAP_MIN)
+        return false;
+
+    s_pool_handle = core_alloc(want);
+    if (s_pool_handle <= 0)
+    {
+        if (want == UT_HEAP_MIN)
+            return false;
+        want = UT_HEAP_MIN;
+        s_pool_handle = core_alloc(want);
+        if (s_pool_handle <= 0)
+            return false;
+    }
+
+    s_pool_data = core_get_data_pinned(s_pool_handle);
+    s_pool_size = want;
+    ut_log("UNDERTALE: pool %u MB of %u MB free\n",
+           (unsigned)(want >> 20), (unsigned)(core_allocatable() >> 20));
+    return true;
+}
+
+static void pool_give(void)
+{
+    if (s_pool_handle <= 0)
+        return;
+    core_put_data_pinned(s_pool_data);
+    core_free(s_pool_handle);
+    s_pool_handle = -1;
+    s_pool_data = NULL;
+    s_pool_size = 0;
+}
+
+static void screen_take(void)
+{
+    struct viewport vp;
+
+    viewportmanager_theme_enable(SCREEN_MAIN, false, &vp);
+    lcd_set_viewport(NULL);
+    lcd_set_backdrop(NULL);
+    lcd_setfont(FONT_SYSFIXED);
+    lcd_set_drawmode(DRMODE_SOLID);
+    if (global_settings.backlight_timeout > 0)
+        backlight_set_timeout(0);
+    if (global_settings.backlight_timeout_plugged > 0)
+        backlight_set_timeout_plugged(0);
+}
+
+static void screen_give_back(void)
+{
+    backlight_set_timeout(global_settings.backlight_timeout);
+    backlight_set_timeout_plugged(global_settings.backlight_timeout_plugged);
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_setfont(FONT_UI);
+    lcd_set_viewport(NULL);
+    viewportmanager_theme_undo(SCREEN_MAIN, true);
+}
+
+void ut_present_frame(const uint16_t *fb, int w, int h)
+{
+    int y;
+
+    if (!fb)
+        return;
+    if (w > UT_SCREEN_W)
+        w = UT_SCREEN_W;
+    if (h > UT_SCREEN_H)
+        h = UT_SCREEN_H;
+
+    for (y = 0; y < h; y++)
+        memcpy(FBADDR(0, y), fb + (size_t)y * w,
+               (size_t)w * sizeof(fb_data));
+    lcd_update();
+}
+
+uint32_t ut_buttons(void)
+{
+    int rb = button_status();
+    uint32_t b = 0;
+
+    if (rb & BUTTON_MENU)
+        b |= UT_BTN_MENU;
+    if (rb & BUTTON_PLAY)
+        b |= UT_BTN_PLAY;
+    if (rb & BUTTON_LEFT)
+        b |= UT_BTN_LEFT;
+    if (rb & BUTTON_RIGHT)
+        b |= UT_BTN_RIGHT;
+    if (rb & BUTTON_SELECT)
+        b |= UT_BTN_SELECT;
+    if (rb & BUTTON_SCROLL_FWD)
+        b |= UT_BTN_SCROLL_FWD;
+    if (rb & BUTTON_SCROLL_BACK)
+        b |= UT_BTN_SCROLL_BACK;
+#ifdef HAS_BUTTON_HOLD
+    if (button_hold())
+        b |= UT_BTN_HOLD;
+#endif
+
+#ifdef SIMULATOR
+    if (ut_sim_owned)
+        b = ut_sim_buttons;
+#endif
+    return b;
+}
+
+uint64_t ut_now_us(void)
+{
+    return (uint64_t)current_tick * 1000000u / HZ;
+}
+
+void ut_sleep_us(uint32_t us)
+{
+    uint32_t ticks = (uint32_t)(((uint64_t)us * HZ + 999999u) / 1000000u);
+
+    if (ticks == 0)
+        ticks = 1;
+    sleep(ticks);
+}
+
+void ut_yield(void)
+{
+    yield();
+}
+
+void ut_thread_exit(void)
+{
+    thread_exit();
+}
+
+void ut_log(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+#ifdef SIMULATOR
+    fputs(buf, stderr);
+#else
+    logf("%s", buf);
+#endif
+}
+
+static void ut_thread(void)
+{
+    ut_log("UNDERTALE: game thread entered\n");
+    s_result = ut_engine_run(s_dir);
+
+    {
+        size_t used, peak, limit;
+
+        ut_heap_stats(&used, &peak, &limit);
+        ut_log("UNDERTALE: engine returned %d; heap peak %u of %u MB\n",
+               s_result, (unsigned)(peak >> 20), (unsigned)(limit >> 20));
+    }
+}
+
+int undertale_screen(void)
+{
+    char path[64];
+    unsigned int id;
+
+    if (!data_path(path, sizeof(path)))
+    {
+        splash(HZ * 2, "Put game.ios in /Undertale");
+        return GO_TO_PREVIOUS;
+    }
+
+    mkdir(UT_DIR);
+    mkdir(UT_SAVE_DIR);
+
+    if (!pool_take())
+    {
+        splash(HZ * 2, "Not enough memory for Undertale");
+        return GO_TO_PREVIOUS;
+    }
+
+    if (!ut_heap_init(s_pool_data, s_pool_size))
+    {
+        pool_give();
+        splash(HZ * 2, "Not enough memory for Undertale");
+        return GO_TO_PREVIOUS;
+    }
+
+    s_dir = UT_DIR;
+    s_result = UT_ERR_LOAD;
+    ut_frames = 0;
+    ut_running = 1;
+    ut_log("UNDERTALE: starting from %s\n", s_dir);
+
+#ifdef SIMULATOR
+    ut_harness_start();
+#endif
+
+    screen_take();
+    id = create_thread(ut_thread, s_stack, sizeof(s_stack), 0, "undertale"
+                       IF_PRIO(, PRIORITY_USER_INTERFACE)
+                       IF_COP(, CPU));
+    if (id == 0)
+    {
+        screen_give_back();
+        ut_running = 0;
+        ut_heap_deinit();
+        pool_give();
+        splash(HZ * 2, "Cannot start Undertale");
+        return GO_TO_PREVIOUS;
+    }
+
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+    cpu_boost(true);
+#endif
+    thread_wait(id);
+#ifdef HAVE_ADJUSTABLE_CPU_FREQ
+    cpu_boost(false);
+#endif
+
+    screen_give_back();
+    ut_running = 0;
+    button_clear_queue();
+
+    ut_heap_deinit();
+    pool_give();
+
+    if (s_result == UT_ERR_NO_MEMORY)
+        splash(HZ * 2, "Not enough memory for Undertale");
+    else if (s_result == UT_ERR_NO_DATA)
+        splash(HZ * 2, "Put game.ios in /Undertale");
+    else if (s_result != UT_OK)
+        splash(HZ * 2, "Cannot load Undertale data");
+
+    return GO_TO_PREVIOUS;
+}

@@ -259,6 +259,12 @@ games/doom/v_video.c
 games/doom/w_wad.c
 games/doom/wi_stuff.c
 games/doom/z_zone.c
+/* Undertale: the engine is one localised object built by apps.make; these
+ * are the Rockbox side and the simulator-only harness. */
+games/undertale/undertale.c
+#ifdef SIMULATOR
+games/undertale/ut_harness.c
+#endif
 games/n64/n64.c
 games/n64/n64_rom.c
 games/n64/n64_blob.c

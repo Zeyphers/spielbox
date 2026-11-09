@@ -41,15 +41,21 @@
 #include "games/psp/psp.h"
 #include "games/craft/craft.h"
 #include "games/doom/doom_podbox.h"
+#include "games/undertale/undertale.h"
 #include "bitmaps/podcraftbox.h"
 
 #ifdef SIMULATOR
 void test_save_screen(const char *filename)
 {
     char fullpath[MAX_PATH];
-    snprintf(fullpath, sizeof(fullpath),
-             "~/spielbox/podbox-psp/.build/psp/shots/%s",
-             filename);
+    const char *dir = getenv("PODBOX_SHOTS_DIR");
+
+    if (dir && *dir)
+        snprintf(fullpath, sizeof(fullpath), "%s/%s", dir, filename);
+    else
+        snprintf(fullpath, sizeof(fullpath),
+                 "~/spielbox/podbox-psp/.build/psp/shots/%s",
+                 filename);
     FILE *f = fopen(fullpath, "wb");
     if (!f) return;
     int w = LCD_WIDTH, h = LCD_HEIGHT;
@@ -124,6 +130,7 @@ static const struct native_game native_games[] = {
     { "PodCraft", "podcraft", podcraftbox, podcraft_screen, NULL },
     { "Ask AI", "askai", NULL, ask_screen, NULL },
     { "DOOM", "doom", NULL, doom_screen, doom_cover_draw },
+    { "Undertale", "undertale", NULL, undertale_screen, undertale_cover_draw },
 };
 
 static struct row rows[ROW_MAX];
@@ -387,8 +394,24 @@ static int choose(int selection)
 #ifdef SIMULATOR
     if (getenv("ROCKBOX_AUTO_GAMES"))
     {
+        const char *want = getenv("ROCKBOX_GAMES_ROW");
+        int item = last;
+
+        if (want)
+        {
+            for (int i = 0; i < row_count; i++)
+            {
+                if (!rows[i].heading && rows[i].console == CONSOLE_NATIVE &&
+                    !strcmp(native_games[rows[i].game].cover_id, want))
+                {
+                    item = i;
+                    break;
+                }
+            }
+            gui_synclist_select_item(&lists, item);
+        }
         gui_synclist_draw(&lists);
-        draw_cover(last, true);
+        draw_cover(item, true);
         lcd_update();
         test_save_screen("menu_01_games.bmp");
         exit(0);
@@ -498,6 +521,21 @@ int games_screen(void)
             fprintf(stderr, "DOOM: returned to Games\n");
         }
         if (getenv("DOOM_RUN"))
+            exit(0);
+    }
+    if (getenv("ROCKBOX_AUTO_UNDERTALE"))
+    {
+        int runs = atoi(getenv("ROCKBOX_AUTO_UNDERTALE"));
+        int i;
+
+        if (runs < 1)
+            runs = 1;
+        for (i = 0; i < runs; i++)
+        {
+            undertale_screen();
+            fprintf(stderr, "UNDERTALE: returned to Games\n");
+        }
+        if (getenv("UNDERTALE_RUN"))
             exit(0);
     }
 #endif

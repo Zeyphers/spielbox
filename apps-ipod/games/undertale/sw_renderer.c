@@ -1,0 +1,2502 @@
+#include "sw_renderer.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#include "utils.h"
+#include "text_utils.h"
+#include "image_decoder.h"
+#include "runner.h"
+#include "data_win.h"
+#include "ut_engine.h"
+
+// Decoded texture pages live in a small LRU cache. Pages are decoded into
+// RGB565 plus an 8-bit alpha plane (or a 1-bit mask when the source alpha is
+// only ever 0/255). This keeps a 2048x2048 page around 8.5 MB instead of the
+// 16 MB RGBA the decoder hands us.
+#define SW_TEXTURE_CACHE_BUDGET (14u * 1024u * 1024u)
+
+typedef struct {
+    uint16_t* rgb;
+    uint8_t* alpha;     // 8-bit alpha, or NULL when mask is used
+    uint8_t* mask;      // 1-bit alpha, used when source alpha is binary
+    int32_t w, h;
+    bool loaded;
+    bool failed;
+    uint32_t lastUse;
+    size_t bytes;
+} SWTexture;
+
+typedef struct {
+    uint16_t* rgb;
+    uint8_t* alpha;
+    int32_t logicalW, logicalH;
+    int32_t w, h;
+    float sx, sy;
+} SWTarget;
+
+typedef struct {
+    bool used;
+    SWTarget target;
+} SWSurface;
+
+typedef struct {
+    uint8_t alpha;
+    bool white;
+    uint8_t r[32];
+    uint8_t g[64];
+    uint8_t b[32];
+} SWColorState;
+
+typedef struct {
+    Font* font;
+    TexturePageItem* fontTpag;
+    Sprite* spriteFontSprite;
+} SWFontState;
+
+typedef struct SWRenderer {
+    Renderer base;
+
+    SWTarget host;
+    int32_t targetSurface;      // -1 = host framebuffer
+    SWSurface* surfaces;
+    uint32_t surfaceCount;
+
+    SWTexture* textures;
+    uint32_t textureCount;
+    size_t textureBytes;
+    uint32_t useCounter;
+
+    int32_t clipX0, clipY0, clipX1, clipY1;
+    Matrix4f wvp;
+    Matrix4f drawTransform;
+    bool wvpValid;
+
+    int32_t gameW, gameH;
+    int32_t windowW, windowH;
+
+    // GPU state
+    int32_t blendMode;
+    bool blendEnabled;
+    bool alphaTestEnabled;
+    uint8_t alphaTestRef;
+    bool colorWriteR, colorWriteG, colorWriteB, colorWriteA;
+    bool fogEnabled;
+    uint32_t fogColor;
+    uint16_t fogRGB;
+
+    // Log-once flags for unsupported things.
+    bool warnedShader;
+    bool warnedBlendExt;
+    bool warnedFog;
+    bool warnedCreateSprite;
+    bool warnedTextureHandle;
+    bool warnedColorWrite;
+    bool warnedTiledLimit;
+    bool warnedSurfacePixels;
+    bool droppedMappedTextures;
+} SWRenderer;
+
+// ===[ Small helpers ]===
+
+static inline uint32_t swDiv255(uint32_t x) {
+    return (x + 1u + (x >> 8)) >> 8;
+}
+
+static inline uint16_t swPack(int32_t r5, int32_t g6, int32_t b5) {
+    return (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+}
+
+static inline uint16_t swRGB565FromBGR(uint32_t color) {
+    return swPack((int32_t)(BGR_R(color) >> 3), (int32_t)(BGR_G(color) >> 2), (int32_t)(BGR_B(color) >> 3));
+}
+
+static inline uint8_t swAlphaByte(float a) {
+    if (a <= 0.0f) return 0;
+    if (a >= 1.0f) return 255;
+    return (uint8_t)(a * 255.0f + 0.5f);
+}
+
+static inline int32_t swClampi(int32_t v, int32_t lo, int32_t hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline float swAbsf(float v) {
+    return v < 0.0f ? -v : v;
+}
+
+static SWRenderer* swRenderer(Renderer* renderer) {
+    return (SWRenderer*) renderer;
+}
+
+static SWTarget* swCurrentTarget(SWRenderer* r) {
+    if (0 > r->targetSurface) return &r->host;
+    if ((uint32_t) r->targetSurface >= r->surfaceCount) return &r->host;
+    if (!r->surfaces[r->targetSurface].used) return &r->host;
+    return &r->surfaces[r->targetSurface].target;
+}
+
+static void swSetClipFull(SWRenderer* r, SWTarget* t) {
+    r->clipX0 = 0;
+    r->clipY0 = 0;
+    r->clipX1 = t->w;
+    r->clipY1 = t->h;
+}
+
+static void swSetClipToPort(SWRenderer* r, SWTarget* t) {
+    float x0 = (float) r->base.CPortX * t->sx;
+    float y0 = (float) r->base.CPortY * t->sy;
+    float x1 = (float) (r->base.CPortX + r->base.CPortW) * t->sx;
+    float y1 = (float) (r->base.CPortY + r->base.CPortH) * t->sy;
+
+    r->clipX0 = swClampi((int32_t) floorf(x0 + 0.5f), 0, t->w);
+    r->clipY0 = swClampi((int32_t) floorf(y0 + 0.5f), 0, t->h);
+    r->clipX1 = swClampi((int32_t) ceilf(x1 - 0.5f), 0, t->w);
+    r->clipY1 = swClampi((int32_t) ceilf(y1 - 0.5f), 0, t->h);
+    if (r->clipX1 < r->clipX0) r->clipX1 = r->clipX0;
+    if (r->clipY1 < r->clipY0) r->clipY1 = r->clipY0;
+}
+
+static void swRecomputeTransform(SWRenderer* r) {
+    if (!r->wvpValid) return;
+
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || t->w <= 0 || t->h <= 0) return;
+    if (r->base.CPortW <= 0 || r->base.CPortH <= 0) return;
+
+    float kx = (float) r->base.CPortW * t->sx * 0.5f;
+    float ky = (float) r->base.CPortH * t->sy * 0.5f;
+    float cx = ((float) r->base.CPortX + (float) r->base.CPortW * 0.5f) * t->sx;
+    float cy = ((float) r->base.CPortY + (float) r->base.CPortH * 0.5f) * t->sy;
+
+    // Pipeline: world -> clip (wvp) -> NDC -> physical framebuffer.
+    // NDC +Y maps to the top of the framebuffer because the software output is
+    // top-down and the game projection's +Y is down.
+    Matrix4f* m = &r->drawTransform;
+    memset(m, 0, sizeof(*m));
+    m->m[0]  = r->wvp.m[0] * kx;
+    m->m[1]  = -r->wvp.m[1] * ky;
+    m->m[3]  = r->wvp.m[3];
+    m->m[4]  = r->wvp.m[4] * kx;
+    m->m[5]  = -r->wvp.m[5] * ky;
+    m->m[7]  = -r->wvp.m[7];
+    m->m[10] = 1.0f;
+    m->m[12] = r->wvp.m[12] * kx + cx;
+    m->m[13] = -r->wvp.m[13] * ky + cy;
+    m->m[15] = r->wvp.m[15];
+}
+
+static void swApplyProjection(Renderer* renderer, const Matrix4f* viewMatrix, const Matrix4f* projectionMatrix) {
+    SWRenderer* r = swRenderer(renderer);
+    Matrix4f world = r->base.gmlMatrices[MATRIX_WORLD];
+    Matrix4f view = *viewMatrix;
+    Matrix4f projection = *projectionMatrix;
+
+    Matrix4f worldView;
+    Matrix4f_multiply(&worldView, &view, &world);
+
+    Matrix4f worldViewProjection;
+    Matrix4f_multiply(&worldViewProjection, &projection, &worldView);
+
+    r->base.gmlMatrices[MATRIX_VIEW] = view;
+    r->base.gmlMatrices[MATRIX_PROJECTION] = projection;
+    r->base.gmlMatrices[MATRIX_WORLD_VIEW] = worldView;
+    r->base.gmlMatrices[MATRIX_WORLD_VIEW_PROJECTION] = worldViewProjection;
+    r->wvp = worldViewProjection;
+    r->wvpValid = true;
+    swRecomputeTransform(r);
+}
+
+static void swSetGuiProjectionInternal(SWRenderer* r, int32_t guiW, int32_t guiH) {
+    GMLCamera* camera = &r->base.runner->guiCamera;
+    camera->allocated = true;
+    camera->viewX = 0.0f;
+    camera->viewY = 0.0f;
+    camera->viewWidth = (float) guiW;
+    camera->viewHeight = (float) guiH;
+    camera->borderX = 0;
+    camera->borderY = 0;
+    camera->speedX = 0;
+    camera->speedY = 0;
+    camera->objectId = -1;
+    camera->viewAngle = 0;
+
+    Matrix4f projectionMatrix;
+    Matrix4f_Orthographic(&projectionMatrix, (float) guiW, (float) guiH, 32000.0f, 0.0f);
+
+    Matrix4f viewMatrix;
+    float cx = (float) guiW * 0.5f;
+    float cy = (float) guiH * 0.5f;
+    Matrix4f_identity(&viewMatrix);
+    Matrix4f_LookAt(&viewMatrix, cx, cy, -16000.0f, cx, cy, 16000.0f, 0.0f, 1.0f, 0.0f);
+
+    camera->viewMatrix = viewMatrix;
+    camera->projectionMatrix = projectionMatrix;
+    r->base.cameraCurrent = GUI_CAMERA;
+    swApplyProjection((Renderer*) r, &camera->viewMatrix, &camera->projectionMatrix);
+}
+
+// ===[ Texture cache ]===
+
+static uint8_t swTextureAlpha(const SWTexture* t, int32_t idx) {
+    if (t->alpha) return t->alpha[idx];
+    if (t->mask) return (t->mask[idx >> 3] >> (idx & 7)) & 1 ? 255 : 0;
+    return 255;
+}
+
+// The desktop data file can be mmap'd as a whole, which leaves the compressed
+// texture pages resident even though they are decoded on demand. Tell the OS
+// it may discard those clean, file-backed pages; they fault back in if needed.
+static void swDropMappedRange(const uint8_t* addr, size_t size) {
+#if defined(MADV_DONTNEED) && (defined(__unix__) || defined(__APPLE__))
+    if (addr == nullptr || size == 0) return;
+    long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) return;
+    uintptr_t mask = (uintptr_t) pageSize - 1u;
+    uintptr_t start = ((uintptr_t) addr) & ~mask;
+    uintptr_t end = (((uintptr_t) addr) + size + mask) & ~mask;
+    if (end > start)
+        madvise((void*) start, end - start, MADV_DONTNEED);
+#else
+    (void) addr;
+    (void) size;
+#endif
+}
+
+static void swDropAllTextureBlobs(SWRenderer* r) {
+    DataWin* dw = r->base.dataWin;
+    if (!dw || !dw->mappedFile) return;
+    for (uint32_t i = 0; i < dw->txtr.count; i++) {
+        Texture* t = &dw->txtr.textures[i];
+        if (t->blobSize == 0 || t->blobOffset == 0) continue;
+        if ((uint64_t) t->blobOffset + (uint64_t) t->blobSize > (uint64_t) dw->fileSize) continue;
+        swDropMappedRange(dw->mappedFile + t->blobOffset, t->blobSize);
+    }
+}
+
+static void swEvictTexture(SWRenderer* r, uint32_t idx) {
+    SWTexture* t = &r->textures[idx];
+    if (!t->loaded) return;
+    free(t->rgb);
+    free(t->alpha);
+    free(t->mask);
+    t->rgb = nullptr;
+    t->alpha = nullptr;
+    t->mask = nullptr;
+    t->loaded = false;
+    size_t bytes = t->bytes;
+    t->bytes = 0;
+    if (bytes <= r->textureBytes) {
+        r->textureBytes -= bytes;
+    } else {
+        r->textureBytes = 0;
+    }
+}
+
+static void swEvictFor(SWRenderer* r, size_t need, uint32_t keepId) {
+    while (r->textureBytes + need > SW_TEXTURE_CACHE_BUDGET) {
+        uint32_t oldest = UINT32_MAX;
+        uint32_t oldestUse = UINT32_MAX;
+        for (uint32_t i = 0; i < r->textureCount; i++) {
+            if (i == keepId) continue;
+            SWTexture* t = &r->textures[i];
+            if (!t->loaded) continue;
+            if (t->lastUse < oldestUse) {
+                oldestUse = t->lastUse;
+                oldest = i;
+            }
+        }
+        if (oldest == UINT32_MAX) break;
+        swEvictTexture(r, oldest);
+    }
+}
+
+// Dimensions from a compressed page header, so the cache can make room for
+// the decoder's RGBA temporary before it is allocated.
+static bool swBlobDimensions(const uint8_t* blob, size_t size, int32_t* w, int32_t* h) {
+    if (blob == nullptr || size < 8) return false;
+    if ((blob[0] == 'f' && blob[1] == 'i' && blob[2] == 'o' && blob[3] == 'q') ||
+        (blob[0] == '2' && blob[1] == 'z' && blob[2] == 'o' && blob[3] == 'q')) {
+        *w = blob[4] | (blob[5] << 8);
+        *h = blob[6] | (blob[7] << 8);
+    } else if (size >= 24 && blob[0] == 0x89 && blob[1] == 'P' &&
+               blob[2] == 'N' && blob[3] == 'G') {
+        uint32_t ww = ((uint32_t) blob[16] << 24) | ((uint32_t) blob[17] << 16) |
+                      ((uint32_t) blob[18] << 8) | (uint32_t) blob[19];
+        uint32_t hh = ((uint32_t) blob[20] << 24) | ((uint32_t) blob[21] << 16) |
+                      ((uint32_t) blob[22] << 8) | (uint32_t) blob[23];
+        *w = (int32_t) ww;
+        *h = (int32_t) hh;
+    } else {
+        return false;
+    }
+    return *w > 0 && *h > 0;
+}
+
+static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTexture) {
+    *outTexture = nullptr;
+    if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
+
+    SWTexture* t = &r->textures[pageId];
+    if (t->loaded) {
+        t->lastUse = ++r->useCounter;
+        *outTexture = t;
+        return true;
+    }
+    if (t->failed) return false;
+
+    DataWin* dw = r->base.dataWin;
+    Texture* txtr = &dw->txtr.textures[pageId];
+    if (txtr->blobData == nullptr && dw->mappedFile != nullptr && txtr->blobOffset != 0 && txtr->blobSize != 0) {
+        // The parser left the blob in the mapped file. Decode straight from
+        // it instead of copying the compressed page into the heap first.
+        txtr->blobData = dw->mappedFile + txtr->blobOffset;
+        txtr->mapped = true;
+    } else {
+        DataWin_loadTxtrIfNeeded(dw, pageId);
+    }
+
+    // The decoded RGBA buffer outlives the cache pages until conversion is
+    // done, so free cache room for it and the converted page up front.
+    if (txtr->blobData != nullptr && txtr->blobSize != 0) {
+        int32_t blobW = 0, blobH = 0;
+        if (swBlobDimensions(txtr->blobData, txtr->blobSize, &blobW, &blobH))
+            swEvictFor(r, (size_t) blobW * (size_t) blobH * 7u, (uint32_t) pageId);
+    }
+
+    int32_t w = 0, h = 0;
+    bool gm2022_5 = DataWin_isVersionAtLeast(dw, 2022, 5, 0, 0);
+    uint8_t* pixels = ImageDecoder_decodeToRgba(txtr->blobData, (size_t) txtr->blobSize, gm2022_5, &w, &h);
+    if (pixels == nullptr || w <= 0 || h <= 0) {
+        free(pixels);
+        t->failed = true;
+        logWarn("SW: Failed to decode TXTR page %u\n", (uint32_t) pageId);
+        return false;
+    }
+
+    if (txtr->mapped) {
+        swDropMappedRange(txtr->blobData, txtr->blobSize);
+    } else {
+        free(txtr->blobData);
+        txtr->blobData = nullptr;
+    }
+
+    size_t count = (size_t) w * (size_t) h;
+    size_t maskBytes = (count + 7u) / 8u;
+    size_t rgbBytes = count * sizeof(uint16_t);
+
+    // Reserve room before allocating this page's converted buffers, so the
+    // old cache and the new page do not both sit in memory at peak.
+    swEvictFor(r, rgbBytes + count, (uint32_t) pageId);
+
+    // Detect alpha content and build the RGB565 image. The mask path costs
+    // 1/8th of an alpha plane, which is the common case for GameMaker pages.
+    uint8_t* mask = (uint8_t*) malloc(maskBytes);
+    uint16_t* rgb = (uint16_t*) malloc(rgbBytes);
+    if (!rgb || !mask) {
+        free(rgb);
+        free(mask);
+        free(pixels);
+        t->failed = true;
+        logWarn("SW: Out of memory decoding TXTR page %u\n", (uint32_t) pageId);
+        return false;
+    }
+    memset(mask, 0, maskBytes);
+
+    bool binary = true;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t* px = pixels + i * 4u;
+        rgb[i] = swPack(px[0] >> 3, px[1] >> 2, px[2] >> 3);
+        uint8_t a = px[3];
+        if (a >= 128) mask[i >> 3] |= (uint8_t)(1u << (i & 7u));
+        if (a != 0 && a != 255) binary = false;
+    }
+
+    uint8_t* alpha = nullptr;
+    size_t need = rgbBytes + maskBytes;
+    if (!binary) {
+        free(mask);
+        mask = nullptr;
+        alpha = (uint8_t*) malloc(count);
+        if (!alpha) {
+            free(rgb);
+            free(pixels);
+            t->failed = true;
+            logWarn("SW: Out of memory decoding TXTR page %u alpha\n", (uint32_t) pageId);
+            return false;
+        }
+        for (size_t i = 0; i < count; i++) alpha[i] = pixels[i * 4u + 3u];
+        need = rgbBytes + count;
+    }
+    free(pixels);
+
+    swEvictFor(r, need, (uint32_t) pageId);
+
+    t->rgb = rgb;
+    t->alpha = alpha;
+    t->mask = mask;
+    t->w = w;
+    t->h = h;
+    t->loaded = true;
+    t->bytes = need;
+    t->lastUse = ++r->useCounter;
+    r->textureBytes += need;
+
+    size_t heapUsed = 0, heapPeak = 0;
+    ut_heap_stats(&heapUsed, &heapPeak, NULL);
+    logInfo("SW: Loaded TXTR page %u (%dx%d, %s, cache %.1f MB, heap %u peak %u MB)\n",
+            (uint32_t) pageId, w, h, binary ? "1-bit alpha" : "8-bit alpha",
+            (double) r->textureBytes / (1024.0 * 1024.0),
+            (unsigned) (heapUsed >> 20), (unsigned) (heapPeak >> 20));
+
+    *outTexture = t;
+    return true;
+}
+
+static bool swResolveTexture(SWRenderer* r, int32_t tpagIndex, TexturePageItem** outTpag, SWTexture** outTex) {
+    *outTpag = nullptr;
+    *outTex = nullptr;
+    DataWin* dw = r->base.dataWin;
+    if (0 > tpagIndex || (uint32_t) tpagIndex >= dw->tpag.count) return false;
+    TexturePageItem* tpag = &dw->tpag.items[tpagIndex];
+    if (0 > tpag->texturePageId || (uint32_t) tpag->texturePageId >= r->textureCount) return false;
+    if (!swEnsureTexture(r, tpag->texturePageId, outTex)) return false;
+    *outTpag = tpag;
+    return true;
+}
+
+// ===[ Blending ]===
+
+static void swColorStateInit(SWColorState* cs, uint32_t color, uint8_t alpha) {
+    uint32_t cr = BGR_R(color);
+    uint32_t cg = BGR_G(color);
+    uint32_t cb = BGR_B(color);
+    cs->alpha = alpha;
+    cs->white = (cr == 255 && cg == 255 && cb == 255);
+    for (int32_t i = 0; i < 32; i++) cs->r[i] = (uint8_t)((i * cr + 127u) / 255u);
+    for (int32_t i = 0; i < 64; i++) cs->g[i] = (uint8_t)((i * cg + 127u) / 255u);
+    for (int32_t i = 0; i < 32; i++) cs->b[i] = (uint8_t)((i * cb + 127u) / 255u);
+}
+
+static inline void swBlendRGB565(SWRenderer* r, SWTarget* t, int32_t idx, uint16_t src, uint8_t a, int32_t mode) {
+    if (a == 0) return;
+
+    uint16_t d = t->rgb[idx];
+    int32_t dr = (d >> 11) & 31;
+    int32_t dg = (d >> 5) & 63;
+    int32_t db = d & 31;
+    int32_t sr = (src >> 11) & 31;
+    int32_t sg = (src >> 5) & 63;
+    int32_t sb = src & 31;
+
+    if (!r->blendEnabled) {
+        if (r->colorWriteR) dr = sr;
+        if (r->colorWriteG) dg = sg;
+        if (r->colorWriteB) db = sb;
+        t->rgb[idx] = swPack(dr, dg, db);
+        if (t->alpha) t->alpha[idx] = a;
+        return;
+    }
+
+    int32_t or_ = dr, og = dg, ob = db;
+    uint32_t invA = 255u - a;
+
+    switch (mode) {
+        case bm_add:
+            or_ = dr + (int32_t) swDiv255((uint32_t)(sr * a));
+            og = dg + (int32_t) swDiv255((uint32_t)(sg * a));
+            ob = db + (int32_t) swDiv255((uint32_t)(sb * a));
+            if (or_ > 31) or_ = 31;
+            if (og > 63) og = 63;
+            if (ob > 31) ob = 31;
+            break;
+        case bm_max:
+            or_ = dr > (int32_t) swDiv255((uint32_t)(sr * a)) ? dr : (int32_t) swDiv255((uint32_t)(sr * a));
+            og = dg > (int32_t) swDiv255((uint32_t)(sg * a)) ? dg : (int32_t) swDiv255((uint32_t)(sg * a));
+            ob = db > (int32_t) swDiv255((uint32_t)(sb * a)) ? db : (int32_t) swDiv255((uint32_t)(sb * a));
+            break;
+        case bm_min:
+            or_ = dr < (int32_t) swDiv255((uint32_t)(sr * a)) ? dr : (int32_t) swDiv255((uint32_t)(sr * a));
+            og = dg < (int32_t) swDiv255((uint32_t)(sg * a)) ? dg : (int32_t) swDiv255((uint32_t)(sg * a));
+            ob = db < (int32_t) swDiv255((uint32_t)(sb * a)) ? db : (int32_t) swDiv255((uint32_t)(sb * a));
+            break;
+        case bm_subtract:
+            or_ = dr - (int32_t) swDiv255((uint32_t)(sr * a));
+            og = dg - (int32_t) swDiv255((uint32_t)(sg * a));
+            ob = db - (int32_t) swDiv255((uint32_t)(sb * a));
+            if (or_ < 0) or_ = 0;
+            if (og < 0) og = 0;
+            if (ob < 0) ob = 0;
+            break;
+        case bm_reverse_subtract:
+            or_ = (int32_t) swDiv255((uint32_t)(sr * a)) - dr;
+            og = (int32_t) swDiv255((uint32_t)(sg * a)) - dg;
+            ob = (int32_t) swDiv255((uint32_t)(sb * a)) - db;
+            if (or_ < 0) or_ = 0;
+            if (og < 0) og = 0;
+            if (ob < 0) ob = 0;
+            break;
+        case bm_normal:
+        default:
+            or_ = (int32_t) swDiv255((uint32_t)(sr * a + dr * invA));
+            og = (int32_t) swDiv255((uint32_t)(sg * a + dg * invA));
+            ob = (int32_t) swDiv255((uint32_t)(sb * a + db * invA));
+            break;
+    }
+
+    if (r->colorWriteR) dr = or_;
+    if (r->colorWriteG) dg = og;
+    if (r->colorWriteB) db = ob;
+    t->rgb[idx] = swPack(dr, dg, db);
+
+    if (t->alpha) {
+        int32_t da = t->alpha[idx];
+        int32_t oa;
+        if (!r->blendEnabled) {
+            oa = a;
+        } else if (mode == bm_add) {
+            oa = da + a;
+            if (oa > 255) oa = 255;
+        } else {
+            oa = a + (int32_t) swDiv255((uint32_t)(da * invA));
+            if (oa > 255) oa = 255;
+        }
+        if (r->colorWriteA) t->alpha[idx] = (uint8_t) oa;
+    }
+}
+
+static inline void swBlendTexel(SWRenderer* r, SWTarget* t, int32_t idx, uint16_t src, uint8_t texA, const SWColorState* cs) {
+    if (texA == 0 || cs->alpha == 0) return;
+    uint32_t a = cs->alpha == 255 ? texA : swDiv255((uint32_t) texA * cs->alpha);
+    if (a == 0) return;
+    if (r->alphaTestEnabled && a <= r->alphaTestRef) return;
+    if (!cs->white) {
+        src = swPack(cs->r[(src >> 11) & 31], cs->g[(src >> 5) & 63], cs->b[src & 31]);
+    }
+    if (r->fogEnabled) src = r->fogRGB;
+    swBlendRGB565(r, t, idx, src, (uint8_t) a, r->blendMode);
+}
+
+static inline void swBlendColor(SWRenderer* r, SWTarget* t, int32_t idx, int32_t cr, int32_t cg, int32_t cb, uint8_t a) {
+    if (a == 0) return;
+    if (r->alphaTestEnabled && a <= r->alphaTestRef) return;
+    if (cr < 0) cr = 0; else if (cr > 255) cr = 255;
+    if (cg < 0) cg = 0; else if (cg > 255) cg = 255;
+    if (cb < 0) cb = 0; else if (cb > 255) cb = 255;
+    uint16_t src = swPack(cr >> 3, cg >> 2, cb >> 3);
+    if (r->fogEnabled) src = r->fogRGB;
+    swBlendRGB565(r, t, idx, src, a, r->blendMode);
+}
+
+// ===[ Textured quads ]===
+
+static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture* tex,
+                                    float u0, float v0, float u1, float v1,
+                                    float p0x, float p0y, float p1x, float p1y,
+                                    float p2x, float p2y, float p3x, float p3y,
+                                    uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
+                                    uint8_t alpha, bool multiColor);
+
+static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* tex,
+                                  float u0, float v0, float u1, float v1,
+                                  float p0x, float p0y, float p1x, float p1y,
+                                  float p3x, float p3y,
+                                  uint32_t color, uint8_t alpha) {
+    (void) p1y;
+    (void) p3x;
+    if (!tex || !tex->rgb || tex->w <= 0 || tex->h <= 0) return;
+
+    float dx = p1x - p0x;
+    float dy = p3y - p0y;
+    if (swAbsf(dx) < 1e-6f || swAbsf(dy) < 1e-6f) return;
+
+    float minX = p0x < p1x ? p0x : p1x;
+    float maxX = p0x > p1x ? p0x : p1x;
+    float minY = p0y < p3y ? p0y : p3y;
+    float maxY = p0y > p3y ? p0y : p3y;
+
+    int32_t ix0 = (int32_t) ceilf(minX - 0.5f);
+    int32_t ix1 = (int32_t) ceilf(maxX - 0.5f);
+    int32_t iy0 = (int32_t) ceilf(minY - 0.5f);
+    int32_t iy1 = (int32_t) ceilf(maxY - 0.5f);
+
+    if (ix0 < r->clipX0) ix0 = r->clipX0;
+    if (iy0 < r->clipY0) iy0 = r->clipY0;
+    if (ix1 > r->clipX1) ix1 = r->clipX1;
+    if (iy1 > r->clipY1) iy1 = r->clipY1;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+
+    float uStepF = (u1 - u0) / dx;
+    float vStepF = (v1 - v0) / dy;
+    float uStartF = u0 + ((float) ix0 + 0.5f - p0x) * uStepF;
+    float vStartF = v0 + ((float) iy0 + 0.5f - p0y) * vStepF;
+
+    int32_t uStep = (int32_t)(uStepF * 65536.0f + (uStepF >= 0.0f ? 0.5f : -0.5f));
+    int32_t vStep = (int32_t)(vStepF * 65536.0f + (vStepF >= 0.0f ? 0.5f : -0.5f));
+    int32_t uStart = (int32_t)(uStartF * 65536.0f + (uStartF >= 0.0f ? 0.5f : -0.5f));
+    int32_t v = (int32_t)(vStartF * 65536.0f + (vStartF >= 0.0f ? 0.5f : -0.5f));
+
+    SWColorState cs;
+    swColorStateInit(&cs, color, alpha);
+    if (cs.alpha == 0) return;
+
+    int32_t texW = tex->w;
+    int32_t texH = tex->h;
+    int32_t dstW = t->w;
+
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t ty = v >> 16;
+        if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+        const uint16_t* srcRow = tex->rgb + (size_t) ty * (size_t) texW;
+        int32_t srcBase = ty * texW;
+        int32_t u = uStart;
+        int32_t dstIdx = y * dstW + ix0;
+
+        for (int32_t x = ix0; x < ix1; x++) {
+            int32_t tx = u >> 16;
+            if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+            swBlendTexel(r, t, dstIdx, srcRow[tx], swTextureAlpha(tex, srcBase + tx), &cs);
+            u += uStep;
+            dstIdx++;
+        }
+        v += vStep;
+    }
+}
+
+static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture* tex,
+                                    float u0, float v0, float u1, float v1,
+                                    float p0x, float p0y, float p1x, float p1y,
+                                    float p2x, float p2y, float p3x, float p3y,
+                                    uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
+                                    uint8_t alpha, bool multiColor) {
+    if (!tex || !tex->rgb || alpha == 0) return;
+
+    float e1x = p1x - p0x;
+    float e1y = p1y - p0y;
+    float e2x = p3x - p0x;
+    float e2y = p3y - p0y;
+    float det = e1x * e2y - e1y * e2x;
+    if (swAbsf(det) < 1e-6f) return;
+
+    float minX = p0x, maxX = p0x, minY = p0y, maxY = p0y;
+    if (p1x < minX) minX = p1x; if (p1x > maxX) maxX = p1x;
+    if (p2x < minX) minX = p2x; if (p2x > maxX) maxX = p2x;
+    if (p3x < minX) minX = p3x; if (p3x > maxX) maxX = p3x;
+    if (p1y < minY) minY = p1y; if (p1y > maxY) maxY = p1y;
+    if (p2y < minY) minY = p2y; if (p2y > maxY) maxY = p2y;
+    if (p3y < minY) minY = p3y; if (p3y > maxY) maxY = p3y;
+
+    int32_t ix0 = (int32_t) ceilf(minX - 0.5f);
+    int32_t ix1 = (int32_t) ceilf(maxX - 0.5f);
+    int32_t iy0 = (int32_t) ceilf(minY - 0.5f);
+    int32_t iy1 = (int32_t) ceilf(maxY - 0.5f);
+
+    if (ix0 < r->clipX0) ix0 = r->clipX0;
+    if (iy0 < r->clipY0) iy0 = r->clipY0;
+    if (ix1 > r->clipX1) ix1 = r->clipX1;
+    if (iy1 > r->clipY1) iy1 = r->clipY1;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+
+    float sdxF = e2y / det;
+    float sdyF = -e2x / det;
+    float tdxF = -e1y / det;
+    float tdyF = e1x / det;
+
+    int32_t sdx = (int32_t)(sdxF * 65536.0f + (sdxF >= 0.0f ? 0.5f : -0.5f));
+    int32_t sdy = (int32_t)(sdyF * 65536.0f + (sdyF >= 0.0f ? 0.5f : -0.5f));
+    int32_t tdx = (int32_t)(tdxF * 65536.0f + (tdxF >= 0.0f ? 0.5f : -0.5f));
+    int32_t tdy = (int32_t)(tdyF * 65536.0f + (tdyF >= 0.0f ? 0.5f : -0.5f));
+
+    float sBaseF = ((float) ix0 + 0.5f - p0x) * sdxF + ((float) iy0 + 0.5f - p0y) * sdyF;
+    float tBaseF = ((float) ix0 + 0.5f - p0x) * tdxF + ((float) iy0 + 0.5f - p0y) * tdyF;
+    int32_t sRow = (int32_t)(sBaseF * 65536.0f + (sBaseF >= 0.0f ? 0.5f : -0.5f));
+    int32_t tRow = (int32_t)(tBaseF * 65536.0f + (tBaseF >= 0.0f ? 0.5f : -0.5f));
+
+    int32_t du = (int32_t)(u1 - u0 + ((u1 - u0) >= 0.0f ? 0.5f : -0.5f));
+    int32_t dv = (int32_t)(v1 - v0 + ((v1 - v0) >= 0.0f ? 0.5f : -0.5f));
+    int32_t u0_16 = (int32_t)(u0 * 65536.0f + (u0 >= 0.0f ? 0.5f : -0.5f));
+    int32_t v0_16 = (int32_t)(v0 * 65536.0f + (v0 >= 0.0f ? 0.5f : -0.5f));
+
+    int32_t c1r = (int32_t) BGR_R(c1), c1g = (int32_t) BGR_G(c1), c1b = (int32_t) BGR_B(c1);
+    int32_t c2r = (int32_t) BGR_R(c2), c2g = (int32_t) BGR_G(c2), c2b = (int32_t) BGR_B(c2);
+    int32_t c3r = (int32_t) BGR_R(c3), c3g = (int32_t) BGR_G(c3), c3b = (int32_t) BGR_B(c3);
+    int32_t c4r = (int32_t) BGR_R(c4), c4g = (int32_t) BGR_G(c4), c4b = (int32_t) BGR_B(c4);
+
+    SWColorState cs;
+    swColorStateInit(&cs, c1, alpha);
+
+    int32_t texW = tex->w;
+    int32_t texH = tex->h;
+    int32_t dstW = t->w;
+
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t s = sRow;
+        int32_t tt = tRow;
+        int32_t dstIdx = y * dstW + ix0;
+        for (int32_t x = ix0; x < ix1; x++) {
+            if ((uint32_t) s <= 65536u && (uint32_t) tt <= 65536u) {
+                int32_t u = u0_16 + s * du;
+                int32_t v = v0_16 + tt * dv;
+                int32_t tx = u >> 16;
+                int32_t ty = v >> 16;
+                if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                int32_t srcIdx = ty * texW + tx;
+                uint8_t ta = swTextureAlpha(tex, srcIdx);
+                if (ta != 0) {
+                    uint32_t a = alpha == 255 ? ta : swDiv255((uint32_t) ta * alpha);
+                    if (a != 0 && (!r->alphaTestEnabled || a > r->alphaTestRef)) {
+                        if (multiColor) {
+                            int32_t topR = c1r + (((c2r - c1r) * s) >> 16);
+                            int32_t botR = c4r + (((c3r - c4r) * s) >> 16);
+                            int32_t topG = c1g + (((c2g - c1g) * s) >> 16);
+                            int32_t botG = c4g + (((c3g - c4g) * s) >> 16);
+                            int32_t topB = c1b + (((c2b - c1b) * s) >> 16);
+                            int32_t botB = c4b + (((c3b - c4b) * s) >> 16);
+                            int32_t cr = topR + (((botR - topR) * tt) >> 16);
+                            int32_t cg = topG + (((botG - topG) * tt) >> 16);
+                            int32_t cb = topB + (((botB - topB) * tt) >> 16);
+                            swBlendColor(r, t, dstIdx, cr, cg, cb, (uint8_t) a);
+                        } else {
+                            swBlendTexel(r, t, dstIdx, tex->rgb[srcIdx], ta, &cs);
+                        }
+                    }
+                }
+            }
+            s += sdx;
+            tt += tdx;
+            dstIdx++;
+        }
+        sRow += sdy;
+        tRow += tdy;
+    }
+}
+
+static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
+                              float u0, float v0, float u1, float v1,
+                              float x0, float y0, float x1, float y1,
+                              float x2, float y2, float x3, float y3,
+                              uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
+                              uint8_t alpha, bool multiColor) {
+    if (!tex || !tex->rgb || !r->wvpValid) return;
+
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb) return;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+    Matrix4f_transformPoint(&r->drawTransform, x0, y0, &p0x, &p0y);
+    Matrix4f_transformPoint(&r->drawTransform, x1, y1, &p1x, &p1y);
+    Matrix4f_transformPoint(&r->drawTransform, x2, y2, &p2x, &p2y);
+    Matrix4f_transformPoint(&r->drawTransform, x3, y3, &p3x, &p3y);
+
+    bool axisAligned = swAbsf(r->drawTransform.m[1]) < 1e-4f && swAbsf(r->drawTransform.m[4]) < 1e-4f;
+    if (axisAligned && !multiColor) {
+        swDrawTextureQuadAxis(r, t, tex, u0, v0, u1, v1, p0x, p0y, p1x, p1y, p3x, p3y, c1, alpha);
+    } else {
+        swDrawTextureQuadAffine(r, t, tex, u0, v0, u1, v1,
+                                p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+                                c1, c2, c3, c4, alpha, multiColor);
+    }
+}
+
+static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
+                                  float u0, float v0, float u1, float v1, float u2, float v2,
+                                  float p0x, float p0y, float p1x, float p1y,
+                                  float p2x, float p2y, uint8_t alpha) {
+    if (!tex || !tex->rgb || alpha == 0) return;
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb) return;
+
+    float e1x = p1x - p0x;
+    float e1y = p1y - p0y;
+    float e2x = p2x - p0x;
+    float e2y = p2y - p0y;
+    float det = e1x * e2y - e1y * e2x;
+    if (swAbsf(det) < 1e-6f) return;
+
+    float minX = p0x, maxX = p0x, minY = p0y, maxY = p0y;
+    if (p1x < minX) minX = p1x; if (p1x > maxX) maxX = p1x;
+    if (p2x < minX) minX = p2x; if (p2x > maxX) maxX = p2x;
+    if (p1y < minY) minY = p1y; if (p1y > maxY) maxY = p1y;
+    if (p2y < minY) minY = p2y; if (p2y > maxY) maxY = p2y;
+
+    int32_t ix0 = (int32_t) ceilf(minX - 0.5f);
+    int32_t ix1 = (int32_t) ceilf(maxX - 0.5f);
+    int32_t iy0 = (int32_t) ceilf(minY - 0.5f);
+    int32_t iy1 = (int32_t) ceilf(maxY - 0.5f);
+    if (ix0 < r->clipX0) ix0 = r->clipX0;
+    if (iy0 < r->clipY0) iy0 = r->clipY0;
+    if (ix1 > r->clipX1) ix1 = r->clipX1;
+    if (iy1 > r->clipY1) iy1 = r->clipY1;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+
+    float sdxF = e2y / det;
+    float sdyF = -e2x / det;
+    float tdxF = -e1y / det;
+    float tdyF = e1x / det;
+    int32_t sdx = (int32_t)(sdxF * 65536.0f + (sdxF >= 0.0f ? 0.5f : -0.5f));
+    int32_t sdy = (int32_t)(sdyF * 65536.0f + (sdyF >= 0.0f ? 0.5f : -0.5f));
+    int32_t tdx = (int32_t)(tdxF * 65536.0f + (tdxF >= 0.0f ? 0.5f : -0.5f));
+    int32_t tdy = (int32_t)(tdyF * 65536.0f + (tdyF >= 0.0f ? 0.5f : -0.5f));
+    float sBaseF = ((float) ix0 + 0.5f - p0x) * sdxF + ((float) iy0 + 0.5f - p0y) * sdyF;
+    float tBaseF = ((float) ix0 + 0.5f - p0x) * tdxF + ((float) iy0 + 0.5f - p0y) * tdyF;
+    int32_t sRow = (int32_t)(sBaseF * 65536.0f + (sBaseF >= 0.0f ? 0.5f : -0.5f));
+    int32_t tRow = (int32_t)(tBaseF * 65536.0f + (tBaseF >= 0.0f ? 0.5f : -0.5f));
+
+    int32_t u0_16 = (int32_t)(u0 * 65536.0f + (u0 >= 0.0f ? 0.5f : -0.5f));
+    int32_t v0_16 = (int32_t)(v0 * 65536.0f + (v0 >= 0.0f ? 0.5f : -0.5f));
+    int32_t du1 = (int32_t)(u1 - u0 + ((u1 - u0) >= 0.0f ? 0.5f : -0.5f));
+    int32_t dv1 = (int32_t)(v1 - v0 + ((v1 - v0) >= 0.0f ? 0.5f : -0.5f));
+    int32_t du2 = (int32_t)(u2 - u0 + ((u2 - u0) >= 0.0f ? 0.5f : -0.5f));
+    int32_t dv2 = (int32_t)(v2 - v0 + ((v2 - v0) >= 0.0f ? 0.5f : -0.5f));
+
+    SWColorState cs;
+    swColorStateInit(&cs, 0xFFFFFFu, alpha);
+
+    int32_t texW = tex->w, texH = tex->h;
+    int32_t dstW = t->w;
+
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t s = sRow;
+        int32_t tt = tRow;
+        int32_t dstIdx = y * dstW + ix0;
+        for (int32_t x = ix0; x < ix1; x++) {
+            if (s >= 0 && tt >= 0 && s + tt <= 65536) {
+                int32_t u = u0_16 + s * du1 + tt * du2;
+                int32_t v = v0_16 + s * dv1 + tt * dv2;
+                int32_t tx = u >> 16;
+                int32_t ty = v >> 16;
+                if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                int32_t srcIdx = ty * texW + tx;
+                uint8_t ta = swTextureAlpha(tex, srcIdx);
+                swBlendTexel(r, t, dstIdx, tex->rgb[srcIdx], ta, &cs);
+            }
+            s += sdx;
+            tt += tdx;
+            dstIdx++;
+        }
+        sRow += sdy;
+        tRow += tdy;
+    }
+}
+
+static void swDrawTextureRectRaw(SWRenderer* r, const SWTexture* tex,
+                                 int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH,
+                                 float x, float y, float w, float h,
+                                 uint32_t color, float alpha) {
+    if (srcW <= 0 || srcH <= 0 || w == 0.0f || h == 0.0f) return;
+    float u0 = (float) srcX;
+    float v0 = (float) srcY;
+    float u1 = (float) (srcX + srcW);
+    float v1 = (float) (srcY + srcH);
+    swDrawTextureQuad(r, tex, u0, v0, u1, v1,
+                      x, y, x + w, y, x + w, y + h, x, y + h,
+                      color, color, color, color, swAlphaByte(alpha), false);
+}
+
+// ===[ Primitive rasterization ]===
+
+static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                         uint32_t color, uint8_t alpha) {
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb || alpha == 0) return;
+    if (x0 < r->clipX0) x0 = r->clipX0;
+    if (y0 < r->clipY0) y0 = r->clipY0;
+    if (x1 > r->clipX1) x1 = r->clipX1;
+    if (y1 > r->clipY1) y1 = r->clipY1;
+    if (x1 <= x0 || y1 <= y0) return;
+
+    uint16_t src = swRGB565FromBGR(color);
+    if (r->fogEnabled) src = r->fogRGB;
+    for (int32_t y = y0; y < y1; y++) {
+        int32_t idx = y * t->w + x0;
+        for (int32_t x = x0; x < x1; x++) {
+            swBlendRGB565(r, t, idx, src, alpha, r->blendMode);
+            idx++;
+        }
+    }
+}
+
+static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
+                                uint32_t color, uint8_t alpha) {
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb || alpha == 0) return;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y;
+    Matrix4f_transformPoint(&r->drawTransform, ax, ay, &p0x, &p0y);
+    Matrix4f_transformPoint(&r->drawTransform, bx, by, &p1x, &p1y);
+    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &p2x, &p2y);
+
+    int32_t x0 = (int32_t)(p0x * 16.0f), y0 = (int32_t)(p0y * 16.0f);
+    int32_t x1 = (int32_t)(p1x * 16.0f), y1 = (int32_t)(p1y * 16.0f);
+    int32_t x2 = (int32_t)(p2x * 16.0f), y2 = (int32_t)(p2y * 16.0f);
+    int32_t area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (area == 0) return;
+
+    float fminX = p0x < p1x ? p0x : p1x;
+    if (p2x < fminX) fminX = p2x;
+    float fmaxX = p0x > p1x ? p0x : p1x;
+    if (p2x > fmaxX) fmaxX = p2x;
+    float fminY = p0y < p1y ? p0y : p1y;
+    if (p2y < fminY) fminY = p2y;
+    float fmaxY = p0y > p1y ? p0y : p1y;
+    if (p2y > fmaxY) fmaxY = p2y;
+
+    int32_t ix0 = (int32_t) ceilf(fminX - 0.5f);
+    int32_t ix1 = (int32_t) ceilf(fmaxX - 0.5f);
+    int32_t iy0 = (int32_t) ceilf(fminY - 0.5f);
+    int32_t iy1 = (int32_t) ceilf(fmaxY - 0.5f);
+    if (ix0 < r->clipX0) ix0 = r->clipX0;
+    if (iy0 < r->clipY0) iy0 = r->clipY0;
+    if (ix1 > r->clipX1) ix1 = r->clipX1;
+    if (iy1 > r->clipY1) iy1 = r->clipY1;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+
+    uint16_t src = swRGB565FromBGR(color);
+    if (r->fogEnabled) src = r->fogRGB;
+    bool positive = area > 0;
+
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t py = (y << 4) + 8;
+        int32_t idx = y * t->w + ix0;
+        for (int32_t x = ix0; x < ix1; x++) {
+            int32_t px = (x << 4) + 8;
+            int32_t w0 = (x1 - x2) * (py - y2) - (y1 - y2) * (px - x2);
+            int32_t w1 = (x2 - x0) * (py - y0) - (y2 - y0) * (px - x0);
+            int32_t w2 = (x0 - x1) * (py - y1) - (y0 - y1) * (px - x1);
+            bool inside = positive ? (w0 >= 0 && w1 >= 0 && w2 >= 0) : (w0 <= 0 && w1 <= 0 && w2 <= 0);
+            if (inside) swBlendRGB565(r, t, idx, src, alpha, r->blendMode);
+            idx++;
+        }
+    }
+}
+
+static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
+                                   uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha) {
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb || alpha == 0) return;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y;
+    Matrix4f_transformPoint(&r->drawTransform, ax, ay, &p0x, &p0y);
+    Matrix4f_transformPoint(&r->drawTransform, bx, by, &p1x, &p1y);
+    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &p2x, &p2y);
+
+    int32_t x0 = (int32_t)(p0x * 16.0f), y0 = (int32_t)(p0y * 16.0f);
+    int32_t x1 = (int32_t)(p1x * 16.0f), y1 = (int32_t)(p1y * 16.0f);
+    int32_t x2 = (int32_t)(p2x * 16.0f), y2 = (int32_t)(p2y * 16.0f);
+    int32_t area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (area == 0) return;
+
+    float fminX = p0x < p1x ? p0x : p1x;
+    if (p2x < fminX) fminX = p2x;
+    float fmaxX = p0x > p1x ? p0x : p1x;
+    if (p2x > fmaxX) fmaxX = p2x;
+    float fminY = p0y < p1y ? p0y : p1y;
+    if (p2y < fminY) fminY = p2y;
+    float fmaxY = p0y > p1y ? p0y : p1y;
+    if (p2y > fmaxY) fmaxY = p2y;
+
+    int32_t ix0 = (int32_t) ceilf(fminX - 0.5f);
+    int32_t ix1 = (int32_t) ceilf(fmaxX - 0.5f);
+    int32_t iy0 = (int32_t) ceilf(fminY - 0.5f);
+    int32_t iy1 = (int32_t) ceilf(fmaxY - 0.5f);
+    if (ix0 < r->clipX0) ix0 = r->clipX0;
+    if (iy0 < r->clipY0) iy0 = r->clipY0;
+    if (ix1 > r->clipX1) ix1 = r->clipX1;
+    if (iy1 > r->clipY1) iy1 = r->clipY1;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+
+    int32_t cr[3] = { (int32_t) BGR_R(c1), (int32_t) BGR_R(c2), (int32_t) BGR_R(c3) };
+    int32_t cg[3] = { (int32_t) BGR_G(c1), (int32_t) BGR_G(c2), (int32_t) BGR_G(c3) };
+    int32_t cb[3] = { (int32_t) BGR_B(c1), (int32_t) BGR_B(c2), (int32_t) BGR_B(c3) };
+
+    // Gradients of the barycentric weights (see the edge functions below).
+    float g0x = (float)(y1 - y2), g0y = (float)(x2 - x1);
+    float g1x = (float)(y2 - y0), g1y = (float)(x0 - x2);
+    float g2x = (float)(y0 - y1), g2y = (float)(x1 - x0);
+    float invArea = 1.0f / (float) area;
+
+    int32_t px = (ix0 << 4) + 8;
+    int32_t py = (iy0 << 4) + 8;
+    int32_t w0 = (x1 - x2) * (py - y2) - (y1 - y2) * (px - x2);
+    int32_t w1 = (x2 - x0) * (py - y0) - (y2 - y0) * (px - x0);
+    int32_t w2 = (x0 - x1) * (py - y1) - (y0 - y1) * (px - x1);
+
+    int64_t crBase = ((int64_t) cr[0] * w0 + (int64_t) cr[1] * w1 + (int64_t) cr[2] * w2) * 65536 / area;
+    int64_t cgBase = ((int64_t) cg[0] * w0 + (int64_t) cg[1] * w1 + (int64_t) cg[2] * w2) * 65536 / area;
+    int64_t cbBase = ((int64_t) cb[0] * w0 + (int64_t) cb[1] * w1 + (int64_t) cb[2] * w2) * 65536 / area;
+    int32_t crX = (int32_t)((cr[0] * g0x + cr[1] * g1x + cr[2] * g2x) * invArea * 65536.0f);
+    int32_t cgX = (int32_t)((cg[0] * g0x + cg[1] * g1x + cg[2] * g2x) * invArea * 65536.0f);
+    int32_t cbX = (int32_t)((cb[0] * g0x + cb[1] * g1x + cb[2] * g2x) * invArea * 65536.0f);
+    int32_t crY = (int32_t)((cr[0] * g0y + cr[1] * g1y + cr[2] * g2y) * invArea * 65536.0f);
+    int32_t cgY = (int32_t)((cg[0] * g0y + cg[1] * g1y + cg[2] * g2y) * invArea * 65536.0f);
+    int32_t cbY = (int32_t)((cb[0] * g0y + cb[1] * g1y + cb[2] * g2y) * invArea * 65536.0f);
+
+    bool positive = area > 0;
+
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t py2 = (y << 4) + 8;
+        int32_t ww0 = (x1 - x2) * (py2 - y2) - (y1 - y2) * (px - x2);
+        int32_t ww1 = (x2 - x0) * (py2 - y0) - (y2 - y0) * (px - x0);
+        int32_t ww2 = (x0 - x1) * (py2 - y1) - (y0 - y1) * (px - x1);
+        int64_t rr = ((int64_t) cr[0] * ww0 + (int64_t) cr[1] * ww1 + (int64_t) cr[2] * ww2) * 65536 / area;
+        int64_t gg = ((int64_t) cg[0] * ww0 + (int64_t) cg[1] * ww1 + (int64_t) cg[2] * ww2) * 65536 / area;
+        int64_t bb = ((int64_t) cb[0] * ww0 + (int64_t) cb[1] * ww1 + (int64_t) cb[2] * ww2) * 65536 / area;
+        int32_t idx = y * t->w + ix0;
+        for (int32_t x = ix0; x < ix1; x++) {
+            int32_t pxx = (x << 4) + 8;
+            int32_t e0 = (x1 - x2) * (py2 - y2) - (y1 - y2) * (pxx - x2);
+            int32_t e1 = (x2 - x0) * (py2 - y0) - (y2 - y0) * (pxx - x0);
+            int32_t e2 = (x0 - x1) * (py2 - y1) - (y0 - y1) * (pxx - x1);
+            bool inside = positive ? (e0 >= 0 && e1 >= 0 && e2 >= 0) : (e0 <= 0 && e1 <= 0 && e2 <= 0);
+            if (inside) {
+                int32_t outR = (int32_t)(rr >> 16);
+                int32_t outG = (int32_t)(gg >> 16);
+                int32_t outB = (int32_t)(bb >> 16);
+                swBlendColor(r, t, idx, outR, outG, outB, alpha);
+            }
+            rr += crX;
+            gg += cgX;
+            bb += cbX;
+            idx++;
+        }
+        (void) crBase; (void) cgBase; (void) cbBase;
+        (void) crY; (void) cgY; (void) cbY;
+        (void) w0; (void) w1; (void) w2;
+    }
+}
+
+static void swFillQuadColors(SWRenderer* r, float x0, float y0, float x1, float y1,
+                             float x2, float y2, float x3, float y3,
+                             uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3,
+                             uint8_t alpha) {
+    bool same = (c0 == c1 && c1 == c2 && c2 == c3);
+    if (same) {
+        if (swAbsf(r->drawTransform.m[1]) < 1e-4f && swAbsf(r->drawTransform.m[4]) < 1e-4f) {
+            float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+            Matrix4f_transformPoint(&r->drawTransform, x0, y0, &p0x, &p0y);
+            Matrix4f_transformPoint(&r->drawTransform, x1, y1, &p1x, &p1y);
+            Matrix4f_transformPoint(&r->drawTransform, x2, y2, &p2x, &p2y);
+            Matrix4f_transformPoint(&r->drawTransform, x3, y3, &p3x, &p3y);
+            float minX = p0x, maxX = p0x, minY = p0y, maxY = p0y;
+            if (p1x < minX) minX = p1x; if (p1x > maxX) maxX = p1x;
+            if (p2x < minX) minX = p2x; if (p2x > maxX) maxX = p2x;
+            if (p3x < minX) minX = p3x; if (p3x > maxX) maxX = p3x;
+            if (p1y < minY) minY = p1y; if (p1y > maxY) maxY = p1y;
+            if (p2y < minY) minY = p2y; if (p2y > maxY) maxY = p2y;
+            if (p3y < minY) minY = p3y; if (p3y > maxY) maxY = p3y;
+            swFillRectFb(r,
+                         (int32_t) ceilf(minX - 0.5f), (int32_t) ceilf(minY - 0.5f),
+                         (int32_t) ceilf(maxX - 0.5f), (int32_t) ceilf(maxY - 0.5f),
+                         c0, alpha);
+            return;
+        }
+        swFillTriangleSolid(r, x0, y0, x1, y1, x2, y2, c0, alpha);
+        swFillTriangleSolid(r, x0, y0, x2, y2, x3, y3, c0, alpha);
+    } else {
+        swFillTriangleGradient(r, x0, y0, x1, y1, x2, y2, c0, c1, c2, alpha);
+        swFillTriangleGradient(r, x0, y0, x2, y2, x3, y3, c0, c2, c3, alpha);
+    }
+}
+
+static void swFillWorldRect(SWRenderer* r, float x0, float y0, float x1, float y1,
+                            uint32_t color, uint8_t alpha) {
+    float ax = x0 < x1 ? x0 : x1;
+    float bx = x0 < x1 ? x1 : x0;
+    float ay = y0 < y1 ? y0 : y1;
+    float by = y0 < y1 ? y1 : y0;
+    swFillQuadColors(r, ax, ay, bx, ay, bx, by, ax, by, color, color, color, color, alpha);
+}
+
+// ===[ Sprite drawing ]===
+
+static void swTransformLocal(const Matrix4f* transform, float lx, float ly, float* ox, float* oy) {
+    Matrix4f_transformPoint(transform, lx, ly, ox, oy);
+}
+
+static void swSpriteTransform(float x, float y, float xscale, float yscale, float angleDeg,
+                              float lx, float ly, float* ox, float* oy) {
+    float angleRad = -angleDeg * ((float) M_PI / 180.0f);
+    float c = cosf(angleRad);
+    float s = sinf(angleRad);
+    *ox = x + c * lx * xscale - s * ly * yscale;
+    *oy = y + s * lx * xscale + c * ly * yscale;
+}
+
+static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y,
+                         float originX, float originY, float xscale, float yscale,
+                         float angleDeg, uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    TexturePageItem* tpag;
+    SWTexture* tex;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return;
+    if (xscale == 0.0f || yscale == 0.0f) return;
+
+    float targetW = (float) tpag->targetWidth;
+    float targetH = (float) tpag->targetHeight;
+    if (targetW <= 0.0f) targetW = (float) tpag->sourceWidth;
+    if (targetH <= 0.0f) targetH = (float) tpag->sourceHeight;
+
+    float lx0 = (float) tpag->targetX - originX;
+    float ly0 = (float) tpag->targetY - originY;
+    float lx1 = lx0 + targetW;
+    float ly1 = ly0 + targetH;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx0, ly0, &p0x, &p0y);
+    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx1, ly0, &p1x, &p1y);
+    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx1, ly1, &p2x, &p2y);
+    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx0, ly1, &p3x, &p3y);
+
+    swDrawTextureQuad(r, tex,
+                      (float) tpag->sourceX, (float) tpag->sourceY,
+                      (float) (tpag->sourceX + tpag->sourceWidth),
+                      (float) (tpag->sourceY + tpag->sourceHeight),
+                      p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+                      color, color, color, color, swAlphaByte(alpha), false);
+}
+
+static void swDrawSpritePart(Renderer* renderer, int32_t tpagIndex,
+                             int32_t srcOffX, int32_t srcOffY, int32_t srcW, int32_t srcH,
+                             float x, float y, float xscale, float yscale, float angleDeg,
+                             float pivotX, float pivotY, uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    if (srcW <= 0 || srcH <= 0) return;
+    TexturePageItem* tpag;
+    SWTexture* tex;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+    if (angleDeg == 0.0f) {
+        p0x = x; p0y = y;
+        p1x = x + (float) srcW * xscale; p1y = y;
+        p2x = p1x; p2y = y + (float) srcH * yscale;
+        p3x = x; p3y = p2y;
+    } else {
+        float angleRad = -angleDeg * ((float) M_PI / 180.0f);
+        float c = cosf(angleRad);
+        float s = sinf(angleRad);
+        float qx[4] = { x, x + (float) srcW * xscale, x + (float) srcW * xscale, x };
+        float qy[4] = { y, y, y + (float) srcH * yscale, y + (float) srcH * yscale };
+        float* px[4] = { &p0x, &p1x, &p2x, &p3x };
+        float* py[4] = { &p0y, &p1y, &p2y, &p3y };
+        for (int32_t i = 0; i < 4; i++) {
+            float dx = qx[i] - pivotX;
+            float dy = qy[i] - pivotY;
+            *px[i] = c * dx - s * dy + pivotX;
+            *py[i] = s * dx + c * dy + pivotY;
+        }
+    }
+
+    swDrawTextureQuad(r, tex,
+                      (float) (tpag->sourceX + srcOffX), (float) (tpag->sourceY + srcOffY),
+                      (float) (tpag->sourceX + srcOffX + srcW),
+                      (float) (tpag->sourceY + srcOffY + srcH),
+                      p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+                      color, color, color, color, swAlphaByte(alpha), false);
+}
+
+static void swDrawSpritePos(Renderer* renderer, int32_t tpagIndex,
+                            float x1, float y1, float x2, float y2,
+                            float x3, float y3, float x4, float y4, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    TexturePageItem* tpag;
+    SWTexture* tex;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+    Matrix4f_transformPoint(&r->drawTransform, x1, y1, &p0x, &p0y);
+    Matrix4f_transformPoint(&r->drawTransform, x2, y2, &p1x, &p1y);
+    Matrix4f_transformPoint(&r->drawTransform, x3, y3, &p2x, &p2y);
+    Matrix4f_transformPoint(&r->drawTransform, x4, y4, &p3x, &p3y);
+
+    uint8_t a = swAlphaByte(alpha);
+    float u0 = (float) tpag->sourceX;
+    float v0 = (float) tpag->sourceY;
+    float u1 = (float) (tpag->sourceX + tpag->sourceWidth);
+    float v1 = (float) (tpag->sourceY + tpag->sourceHeight);
+
+    // The arbitrary quad is split into two triangles, matching the GL batch's
+    // 0,1,2 / 0,2,3 index order.
+    swDrawTextureTriangle(r, tex, u0, v0, u1, v0, u1, v1, p0x, p0y, p1x, p1y, p2x, p2y, a);
+    swDrawTextureTriangle(r, tex, u0, v0, u1, v1, u0, v1, p0x, p0y, p2x, p2y, p3x, p3y, a);
+}
+
+// ===[ Primitives ]===
+
+static void swDrawRectangle(Renderer* renderer, float x1, float y1, float x2, float y2,
+                            uint32_t color, float alpha, bool outline) {
+    SWRenderer* r = swRenderer(renderer);
+    uint8_t a = swAlphaByte(alpha);
+    if (a == 0) return;
+    if (outline) {
+        swFillWorldRect(r, x1, y1, x2 + 1.0f, y1 + 1.0f, color, a);
+        swFillWorldRect(r, x1, y2, x2 + 1.0f, y2 + 1.0f, color, a);
+        swFillWorldRect(r, x1, y1 + 1.0f, x1 + 1.0f, y2, color, a);
+        swFillWorldRect(r, x2, y1 + 1.0f, x2 + 1.0f, y2, color, a);
+    } else {
+        swFillWorldRect(r, x1, y1, x2 + 1.0f, y2 + 1.0f, color, a);
+    }
+}
+
+static void swDrawRectangleColor(Renderer* renderer, float x1, float y1, float x2, float y2,
+                                 uint32_t color1, uint32_t color2, uint32_t color3, uint32_t color4,
+                                 float alpha, bool outline) {
+    SWRenderer* r = swRenderer(renderer);
+    uint8_t a = swAlphaByte(alpha);
+    if (a == 0) return;
+
+    if (outline) {
+        swFillQuadColors(r, x1, y1, x2 + 1.0f, y1 + 1.0f, x2 + 1.0f, y1 + 1.0f, x1, y1 + 1.0f,
+                         color1, color2, color2, color1, a);
+        swFillQuadColors(r, x1, y2, x2 + 1.0f, y2, x2 + 1.0f, y2 + 1.0f, x1, y2 + 1.0f,
+                         color4, color3, color3, color4, a);
+        swFillQuadColors(r, x1, y1, x1 + 1.0f, y1, x1 + 1.0f, y2, x1, y2,
+                         color1, color1, color4, color4, a);
+        swFillQuadColors(r, x2, y1, x2 + 1.0f, y1, x2 + 1.0f, y2, x2, y2,
+                         color2, color2, color3, color3, a);
+    } else {
+        swFillQuadColors(r, x1, y1, x2 + 1.0f, y1, x2 + 1.0f, y2 + 1.0f, x1, y2 + 1.0f,
+                         color1, color2, color3, color4, a);
+    }
+}
+
+static void swDrawLineColor(Renderer* renderer, float x1, float y1, float x2, float y2,
+                            float width, uint32_t color1, uint32_t color2, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    uint8_t a = swAlphaByte(alpha);
+    if (a == 0 || width <= 0.0f) return;
+
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 1e-6f) return;
+
+    float px = -dy / len * width * 0.5f;
+    float py = dx / len * width * 0.5f;
+
+    swFillQuadColors(r,
+                     x1 + px, y1 + py,
+                     x1 - px, y1 - py,
+                     x2 - px, y2 - py,
+                     x2 + px, y2 + py,
+                     color1, color1, color2, color2, a);
+}
+
+static void swDrawLine(Renderer* renderer, float x1, float y1, float x2, float y2,
+                       float width, uint32_t color, float alpha) {
+    swDrawLineColor(renderer, x1, y1, x2, y2, width, color, color, alpha);
+}
+
+static void swDrawTriangle(Renderer* renderer, float x1, float y1, float x2, float y2,
+                           float x3, float y3, uint32_t color1, uint32_t color2, uint32_t color3,
+                           float alpha, bool outline) {
+    SWRenderer* r = swRenderer(renderer);
+    uint8_t a = swAlphaByte(alpha);
+    if (a == 0) return;
+
+    if (outline) {
+        swDrawLineColor(renderer, x1, y1, x2, y2, 1.0f, color1, color2, alpha);
+        swDrawLineColor(renderer, x2, y2, x3, y3, 1.0f, color2, color3, alpha);
+        swDrawLineColor(renderer, x3, y3, x1, y1, 1.0f, color3, color1, alpha);
+        return;
+    }
+
+    if (color1 == color2 && color2 == color3) {
+        swFillTriangleSolid(r, x1, y1, x2, y2, x3, y3, color1, a);
+    } else {
+        swFillTriangleGradient(r, x1, y1, x2, y2, x3, y3, color1, color2, color3, a);
+    }
+}
+
+// ===[ Text ]===
+
+static bool swResolveFontState(SWRenderer* r, Font* font, SWFontState* state) {
+    DataWin* dw = r->base.dataWin;
+    memset(state, 0, sizeof(*state));
+    state->font = font;
+
+    if (!font->isSpriteFont) {
+        if (0 > font->tpagIndex || (uint32_t) font->tpagIndex >= dw->tpag.count) return false;
+        state->fontTpag = &dw->tpag.items[font->tpagIndex];
+    } else if (font->spriteIndex >= 0 && dw->sprt.count > (uint32_t) font->spriteIndex) {
+        state->spriteFontSprite = &dw->sprt.sprites[font->spriteIndex];
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool swResolveGlyph(SWRenderer* r, SWFontState* state, FontGlyph* glyph,
+                           float cursorX, float cursorY,
+                           SWTexture** outTex, TexturePageItem** outTpag,
+                           float* outU0, float* outV0, float* outU1, float* outV1,
+                           float* outLocalX0, float* outLocalY0) {
+    DataWin* dw = r->base.dataWin;
+    Font* font = state->font;
+
+    if (font->isSpriteFont && state->spriteFontSprite) {
+        Sprite* sprite = state->spriteFontSprite;
+        int32_t glyphIndex = (int32_t)(glyph - font->glyphs);
+        if (0 > glyphIndex || (uint32_t) glyphIndex >= sprite->textureCount) return false;
+        int32_t tpagIdx = sprite->tpagIndices[glyphIndex];
+        if (0 > tpagIdx || (uint32_t) tpagIdx >= dw->tpag.count) return false;
+        TexturePageItem* tpag = &dw->tpag.items[tpagIdx];
+        SWTexture* tex;
+        if (!swEnsureTexture(r, tpag->texturePageId, &tex)) return false;
+
+        *outTex = tex;
+        *outTpag = tpag;
+        *outU0 = (float) tpag->sourceX;
+        *outV0 = (float) tpag->sourceY;
+        *outU1 = (float) (tpag->sourceX + glyph->sourceWidth);
+        *outV1 = (float) (tpag->sourceY + glyph->sourceHeight);
+        *outLocalX0 = cursorX + (float) glyph->offset;
+        *outLocalY0 = cursorY + (float) tpag->targetY - (float) font->spriteOriginYAdjust;
+    } else {
+        TexturePageItem* tpag = state->fontTpag;
+        if (!tpag) return false;
+        SWTexture* tex;
+        if (!swEnsureTexture(r, tpag->texturePageId, &tex)) return false;
+
+        *outTex = tex;
+        *outTpag = tpag;
+        *outU0 = (float) (tpag->sourceX + glyph->sourceX);
+        *outV0 = (float) (tpag->sourceY + glyph->sourceY);
+        *outU1 = (float) (tpag->sourceX + glyph->sourceX + glyph->sourceWidth);
+        *outV1 = (float) (tpag->sourceY + glyph->sourceY + glyph->sourceHeight);
+        *outLocalX0 = cursorX + (float) glyph->offset;
+        *outLocalY0 = cursorY;
+    }
+    return true;
+}
+
+static void swDrawTextInternal(Renderer* renderer, const char* text, float x, float y,
+                               float xscale, float yscale, float angleDeg, float lineSeparation,
+                               uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    DataWin* dw = renderer->dataWin;
+    int32_t fontIndex = renderer->drawFont;
+    if (0 > fontIndex || dw->font.count <= (uint32_t) fontIndex) return;
+
+    Font* font = &dw->font.fonts[fontIndex];
+    SWFontState fontState;
+    if (!swResolveFontState(r, font, &fontState)) return;
+
+    int32_t textLen = (int32_t) strlen(text);
+    if (textLen == 0) return;
+
+    int32_t lineCount = TextUtils_countLines(text, textLen);
+    float scaleX = font->scaleX != 0.0f ? font->scaleX : 1.0f;
+    float scaleY = font->scaleY != 0.0f ? font->scaleY : 1.0f;
+    float lineStride = (0.0f > lineSeparation) ? TextUtils_lineStride(font) : (lineSeparation / scaleY);
+
+    float totalHeight = (float) lineCount * lineStride;
+    float valignOffset = 0.0f;
+    if (renderer->drawValign == 1) valignOffset = -totalHeight / 2.0f;
+    else if (renderer->drawValign == 2) valignOffset = -totalHeight;
+
+    float angleRad = -angleDeg * ((float) M_PI / 180.0f);
+    Matrix4f transform;
+    Matrix4f_setTransform2D(&transform, x, y, xscale * scaleX, yscale * scaleY, angleRad);
+
+    float cursorY = valignOffset - (float) font->ascenderOffset;
+    int32_t lineStart = 0;
+    uint8_t alphaByte = swAlphaByte(alpha);
+
+    bool needsLerp = c1 != c2 || c2 != c3 || c3 != c4;
+
+    for (int32_t lineIdx = 0; lineIdx < lineCount; lineIdx++) {
+        int32_t lineEnd = lineStart;
+        while (textLen > lineEnd && !TextUtils_isNewlineChar(text[lineEnd])) lineEnd++;
+        int32_t lineLen = lineEnd - lineStart;
+
+        float lineWidth = TextUtils_measureLineWidth(font, text + lineStart, lineLen);
+        float halignOffset = 0.0f;
+        if (renderer->drawHalign == 1) halignOffset = -lineWidth / 2.0f;
+        else if (renderer->drawHalign == 2) halignOffset = -lineWidth;
+
+        float cursorX = halignOffset;
+        float gradientX = 0.0f;
+        int32_t pos = 0;
+        uint16_t ch = 0;
+        bool hasCh = false;
+        if (lineLen > pos) {
+            ch = TextUtils_decodeUtf8(text + lineStart, lineLen, &pos);
+            hasCh = true;
+        }
+
+        while (hasCh) {
+            FontGlyph* glyph = TextUtils_findGlyph(font, ch);
+            uint16_t nextCh = 0;
+            bool hasNext = lineLen > pos;
+            if (hasNext) nextCh = TextUtils_decodeUtf8(text + lineStart, lineLen, &pos);
+
+            if (glyph != nullptr) {
+                float advance = (float) glyph->shift;
+                float leftFrac = lineWidth > 0.0f ? gradientX / lineWidth : 0.0f;
+                float rightFrac = lineWidth > 0.0f ? (gradientX + advance) / lineWidth : 1.0f;
+                uint32_t cc1 = c1, cc2 = c2, cc3 = c3, cc4 = c4;
+                if (needsLerp) {
+                    cc1 = (uint32_t) Color_lerp((int32_t) c1, (int32_t) c2, leftFrac);
+                    cc2 = (uint32_t) Color_lerp((int32_t) c1, (int32_t) c2, rightFrac);
+                    cc3 = (uint32_t) Color_lerp((int32_t) c4, (int32_t) c3, rightFrac);
+                    cc4 = (uint32_t) Color_lerp((int32_t) c4, (int32_t) c3, leftFrac);
+                }
+
+                bool drew = false;
+                if (glyph->sourceWidth != 0 && glyph->sourceHeight != 0) {
+                    SWTexture* tex;
+                    TexturePageItem* tpag;
+                    float u0, v0, u1, v1, localX0, localY0;
+                    if (swResolveGlyph(r, &fontState, glyph, cursorX, cursorY,
+                                       &tex, &tpag, &u0, &v0, &u1, &v1, &localX0, &localY0)) {
+                        float localX1 = localX0 + (float) glyph->sourceWidth;
+                        float localY1 = localY0 + (float) glyph->sourceHeight;
+                        float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
+                        swTransformLocal(&transform, localX0, localY0, &p0x, &p0y);
+                        swTransformLocal(&transform, localX1, localY0, &p1x, &p1y);
+                        swTransformLocal(&transform, localX1, localY1, &p2x, &p2y);
+                        swTransformLocal(&transform, localX0, localY1, &p3x, &p3y);
+                        swDrawTextureQuad(r, tex, u0, v0, u1, v1,
+                                          p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+                                          cc1, cc2, cc3, cc4, alphaByte, needsLerp);
+                        drew = true;
+                    }
+                }
+
+                cursorX += glyph->shift;
+                gradientX += glyph->shift;
+                if (drew && hasNext) {
+                    float kern = TextUtils_getKerningOffset(glyph, nextCh);
+                    cursorX += kern;
+                    gradientX += kern;
+                }
+            }
+
+            ch = nextCh;
+            hasCh = hasNext;
+        }
+
+        cursorY += lineStride;
+        if (textLen > lineEnd) lineStart = TextUtils_skipNewline(text, lineEnd, textLen);
+        else lineStart = lineEnd;
+    }
+}
+
+static void swDrawText(Renderer* renderer, const char* text, float x, float y,
+                       float xscale, float yscale, float angleDeg, float lineSeparation) {
+    swDrawTextInternal(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation,
+                       renderer->drawColor, renderer->drawColor, renderer->drawColor, renderer->drawColor,
+                       renderer->drawAlpha);
+}
+
+static void swDrawTextColor(Renderer* renderer, const char* text, float x, float y,
+                            float xscale, float yscale, float angleDeg,
+                            int32_t c1, int32_t c2, int32_t c3, int32_t c4,
+                            float alpha, float lineSeparation) {
+    swDrawTextInternal(renderer, text, x, y, xscale, yscale, angleDeg, lineSeparation,
+                       (uint32_t) c1, (uint32_t) c2, (uint32_t) c3, (uint32_t) c4, alpha);
+}
+
+// ===[ Tiling ]===
+
+static void swDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex,
+                              float originX, float originY, float x, float y,
+                              float xscale, float yscale, bool tileX, bool tileY,
+                              float roomW, float roomH, uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    TexturePageItem* tpag;
+    SWTexture* tex;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return;
+
+    float ax = swAbsf(xscale);
+    float ay = swAbsf(yscale);
+    float tileW = (float) tpag->boundingWidth * ax;
+    float tileH = (float) tpag->boundingHeight * ay;
+    if (tileW <= 0.0f || tileH <= 0.0f) return;
+
+    float startX, endX, startY, endY;
+    if (tileX) {
+        startX = fmodf(x - originX * ax, tileW);
+        if (startX > 0.0f) startX -= tileW;
+        endX = roomW;
+    } else {
+        startX = x - originX * ax;
+        endX = startX + tileW;
+    }
+    if (tileY) {
+        startY = fmodf(y - originY * ay, tileH);
+        if (startY > 0.0f) startY -= tileH;
+        endY = roomH;
+    } else {
+        startY = y - originY * ay;
+        endY = startY + tileH;
+    }
+    if (startX >= endX || startY >= endY) return;
+
+    float localX0 = (float) tpag->targetX - originX;
+    float localY0 = (float) tpag->targetY - originY;
+    float quadOffX = originX * ax + xscale * localX0;
+    float quadOffY = originY * ay + yscale * localY0;
+    float quadW = xscale * (float) tpag->targetWidth;
+    float quadH = yscale * (float) tpag->targetHeight;
+
+    float spanX = endX - startX;
+    float spanY = endY - startY;
+    if (spanX / tileW > 4096.0f || spanY / tileH > 4096.0f) {
+        if (!r->warnedTiledLimit) {
+            logWarn("SW: Tiled draw exceeds 4096 tiles, skipping\n");
+            r->warnedTiledLimit = true;
+        }
+        return;
+    }
+
+    int32_t tilesX = (int32_t)(spanX / tileW) + 1;
+    int32_t tilesY = (int32_t)(spanY / tileH) + 1;
+
+    for (int32_t iy = 0; iy < tilesY; iy++) {
+        float dy = startY + (float) iy * tileH;
+        if (dy >= endY) break;
+        for (int32_t ix = 0; ix < tilesX; ix++) {
+            float dx = startX + (float) ix * tileW;
+            if (dx >= endX) break;
+            float qx = dx + quadOffX;
+            float qy = dy + quadOffY;
+            swDrawTextureRectRaw(r, tex, tpag->sourceX, tpag->sourceY,
+                                 tpag->sourceWidth, tpag->sourceHeight,
+                                 qx, qy, quadW, quadH, color, alpha);
+        }
+    }
+}
+
+static void swDrawTiledPart(Renderer* renderer, int32_t tpagIndex,
+                            int32_t srcX, int32_t srcY, int32_t srcW, int32_t srcH,
+                            float dstX, float dstY, float dstW, float dstH,
+                            uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    TexturePageItem* tpag;
+    SWTexture* tex;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return;
+    if (srcW <= 0 || srcH <= 0 || dstW <= 0.0f || dstH <= 0.0f) return;
+
+    if (dstW / (float) srcW > 4096.0f || dstH / (float) srcH > 4096.0f) {
+        if (!r->warnedTiledLimit) {
+            logWarn("SW: Tiled part exceeds 4096 tiles, skipping\n");
+            r->warnedTiledLimit = true;
+        }
+        return;
+    }
+
+    for (float oy = 0.0f; oy < dstH; oy += (float) srcH) {
+        int32_t h = srcH;
+        if (oy + (float) h > dstH) h = (int32_t)(dstH - oy);
+        for (float ox = 0.0f; ox < dstW; ox += (float) srcW) {
+            int32_t w = srcW;
+            if (ox + (float) w > dstW) w = (int32_t)(dstW - ox);
+            swDrawTextureRectRaw(r, tex, srcX, srcY, w, h,
+                                 dstX + ox, dstY + oy, (float) w, (float) h, color, alpha);
+        }
+    }
+}
+
+// ===[ Surfaces ]===
+
+static void swComputeSurfaceScale(int32_t logicalW, int32_t logicalH,
+                                  int32_t* outW, int32_t* outH, float* outSx, float* outSy) {
+    if (logicalW < 1) logicalW = 1;
+    if (logicalH < 1) logicalH = 1;
+
+    float s = 1.0f;
+    if (logicalW > SW_RENDERER_WIDTH) s = (float) SW_RENDERER_WIDTH / (float) logicalW;
+    if ((float) logicalH * s > (float) SW_RENDERER_HEIGHT) s = (float) SW_RENDERER_HEIGHT / (float) logicalH;
+
+    int32_t w = (int32_t)((float) logicalW * s + 0.5f);
+    int32_t h = (int32_t)((float) logicalH * s + 0.5f);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (w > SW_RENDERER_WIDTH) w = SW_RENDERER_WIDTH;
+    if (h > SW_RENDERER_HEIGHT) h = SW_RENDERER_HEIGHT;
+
+    *outW = w;
+    *outH = h;
+    *outSx = (float) w / (float) logicalW;
+    *outSy = (float) h / (float) logicalH;
+}
+
+static void swTargetAlloc(SWTarget* t, int32_t logicalW, int32_t logicalH) {
+    int32_t w, h;
+    float sx, sy;
+    swComputeSurfaceScale(logicalW, logicalH, &w, &h, &sx, &sy);
+    t->logicalW = logicalW;
+    t->logicalH = logicalH;
+    t->w = w;
+    t->h = h;
+    t->sx = sx;
+    t->sy = sy;
+    t->rgb = (uint16_t*) calloc((size_t) w * (size_t) h, sizeof(uint16_t));
+    t->alpha = (uint8_t*) calloc((size_t) w * (size_t) h, 1);
+}
+
+static void swTargetFree(SWTarget* t) {
+    free(t->rgb);
+    free(t->alpha);
+    t->rgb = nullptr;
+    t->alpha = nullptr;
+    t->w = 0;
+    t->h = 0;
+}
+
+static int32_t swCreateSurface(Renderer* renderer, int32_t width, int32_t height) {
+    SWRenderer* r = swRenderer(renderer);
+    if (width <= 0 || height <= 0) return -1;
+
+    uint32_t id = UINT32_MAX;
+    for (uint32_t i = 0; i < r->surfaceCount; i++) {
+        if (!r->surfaces[i].used) { id = i; break; }
+    }
+    if (id == UINT32_MAX) {
+        id = r->surfaceCount;
+        r->surfaceCount++;
+        r->surfaces = (SWSurface*) realloc(r->surfaces, r->surfaceCount * sizeof(SWSurface));
+        memset(&r->surfaces[id], 0, sizeof(SWSurface));
+    }
+
+    SWSurface* s = &r->surfaces[id];
+    s->used = true;
+    swTargetAlloc(&s->target, width, height);
+    logInfo("SW: Created surface %u (%dx%d logical, %dx%d physical)\n",
+            id, width, height, s->target.w, s->target.h);
+    return (int32_t) id;
+}
+
+static bool swSurfaceExists(Renderer* renderer, int32_t surfaceID) {
+    SWRenderer* r = swRenderer(renderer);
+    return surfaceID >= 0 && (uint32_t) surfaceID < r->surfaceCount && r->surfaces[surfaceID].used;
+}
+
+static int32_t swEnsureApplicationSurface(Renderer* renderer, int32_t width, int32_t height) {
+    SWRenderer* r = swRenderer(renderer);
+    int32_t id = renderer->runner->applicationSurfaceId;
+    if (id < 0 || (uint32_t) id >= r->surfaceCount || !r->surfaces[id].used) {
+        id = swCreateSurface(renderer, width, height);
+        renderer->runner->applicationSurfaceId = id;
+        return id;
+    }
+    if (r->surfaces[id].target.logicalW != width || r->surfaces[id].target.logicalH != height) {
+        renderer->vtable->surfaceResize(renderer, id, width, height);
+    }
+    return id;
+}
+
+static void swSurfaceResize(Renderer* renderer, int32_t surfaceID, int32_t width, int32_t height) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID) || width <= 0 || height <= 0) return;
+    SWSurface* s = &r->surfaces[surfaceID];
+    if (s->target.logicalW == width && s->target.logicalH == height) return;
+
+    swTargetFree(&s->target);
+    swTargetAlloc(&s->target, width, height);
+    if (r->targetSurface == surfaceID) swSetClipFull(r, &s->target);
+    logInfo("SW: Resized surface %d to %dx%d (%dx%d physical)\n",
+            surfaceID, width, height, s->target.w, s->target.h);
+}
+
+static void swSurfaceFree(Renderer* renderer, int32_t surfaceID) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID)) return;
+    if (surfaceID == renderer->runner->applicationSurfaceId) return;
+
+    SWSurface* s = &r->surfaces[surfaceID];
+    swTargetFree(&s->target);
+    s->used = false;
+    if (r->targetSurface == surfaceID) {
+        r->targetSurface = -1;
+        swSetClipFull(r, &r->host);
+    }
+    logInfo("SW: Freed surface %d\n", surfaceID);
+}
+
+static float swGetSurfaceWidth(Renderer* renderer, int32_t surfaceID) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID)) return 0.0f;
+    return (float) r->surfaces[surfaceID].target.logicalW;
+}
+
+static float swGetSurfaceHeight(Renderer* renderer, int32_t surfaceID) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID)) return 0.0f;
+    return (float) r->surfaces[surfaceID].target.logicalH;
+}
+
+static bool swSetRenderTarget(Renderer* renderer, int32_t surfaceID, bool implicitApplicationSurface) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID)) return false;
+
+    int32_t viewCurrent = 0;
+    if (renderer->runner->viewsEnabled) viewCurrent = renderer->runner->viewCurrent;
+    RuntimeView* view = &renderer->runner->views[viewCurrent];
+    renderer->cameraCurrent = view->cameraId;
+    GMLCamera* camera = Runner_getCameraById(renderer->runner, renderer->cameraCurrent);
+    if (!camera) return false;
+
+    r->targetSurface = surfaceID;
+    SWSurface* s = &r->surfaces[surfaceID];
+
+    if (surfaceID == renderer->runner->applicationSurfaceId && implicitApplicationSurface) {
+        r->base.CPortX = renderer->CPortX;
+        r->base.CPortY = renderer->CPortY;
+        r->base.CPortW = renderer->CPortW;
+        r->base.CPortH = renderer->CPortH;
+        swApplyProjection((Renderer*) r, &camera->viewMatrix, &camera->projectionMatrix);
+        swSetClipToPort(r, &s->target);
+        return true;
+    }
+
+    if (surfaceID == view->surfaceId) {
+        r->base.CPortX = 0;
+        r->base.CPortY = 0;
+        r->base.CPortW = s->target.logicalW;
+        r->base.CPortH = s->target.logicalH;
+        swApplyProjection((Renderer*) r, &camera->viewMatrix, &camera->projectionMatrix);
+        swSetClipFull(r, &s->target);
+        return true;
+    }
+
+    renderer->cameraCurrent = SURFACE_CAMERA;
+    GMLCamera* surfaceCam = &renderer->runner->surfaceCamera;
+    surfaceCam->allocated = true;
+    surfaceCam->viewX = 0.0f;
+    surfaceCam->viewY = 0.0f;
+    surfaceCam->viewWidth = (float) s->target.logicalW;
+    surfaceCam->viewHeight = (float) s->target.logicalH;
+    surfaceCam->borderX = 0;
+    surfaceCam->borderY = 0;
+    surfaceCam->speedX = 0;
+    surfaceCam->speedY = 0;
+    surfaceCam->objectId = -1;
+    surfaceCam->viewAngle = 0;
+    Runner_updateCameraViewSimple(surfaceCam);
+
+    r->base.CPortX = 0;
+    r->base.CPortY = 0;
+    r->base.CPortW = s->target.logicalW;
+    r->base.CPortH = s->target.logicalH;
+    swApplyProjection((Renderer*) r, &surfaceCam->viewMatrix, &surfaceCam->projectionMatrix);
+    swSetClipFull(r, &s->target);
+    return true;
+}
+
+static void swDrawSurface(Renderer* renderer, int32_t surfaceID,
+                          int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight,
+                          float x, float y, float xscale, float yscale, float angleDeg,
+                          uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID)) return;
+    SWSurface* s = &r->surfaces[surfaceID];
+    if (!s->target.rgb) return;
+
+    if (srcWidth < 0) {
+        srcLeft = 0;
+        srcTop = 0;
+        srcWidth = s->target.logicalW;
+        srcHeight = s->target.logicalH;
+    }
+    if (srcWidth <= 0 || srcHeight <= 0) return;
+
+    float u0 = (float) srcLeft * s->target.sx;
+    float v0 = (float) srcTop * s->target.sy;
+    float u1 = (float) (srcLeft + srcWidth) * s->target.sx;
+    float v1 = (float) (srcTop + srcHeight) * s->target.sy;
+
+    float localX1 = (float) srcWidth;
+    float localY1 = (float) srcHeight;
+    float angleRad = -angleDeg * ((float) M_PI / 180.0f);
+    float c = cosf(angleRad);
+    float sn = sinf(angleRad);
+
+    float p0x = x;
+    float p0y = y;
+    float p1x = x + c * localX1 * xscale;
+    float p1y = y + sn * localX1 * xscale;
+    float p2x = x + c * localX1 * xscale - sn * localY1 * yscale;
+    float p2y = y + sn * localX1 * xscale + c * localY1 * yscale;
+    float p3x = x - sn * localY1 * yscale;
+    float p3y = y + c * localY1 * yscale;
+
+    SWTexture tex;
+    memset(&tex, 0, sizeof(tex));
+    tex.rgb = s->target.rgb;
+    tex.alpha = s->target.alpha;
+    tex.w = s->target.w;
+    tex.h = s->target.h;
+
+    swDrawTextureQuad(r, &tex, u0, v0, u1, v1,
+                      p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
+                      color, color, color, color, swAlphaByte(alpha), false);
+}
+
+static void swDrawSurfaceTiled(Renderer* renderer, int32_t surfaceID,
+                               float x, float y, float xscale, float yscale,
+                               float roomW, float roomH, uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!swSurfaceExists(renderer, surfaceID)) return;
+    SWSurface* s = &r->surfaces[surfaceID];
+    if (!s->target.rgb) return;
+
+    float tileW = (float) s->target.logicalW * swAbsf(xscale);
+    float tileH = (float) s->target.logicalH * swAbsf(yscale);
+    if (tileW <= 0.0f || tileH <= 0.0f) return;
+
+    for (float dy = 0.0f; dy < roomH; dy += tileH) {
+        for (float dx = 0.0f; dx < roomW; dx += tileW) {
+            swDrawSurface(renderer, surfaceID, 0, 0, s->target.logicalW, s->target.logicalH,
+                          x + dx, y + dy, xscale, yscale, 0.0f, color, alpha);
+        }
+    }
+    (void) r;
+}
+
+static void swSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY,
+                          int32_t srcSurfaceID, int32_t srcX, int32_t srcY,
+                          int32_t srcW, int32_t srcH, bool part) {
+    if (!swSurfaceExists(renderer, destSurfaceID) || !swSurfaceExists(renderer, srcSurfaceID)) return;
+    SWRenderer* r = swRenderer(renderer);
+    SWSurface* dst = &r->surfaces[destSurfaceID];
+    SWSurface* src = &r->surfaces[srcSurfaceID];
+    if (!dst->target.rgb || !src->target.rgb) return;
+
+    int32_t sx = part ? srcX : 0;
+    int32_t sy = part ? srcY : 0;
+    int32_t sw = part ? srcW : src->target.logicalW;
+    int32_t sh = part ? srcH : src->target.logicalH;
+    if (sw <= 0 || sh <= 0) return;
+
+    for (int32_t oy = 0; oy < sh; oy++) {
+        int32_t py = (int32_t)(((float)(sy + oy) + 0.5f) * src->target.sy);
+        if (py < 0 || py >= src->target.h) continue;
+        int32_t dy = (int32_t)(((float)(destY + oy) + 0.5f) * dst->target.sy);
+        if (dy < 0 || dy >= dst->target.h) continue;
+        for (int32_t ox = 0; ox < sw; ox++) {
+            int32_t px = (int32_t)(((float)(sx + ox) + 0.5f) * src->target.sx);
+            int32_t dx = (int32_t)(((float)(destX + ox) + 0.5f) * dst->target.sx);
+            if (px < 0 || px >= src->target.w || dx < 0 || dx >= dst->target.w) continue;
+
+            int32_t si = py * src->target.w + px;
+            int32_t di = dy * dst->target.w + dx;
+            dst->target.rgb[di] = src->target.rgb[si];
+            if (dst->target.alpha) {
+                dst->target.alpha[di] = src->target.alpha ? src->target.alpha[si] : 255;
+            }
+        }
+    }
+}
+
+static bool swSurfaceGetPixels(Renderer* renderer, int32_t surfaceID, uint8_t* outRGBA) {
+    if (!swSurfaceExists(renderer, surfaceID) || !outRGBA) return false;
+    SWRenderer* r = swRenderer(renderer);
+    SWSurface* s = &r->surfaces[surfaceID];
+    if (!s->target.rgb) {
+        if (!r->warnedSurfacePixels) {
+            logWarn("SW: surface_get_pixels is not supported for empty surfaces\n");
+            r->warnedSurfacePixels = true;
+        }
+        return false;
+    }
+
+    int32_t outW = s->target.logicalW;
+    int32_t outH = s->target.logicalH;
+    for (int32_t y = 0; y < outH; y++) {
+        int32_t py = (int32_t)(((float) y + 0.5f) * s->target.sy);
+        if (py < 0) py = 0; else if (py >= s->target.h) py = s->target.h - 1;
+        for (int32_t x = 0; x < outW; x++) {
+            int32_t px = (int32_t)(((float) x + 0.5f) * s->target.sx);
+            if (px < 0) px = 0; else if (px >= s->target.w) px = s->target.w - 1;
+            int32_t idx = py * s->target.w + px;
+            uint16_t c = s->target.rgb[idx];
+            uint8_t a = s->target.alpha ? s->target.alpha[idx] : 255;
+            uint8_t* p = outRGBA + ((size_t) y * (size_t) outW + (size_t) x) * 4u;
+            p[0] = (uint8_t)((((c >> 11) & 31) * 255 + 15) / 31);
+            p[1] = (uint8_t)((((c >> 5) & 63) * 255 + 31) / 63);
+            p[2] = (uint8_t)(((c & 31) * 255 + 15) / 31);
+            p[3] = a;
+        }
+    }
+    return true;
+}
+
+// ===[ Frame / pass handling ]===
+
+static void swBeginFrame(Renderer* renderer, int32_t gameW, int32_t gameH, int32_t windowW, int32_t windowH) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r->droppedMappedTextures && r->base.dataWin) {
+        swDropAllTextureBlobs(r);
+        r->droppedMappedTextures = true;
+    }
+    r->gameW = gameW > 0 ? gameW : SW_RENDERER_WIDTH;
+    r->gameH = gameH > 0 ? gameH : SW_RENDERER_HEIGHT;
+    r->windowW = windowW > 0 ? windowW : SW_RENDERER_WIDTH;
+    r->windowH = windowH > 0 ? windowH : SW_RENDERER_HEIGHT;
+
+    r->host.logicalW = r->gameW;
+    r->host.logicalH = r->gameH;
+    r->host.w = SW_RENDERER_WIDTH;
+    r->host.h = SW_RENDERER_HEIGHT;
+    r->host.sx = (float) SW_RENDERER_WIDTH / (float) r->gameW;
+    r->host.sy = (float) SW_RENDERER_HEIGHT / (float) r->gameH;
+
+    int32_t appId = renderer->runner->applicationSurfaceId;
+    if (appId >= 0 && (uint32_t) appId < r->surfaceCount && r->surfaces[appId].used) {
+        r->targetSurface = appId;
+        SWTarget* t = &r->surfaces[appId].target;
+        r->base.CPortX = 0;
+        r->base.CPortY = 0;
+        r->base.CPortW = t->logicalW;
+        r->base.CPortH = t->logicalH;
+        swSetClipToPort(r, t);
+    } else {
+        r->targetSurface = -1;
+        r->base.CPortX = 0;
+        r->base.CPortY = 0;
+        r->base.CPortW = r->gameW;
+        r->base.CPortH = r->gameH;
+        swSetClipToPort(r, &r->host);
+    }
+}
+
+static void swEndFrameInit(Renderer* renderer) {
+    SWRenderer* r = swRenderer(renderer);
+    if (renderer->runner->usingAppSurface && !renderer->runner->appSurfaceAutoDraw) {
+        r->targetSurface = -1;
+        r->base.CPortX = 0;
+        r->base.CPortY = 0;
+        r->base.CPortW = r->windowW;
+        r->base.CPortH = r->windowH;
+        swSetClipFull(r, &r->host);
+    }
+}
+
+static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
+    if (!s->target.rgb) return;
+
+    int32_t logW = s->target.logicalW > 0 ? s->target.logicalW : r->gameW;
+    int32_t logH = s->target.logicalH > 0 ? s->target.logicalH : r->gameH;
+
+    int32_t effW, effH;
+    if ((logW * SW_RENDERER_HEIGHT) / logH < SW_RENDERER_WIDTH) {
+        effW = logW * SW_RENDERER_HEIGHT / logH;
+        effH = SW_RENDERER_HEIGHT;
+    } else {
+        effW = SW_RENDERER_WIDTH;
+        effH = logH * SW_RENDERER_WIDTH / logW;
+    }
+    if (effW < 1) effW = 1;
+    if (effH < 1) effH = 1;
+    int32_t startX = (SW_RENDERER_WIDTH - effW) / 2;
+    int32_t startY = (SW_RENDERER_HEIGHT - effH) / 2;
+
+    for (int32_t y = 0; y < effH; y++) {
+        int32_t sy = y * s->target.h / effH;
+        if (sy >= s->target.h) sy = s->target.h - 1;
+        int32_t dy = startY + y;
+        for (int32_t x = 0; x < effW; x++) {
+            int32_t sx = x * s->target.w / effW;
+            if (sx >= s->target.w) sx = s->target.w - 1;
+            int32_t si = sy * s->target.w + sx;
+            int32_t di = dy * r->host.w + startX + x;
+            r->host.rgb[di] = s->target.rgb[si];
+            if (r->host.alpha) r->host.alpha[di] = 255;
+        }
+    }
+}
+
+static void swEndFrameEnd(Renderer* renderer) {
+    SWRenderer* r = swRenderer(renderer);
+    if (renderer->runner->usingAppSurface && !renderer->runner->appSurfaceAutoDraw) return;
+
+    int32_t appId = renderer->runner->applicationSurfaceId;
+    if (appId < 0 || (uint32_t) appId >= r->surfaceCount || !r->surfaces[appId].used) return;
+    swBlitSurfaceToHost(r, &r->surfaces[appId]);
+}
+
+static void swBeginView(Renderer* renderer, MAYBE_UNUSED int32_t viewX, MAYBE_UNUSED int32_t viewY,
+                        MAYBE_UNUSED int32_t viewW, MAYBE_UNUSED int32_t viewH,
+                        int32_t portX, int32_t portY, int32_t portW, int32_t portH,
+                        MAYBE_UNUSED float viewAngle) {
+    SWRenderer* r = swRenderer(renderer);
+    r->base.CPortX = portX;
+    r->base.CPortY = portY;
+    r->base.CPortW = portW;
+    r->base.CPortH = portH;
+
+    int32_t viewCurrent = 0;
+    if (renderer->runner->viewsEnabled) viewCurrent = renderer->runner->viewCurrent;
+    RuntimeView* view = &renderer->runner->views[viewCurrent];
+    renderer->cameraCurrent = view->cameraId;
+    GMLCamera* camera = Runner_getCameraById(renderer->runner, renderer->cameraCurrent);
+    if (camera) swApplyProjection((Renderer*) r, &camera->viewMatrix, &camera->projectionMatrix);
+    swSetClipToPort(r, swCurrentTarget(r));
+}
+
+static void swEndView(Renderer* renderer) {
+    SWRenderer* r = swRenderer(renderer);
+    swSetClipFull(r, swCurrentTarget(r));
+}
+
+static void swBeginGUI(Renderer* renderer, int32_t guiW, int32_t guiH,
+                       int32_t portX, int32_t portY, int32_t portW, int32_t portH,
+                       int32_t targetSurfaceId) {
+    SWRenderer* r = swRenderer(renderer);
+    if (targetSurfaceId == RENDER_TARGET_HOST_FRAMEBUFFER) {
+        r->targetSurface = -1;
+    } else if (swSurfaceExists(renderer, targetSurfaceId)) {
+        r->targetSurface = targetSurfaceId;
+    } else {
+        r->targetSurface = -1;
+    }
+
+    r->base.CPortX = portX;
+    r->base.CPortY = portY;
+    r->base.CPortW = portW;
+    r->base.CPortH = portH;
+    swSetGuiProjectionInternal(r, guiW, guiH);
+    swSetClipToPort(r, swCurrentTarget(r));
+}
+
+static void swSetGuiProjection(Renderer* renderer, int32_t guiW, int32_t guiH,
+                               MAYBE_UNUSED int32_t portW, MAYBE_UNUSED int32_t portH,
+                               MAYBE_UNUSED bool renderingToUserSurface) {
+    SWRenderer* r = swRenderer(renderer);
+    // Surfaces are stored top-down in software, so unlike GL there is no flip
+    // needed when rendering GUI coordinates into a user surface.
+    swSetGuiProjectionInternal(r, guiW, guiH);
+}
+
+static void swEndGUI(Renderer* renderer) {
+    SWRenderer* r = swRenderer(renderer);
+    swSetClipFull(r, swCurrentTarget(r));
+}
+
+static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb) return;
+
+    uint16_t c = swRGB565FromBGR(color);
+    uint8_t a = swAlphaByte(alpha);
+    size_t count = (size_t) t->w * (size_t) t->h;
+    for (size_t i = 0; i < count; i++) t->rgb[i] = c;
+    if (t->alpha) memset(t->alpha, a, count);
+}
+
+static void swFlush(Renderer* renderer) {
+    (void) renderer;
+}
+
+// ===[ GPU state ]===
+
+static BlendFactors swGpuGetBlendFactors(Renderer* renderer) {
+    return renderer->blendFactors;
+}
+
+static int32_t swGpuGetBlendMode(Renderer* renderer) {
+    return ((SWRenderer*) renderer)->blendMode;
+}
+
+static void swGpuSetBlendMode(Renderer* renderer, int32_t mode) {
+    SWRenderer* r = swRenderer(renderer);
+    r->blendMode = mode;
+    switch (mode) {
+        case bm_add:
+            renderer->blendFactors.src = bm_src_alpha;
+            renderer->blendFactors.dst = bm_one;
+            break;
+        case bm_max:
+            renderer->blendFactors.src = bm_src_alpha;
+            renderer->blendFactors.dst = bm_one;
+            break;
+        case bm_min:
+            renderer->blendFactors.src = bm_src_alpha;
+            renderer->blendFactors.dst = bm_one;
+            break;
+        default:
+            renderer->blendFactors.src = bm_src_alpha;
+            renderer->blendFactors.dst = bm_inv_src_alpha;
+            break;
+    }
+    renderer->blendFactors.srcAlpha = renderer->blendFactors.src;
+    renderer->blendFactors.dstAlpha = renderer->blendFactors.dst;
+}
+
+static void swGpuSetBlendModeExt(Renderer* renderer, int32_t sfactor, int32_t dfactor,
+                                 int32_t sfactor_alpha, int32_t dfactor_alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    renderer->blendFactors.src = sfactor;
+    renderer->blendFactors.dst = dfactor;
+    renderer->blendFactors.srcAlpha = sfactor_alpha;
+    renderer->blendFactors.dstAlpha = dfactor_alpha;
+    if (!r->warnedBlendExt) {
+        logWarn("SW: Custom blend factors are approximated\n");
+        r->warnedBlendExt = true;
+    }
+    r->blendMode = bm_complex;
+}
+
+static void swGpuSetBlendEnable(Renderer* renderer, bool enable) {
+    ((SWRenderer*) renderer)->blendEnabled = enable;
+}
+
+static bool swGpuGetBlendEnable(Renderer* renderer) {
+    return ((SWRenderer*) renderer)->blendEnabled;
+}
+
+static void swGpuSetAlphaTestEnable(Renderer* renderer, bool enable) {
+    ((SWRenderer*) renderer)->alphaTestEnabled = enable;
+}
+
+static void swGpuSetAlphaTestRef(Renderer* renderer, uint8_t ref) {
+    ((SWRenderer*) renderer)->alphaTestRef = ref;
+}
+
+static void swGpuSetColorWriteEnable(Renderer* renderer, bool red, bool green, bool blue, bool alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    r->colorWriteR = red;
+    r->colorWriteG = green;
+    r->colorWriteB = blue;
+    r->colorWriteA = alpha;
+    if (!red && !green && !blue && !alpha && !r->warnedColorWrite) {
+        logWarn("SW: Color writes disabled\n");
+        r->warnedColorWrite = true;
+    }
+}
+
+static void swGpuGetColorWriteEnable(Renderer* renderer, bool* red, bool* green, bool* blue, bool* alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    *red = r->colorWriteR;
+    *green = r->colorWriteG;
+    *blue = r->colorWriteB;
+    *alpha = r->colorWriteA;
+}
+
+static void swGpuSetFog(Renderer* renderer, bool enable, uint32_t color) {
+    SWRenderer* r = swRenderer(renderer);
+    r->fogEnabled = enable;
+    r->fogColor = color;
+    r->fogRGB = swRGB565FromBGR(color);
+    if (enable && !r->warnedFog) {
+        logWarn("SW: Fog replaces RGB output (approximated)\n");
+        r->warnedFog = true;
+    }
+}
+
+static void swGpuSetShader(Renderer* renderer, int32_t shaderIndex) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r->warnedShader) {
+        logWarn("SW: Shaders are not supported; using fixed-function blending\n");
+        r->warnedShader = true;
+    }
+    renderer->currentShader = shaderIndex;
+}
+
+static void swGpuResetShader(Renderer* renderer) {
+    renderer->currentShader = -1;
+}
+
+static int32_t swShaderGetUniform(Renderer* renderer, int32_t shaderIndex, char* uniform) {
+    (void) renderer; (void) shaderIndex; (void) uniform;
+    return -1;
+}
+
+static int32_t swShaderGetSamplerIndex(Renderer* renderer, int32_t shaderIndex, char* uniform) {
+    (void) renderer; (void) shaderIndex; (void) uniform;
+    return -1;
+}
+
+static void swShaderSetUniformF(Renderer* renderer, int32_t handle, int32_t count,
+                                float v1, float v2, float v3, float v4) {
+    (void) renderer; (void) handle; (void) count; (void) v1; (void) v2; (void) v3; (void) v4;
+}
+
+static void swShaderSetUniformFArray(Renderer* renderer, int32_t handle, float* values, uint32_t count) {
+    (void) renderer; (void) handle; (void) values; (void) count;
+}
+
+static void swShaderSetUniformI(Renderer* renderer, int32_t handle, int32_t count,
+                                int32_t v1, int32_t v2, int32_t v3, int32_t v4) {
+    (void) renderer; (void) handle; (void) count; (void) v1; (void) v2; (void) v3; (void) v4;
+}
+
+static bool swShaderIsCompiled(Renderer* renderer, int32_t shader) {
+    (void) renderer; (void) shader;
+    return false;
+}
+
+static bool swShadersSupported(void) {
+    return false;
+}
+
+static uint32_t swSpriteGetTexture(Renderer* renderer, int32_t tpagIndex) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r->warnedTextureHandle) {
+        logWarn("SW: Texture handles are not supported\n");
+        r->warnedTextureHandle = true;
+    }
+    DataWin* dw = renderer->dataWin;
+    if (0 > tpagIndex || (uint32_t) tpagIndex >= dw->tpag.count) return 0;
+    return (uint32_t)(tpagIndex + 1);
+}
+
+static uint32_t swSurfaceGetTexture(Renderer* renderer, int32_t surfaceID) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r->warnedTextureHandle) {
+        logWarn("SW: Surface texture handles are not supported\n");
+        r->warnedTextureHandle = true;
+    }
+    (void) surfaceID;
+    return 0;
+}
+
+static float swTextureGetTexelWidth(Renderer* renderer, uint32_t texID) {
+    (void) renderer; (void) texID;
+    return 1.0f;
+}
+
+static float swTextureGetTexelHeight(Renderer* renderer, uint32_t texID) {
+    (void) renderer; (void) texID;
+    return 1.0f;
+}
+
+static bool swTextureGetUVs(Renderer* renderer, uint32_t texID, float* outUVs) {
+    (void) renderer; (void) texID; (void) outUVs;
+    return false;
+}
+
+static void swTextureSetStage(Renderer* renderer, int32_t slot, uint32_t texID) {
+    (void) renderer; (void) slot; (void) texID;
+}
+
+static void swSetMatrix(Renderer* renderer, int32_t matrixType, Matrix4f matrix) {
+    SWRenderer* r = swRenderer(renderer);
+    if (0 > matrixType || matrixType >= MATRICES_MAX) return;
+    renderer->gmlMatrices[matrixType] = matrix;
+
+    Matrix4f world = renderer->gmlMatrices[MATRIX_WORLD];
+    Matrix4f view = renderer->gmlMatrices[MATRIX_VIEW];
+    Matrix4f projection = renderer->gmlMatrices[MATRIX_PROJECTION];
+    Matrix4f worldView;
+    Matrix4f_multiply(&worldView, &view, &world);
+    Matrix4f worldViewProjection;
+    Matrix4f_multiply(&worldViewProjection, &projection, &worldView);
+    renderer->gmlMatrices[MATRIX_WORLD_VIEW] = worldView;
+    renderer->gmlMatrices[MATRIX_WORLD_VIEW_PROJECTION] = worldViewProjection;
+    r->wvp = worldViewProjection;
+    r->wvpValid = true;
+    swRecomputeTransform(r);
+}
+
+// ===[ Unsupported ]===
+
+static int32_t swCreateSpriteFromSurface(Renderer* renderer, int32_t surfaceID,
+                                         int32_t x, int32_t y, int32_t w, int32_t h,
+                                         bool removeback, bool smooth, int32_t xorig, int32_t yorig) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r->warnedCreateSprite) {
+        logWarn("SW: sprite_create_from_surface is not supported\n");
+        r->warnedCreateSprite = true;
+    }
+    (void) surfaceID; (void) x; (void) y; (void) w; (void) h;
+    (void) removeback; (void) smooth; (void) xorig; (void) yorig;
+    return -1;
+}
+
+static void swDeleteSprite(Renderer* renderer, int32_t spriteIndex) {
+    (void) renderer;
+    (void) spriteIndex;
+}
+
+// ===[ Init / destroy ]===
+
+static void swInit(Renderer* renderer, DataWin* dataWin) {
+    SWRenderer* r = swRenderer(renderer);
+    renderer->dataWin = dataWin;
+
+    // The renderer's matrix stack starts at identity; the projection pass
+    // composes view/projection on top of the world matrix.
+    for (int32_t i = 0; i < MATRICES_MAX; i++) Matrix4f_identity(&renderer->gmlMatrices[i]);
+    Matrix4f_identity(&r->wvp);
+
+    r->host.w = SW_RENDERER_WIDTH;
+    r->host.h = SW_RENDERER_HEIGHT;
+    r->host.logicalW = SW_RENDERER_WIDTH;
+    r->host.logicalH = SW_RENDERER_HEIGHT;
+    r->host.sx = 1.0f;
+    r->host.sy = 1.0f;
+    r->host.rgb = (uint16_t*) calloc((size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT, sizeof(uint16_t));
+    r->host.alpha = (uint8_t*) calloc((size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT, 1);
+    if (!r->host.rgb || !r->host.alpha) {
+        logError("SW: Failed to allocate the framebuffer\n");
+    }
+
+    r->textureCount = dataWin->txtr.count;
+    r->textures = (SWTexture*) calloc(r->textureCount ? r->textureCount : 1u, sizeof(SWTexture));
+    r->textureBytes = 0;
+    r->useCounter = 0;
+    r->wvpValid = false;
+    r->targetSurface = -1;
+    r->clipX0 = 0;
+    r->clipY0 = 0;
+    r->clipX1 = SW_RENDERER_WIDTH;
+    r->clipY1 = SW_RENDERER_HEIGHT;
+
+    r->gameW = SW_RENDERER_WIDTH;
+    r->gameH = SW_RENDERER_HEIGHT;
+    r->windowW = SW_RENDERER_WIDTH;
+    r->windowH = SW_RENDERER_HEIGHT;
+
+    r->blendMode = bm_normal;
+    r->blendEnabled = true;
+    r->alphaTestEnabled = false;
+    r->alphaTestRef = 0;
+    r->colorWriteR = true;
+    r->colorWriteG = true;
+    r->colorWriteB = true;
+    r->colorWriteA = true;
+    r->fogEnabled = false;
+    r->fogColor = 0;
+    r->fogRGB = 0;
+
+    logInfo("SW: Renderer initialized (%dx%d RGB565, %u texture pages)\n",
+            SW_RENDERER_WIDTH, SW_RENDERER_HEIGHT, r->textureCount);
+}
+
+static void swDestroy(Renderer* renderer) {
+    SWRenderer* r = swRenderer(renderer);
+    if (r->textures) {
+        for (uint32_t i = 0; i < r->textureCount; i++) swEvictTexture(r, i);
+        free(r->textures);
+    }
+    if (r->surfaces) {
+        for (uint32_t i = 0; i < r->surfaceCount; i++) {
+            if (r->surfaces[i].used) swTargetFree(&r->surfaces[i].target);
+        }
+        free(r->surfaces);
+    }
+    free(r->host.rgb);
+    free(r->host.alpha);
+    free(r);
+}
+
+// ===[ Vtable ]===
+
+static RendererVtable swVtable;
+
+Renderer* SWRenderer_create(void) {
+    SWRenderer* r = (SWRenderer*) calloc(1, sizeof(SWRenderer));
+    if (!r) return nullptr;
+
+    r->base.vtable = &swVtable;
+    swVtable.init = swInit;
+    swVtable.destroy = swDestroy;
+    swVtable.beginFrame = swBeginFrame;
+    swVtable.endFrameInit = swEndFrameInit;
+    swVtable.endFrameEnd = swEndFrameEnd;
+    swVtable.beginView = swBeginView;
+    swVtable.endView = swEndView;
+    swVtable.applyProjection = swApplyProjection;
+    swVtable.beginGUI = swBeginGUI;
+    swVtable.setGuiProjection = swSetGuiProjection;
+    swVtable.endGUI = swEndGUI;
+    swVtable.drawSprite = swDrawSprite;
+    swVtable.drawSpritePart = swDrawSpritePart;
+    swVtable.drawSpritePos = swDrawSpritePos;
+    swVtable.drawRectangle = swDrawRectangle;
+    swVtable.drawRectangleColor = swDrawRectangleColor;
+    swVtable.drawLine = swDrawLine;
+    swVtable.drawLineColor = swDrawLineColor;
+    swVtable.drawTriangle = swDrawTriangle;
+    swVtable.drawText = swDrawText;
+    swVtable.drawTextColor = swDrawTextColor;
+    swVtable.flush = swFlush;
+    swVtable.clearScreen = swClearScreen;
+    swVtable.createSpriteFromSurface = swCreateSpriteFromSurface;
+    swVtable.deleteSprite = swDeleteSprite;
+    swVtable.gpuGetBlendFactors = swGpuGetBlendFactors;
+    swVtable.gpuGetBlendMode = swGpuGetBlendMode;
+    swVtable.gpuSetBlendMode = swGpuSetBlendMode;
+    swVtable.gpuSetBlendModeExt = swGpuSetBlendModeExt;
+    swVtable.gpuSetBlendEnable = swGpuSetBlendEnable;
+    swVtable.gpuGetBlendEnable = swGpuGetBlendEnable;
+    swVtable.gpuSetAlphaTestEnable = swGpuSetAlphaTestEnable;
+    swVtable.gpuSetAlphaTestRef = swGpuSetAlphaTestRef;
+    swVtable.gpuSetColorWriteEnable = swGpuSetColorWriteEnable;
+    swVtable.gpuGetColorWriteEnable = swGpuGetColorWriteEnable;
+    swVtable.gpuSetFog = swGpuSetFog;
+    swVtable.drawTile = nullptr;
+    swVtable.drawSpriteTiled = swDrawSpriteTiled;
+    swVtable.createSurface = swCreateSurface;
+    swVtable.surfaceExists = swSurfaceExists;
+    swVtable.setRenderTarget = swSetRenderTarget;
+    swVtable.ensureApplicationSurface = swEnsureApplicationSurface;
+    swVtable.surfaceCopy = swSurfaceCopy;
+    swVtable.surfaceGetPixels = swSurfaceGetPixels;
+    swVtable.getSurfaceWidth = swGetSurfaceWidth;
+    swVtable.getSurfaceHeight = swGetSurfaceHeight;
+    swVtable.drawSurface = swDrawSurface;
+    swVtable.drawSurfaceTiled = swDrawSurfaceTiled;
+    swVtable.surfaceResize = swSurfaceResize;
+    swVtable.surfaceFree = swSurfaceFree;
+    swVtable.drawTiledPart = swDrawTiledPart;
+    swVtable.gpuSetShader = swGpuSetShader;
+    swVtable.gpuResetShader = swGpuResetShader;
+    swVtable.shaderGetUniform = swShaderGetUniform;
+    swVtable.shaderGetSamplerIndex = swShaderGetSamplerIndex;
+    swVtable.shaderSetUniformF = swShaderSetUniformF;
+    swVtable.shaderSetUniformFArray = swShaderSetUniformFArray;
+    swVtable.shaderSetUniformI = swShaderSetUniformI;
+    swVtable.spriteGetTexture = swSpriteGetTexture;
+    swVtable.surfaceGetTexture = swSurfaceGetTexture;
+    swVtable.textureGetTexelWidth = swTextureGetTexelWidth;
+    swVtable.textureGetTexelHeight = swTextureGetTexelHeight;
+    swVtable.textureGetUVs = swTextureGetUVs;
+    swVtable.textureSetStage = swTextureSetStage;
+    swVtable.shaderIsCompiled = swShaderIsCompiled;
+    swVtable.shadersSupported = swShadersSupported;
+    swVtable.setMatrix = swSetMatrix;
+
+    r->base.drawColor = 0xFFFFFF;
+    r->base.drawAlpha = 1.0f;
+    r->base.drawFont = -1;
+    r->base.drawHalign = 0;
+    r->base.drawValign = 0;
+    r->base.circlePrecision = 24;
+    r->base.currentShader = -1;
+    r->base.cameraCurrent = 0;
+    r->base.blendFactors.src = bm_src_alpha;
+    r->base.blendFactors.dst = bm_inv_src_alpha;
+    r->base.blendFactors.srcAlpha = bm_src_alpha;
+    r->base.blendFactors.dstAlpha = bm_inv_src_alpha;
+    return (Renderer*) r;
+}
+
+void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r || !r->host.rgb) return;
+    uint16_t c = swRGB565FromBGR(color);
+    size_t count = (size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT;
+    for (size_t i = 0; i < count; i++) r->host.rgb[i] = c;
+    if (r->host.alpha) memset(r->host.alpha, 255, count);
+}
+
+const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight) {
+    SWRenderer* r = swRenderer(renderer);
+    if (!r || !r->host.rgb) return nullptr;
+    if (outWidth) *outWidth = SW_RENDERER_WIDTH;
+    if (outHeight) *outHeight = SW_RENDERER_HEIGHT;
+    return r->host.rgb;
+}

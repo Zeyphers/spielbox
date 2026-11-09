@@ -1,0 +1,428 @@
+/***************************************************************************
+ * GNU General Public License (version 2+)
+ *
+ * Undertale on PodBox: the game loop. This file sees Cinnamon's headers
+ * only; the thread, LCD, buttons, clock and heap arrive through
+ * ut_engine.h. It is compiled into the localised Cinnamon object, so its
+ * exit() and abort() are the game's, not the firmware's.
+ ****************************************************************************/
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* rvalue.h formats int32_t with %d, which is right where int32_t is int and
+ * a -Wformat warning on ARM. The imported headers are not ours to fix. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat"
+#include "data_win.h"
+#include "file_system.h"
+#include "log.h"
+#include "noop_audio_system.h"
+#include "runner.h"
+#include "runner_gamepad.h"
+#include "runner_keyboard.h"
+#include "runner_mouse.h"
+#include "sw_renderer.h"
+#include "utils.h"
+#include "vm.h"
+#pragma GCC diagnostic pop
+
+#include "ut_engine.h"
+#include "ut_input.h"
+#ifdef SIMULATOR
+#include "ut_harness.h"
+#endif
+
+FileSystem *ut_file_system_create(const char *data_dir, const char *save_dir);
+void ut_file_system_destroy(FileSystem *fs);
+
+/* The loader gives up by longjmp'ing here, so a bad data file returns to the
+ * Games list instead of taking the player with it. */
+static jmp_buf s_abort;
+static int s_abort_ready;
+
+void exit(int status)
+{
+    ut_log("UNDERTALE: exit(%d) requested\n", status);
+    if (s_abort_ready)
+        longjmp(s_abort, 1);
+    ut_thread_exit();
+}
+
+void abort(void)
+{
+    ut_log("UNDERTALE: abort() requested\n");
+    if (s_abort_ready)
+        longjmp(s_abort, 1);
+    ut_thread_exit();
+}
+
+static void ut_log_heap(const char *label)
+{
+    size_t used, peak, limit;
+
+    ut_heap_stats(&used, &peak, &limit);
+    ut_log("UNDERTALE: heap %s %u/%u MB (peak %u)\n", label,
+           (unsigned)(used >> 20), (unsigned)(limit >> 20),
+           (unsigned)(peak >> 20));
+}
+
+static bool file_present(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+
+    if (!f)
+        return false;
+    fclose(f);
+    return true;
+}
+
+/* One table: remapping a key is one line per action. The wheel is a pulse
+ * rather than a held key, below. */
+static const struct
+{
+    uint32_t bit;
+    int32_t key;
+} s_key_map[] =
+{
+    { UT_BTN_MENU,   VK_UP },
+    { UT_BTN_PLAY,   VK_DOWN },
+    { UT_BTN_LEFT,   VK_LEFT },
+    { UT_BTN_RIGHT,  VK_RIGHT },
+    { UT_BTN_SELECT, 'Z' },
+    { UT_BTN_HOLD,   'C' },
+};
+
+#define UT_WHEEL_FRAMES 6       /* ~200 ms at 30 fps */
+#define UT_QUIT_FRAMES  30      /* one second at 30 fps */
+
+static uint32_t s_prev_bits;
+static int s_x_frames;
+static int s_c_frames;
+static int s_quit_frames;
+static int s_quit;
+
+static void input_frame(Runner *runner)
+{
+    RunnerKeyboardState *kb = runner->keyboard;
+    uint32_t bits = ut_buttons();
+    uint32_t changed = bits ^ s_prev_bits;
+    unsigned i;
+
+    for (i = 0; i < sizeof(s_key_map) / sizeof(s_key_map[0]); i++)
+    {
+        if (changed & s_key_map[i].bit)
+        {
+            if (bits & s_key_map[i].bit)
+                RunnerKeyboard_onKeyDown(kb, s_key_map[i].key);
+            else
+                RunnerKeyboard_onKeyUp(kb, s_key_map[i].key);
+        }
+    }
+
+    if ((bits & UT_BTN_SCROLL_BACK) && !(s_prev_bits & UT_BTN_SCROLL_BACK))
+    {
+        if (s_x_frames == 0)
+            RunnerKeyboard_onKeyDown(kb, 'X');
+        s_x_frames = UT_WHEEL_FRAMES;
+    }
+    if ((bits & UT_BTN_SCROLL_FWD) && !(s_prev_bits & UT_BTN_SCROLL_FWD))
+    {
+        if (s_c_frames == 0)
+            RunnerKeyboard_onKeyDown(kb, 'C');
+        s_c_frames = UT_WHEEL_FRAMES;
+    }
+    if (s_x_frames > 0 && --s_x_frames == 0)
+        RunnerKeyboard_onKeyUp(kb, 'X');
+    if (s_c_frames > 0 && --s_c_frames == 0)
+        RunnerKeyboard_onKeyUp(kb, 'C');
+
+    if ((bits & (UT_BTN_MENU | UT_BTN_SELECT)) ==
+        (UT_BTN_MENU | UT_BTN_SELECT))
+    {
+        if (++s_quit_frames >= UT_QUIT_FRAMES)
+            s_quit = 1;
+    }
+    else
+    {
+        s_quit_frames = 0;
+    }
+
+    s_prev_bits = bits;
+}
+
+static void set_window_title(const char *title)
+{
+    (void)title;
+}
+
+static bool get_window_size(int32_t *w, int32_t *h)
+{
+    *w = UT_SCREEN_W;
+    *h = UT_SCREEN_H;
+    return true;
+}
+
+static void set_window_size(int32_t w, int32_t h)
+{
+    (void)w;
+    (void)h;
+}
+
+static bool window_has_focus(void)
+{
+    return true;
+}
+
+static void set_cursor(int32_t cursor)
+{
+    (void)cursor;
+}
+
+int ut_engine_run(const char *dir)
+{
+    char path[256];
+    char save_dir[256];
+    DataWin *volatile data_win = NULL;
+    VMContext *volatile vm = NULL;
+    Renderer *volatile renderer = NULL;
+    FileSystem *volatile fs = NULL;
+    AudioSystem *volatile audio = NULL;
+    Runner *volatile runner = NULL;
+    char *game_argv[1] = { (char *)"undertale" };
+    volatile int result = UT_ERR_LOAD;
+    int speed = 30;
+    uint64_t next_frame;
+
+    snprintf(path, sizeof(path), "%s/game.ios", dir);
+    if (!file_present(path))
+    {
+        snprintf(path, sizeof(path), "%s/data.win", dir);
+        if (!file_present(path))
+        {
+            ut_log("UNDERTALE: no game.ios or data.win in %s\n", dir);
+            return UT_ERR_NO_DATA;
+        }
+    }
+
+    ut_log("UNDERTALE: loading %s\n", path);
+
+    s_abort_ready = 1;
+    if (setjmp(s_abort) != 0)
+    {
+        ut_log("UNDERTALE: loader aborted\n");
+        goto cleanup;
+    }
+
+    {
+        DataWinParserOptions options = {0};
+
+        options.parseGen8 = true;
+        options.parseOptn = true;
+        options.parseLang = true;
+        options.parseExtn = true;
+        options.parseSond = true;
+        options.parseAgrp = true;
+        options.parseSprt = true;
+        options.parseBgnd = true;
+        options.parsePath = true;
+        options.parseScpt = true;
+        options.parseGlob = true;
+        options.parseShdr = true;
+        options.parseFont = true;
+        options.parseTmln = true;
+        options.parseObjt = true;
+        options.parseRoom = true;
+        options.parseTpag = true;
+        options.parseCode = true;
+        options.parseVari = true;
+        options.parseFunc = true;
+        options.parseStrg = true;
+        options.parseTxtr = true;
+        options.parseAudo = false;
+        options.skipLoadingPreciseMasksForNonPreciseSprites = true;
+        options.loadType = DATAWINLOADTYPE_LOAD_PER_CHUNK;
+        options.lazyLoadRooms = true;
+        options.lazyLoadTextures = true;
+        options.lazyLoadAudio = true;
+
+        data_win = DataWin_parse(path, options);
+    }
+    if (!data_win)
+    {
+        ut_log("UNDERTALE: DataWin_parse failed\n");
+        goto cleanup;
+    }
+    ut_log("UNDERTALE: parsed \"%s\" (WAD %u)\n",
+           data_win->gen8.name, data_win->gen8.wadVersion);
+    ut_log_heap("after parse");
+
+    vm = VM_create(data_win);
+    renderer = SWRenderer_create();
+    ut_log_heap("after vm+renderer");
+    snprintf(save_dir, sizeof(save_dir), "%s/save", dir);
+    fs = ut_file_system_create(dir, save_dir);
+    audio = (AudioSystem *)NoopAudioSystem_create();
+    if (!vm || !renderer || !fs || !audio)
+    {
+        ut_log("UNDERTALE: could not create runtime objects\n");
+        goto cleanup;
+    }
+
+    runner = Runner_create(data_win, vm, renderer, fs, audio);
+    if (!runner)
+    {
+        ut_log("UNDERTALE: Runner_create failed\n");
+        goto cleanup;
+    }
+
+    runner->osType = OS_WINDOWS;
+    runner->setWindowTitle = set_window_title;
+    runner->getWindowSize = get_window_size;
+    runner->setWindowSize = set_window_size;
+    runner->windowHasFocus = window_has_focus;
+    runner->setCursor = set_cursor;
+    Runner_setGameArgs(runner, game_argv, 1);
+    Runner_initFirstRoom(runner);
+
+    ut_log("UNDERTALE: first room %s\n",
+           runner->currentRoom ? runner->currentRoom->name : "(none)");
+    ut_log_heap("after first room");
+
+    s_quit = 0;
+    s_prev_bits = 0;
+    s_x_frames = 0;
+    s_c_frames = 0;
+    s_quit_frames = 0;
+    next_frame = ut_now_us();
+
+    while (!s_quit && !runner->shouldExit)
+    {
+#ifdef SIMULATOR
+        ut_harness_frame_begin();
+#endif
+        RunnerKeyboard_beginFrame(runner->keyboard);
+        RunnerGamepad_beginFrame(runner->gamepads);
+        RunnerMouse_beginFrame(runner->mouse);
+        input_frame(runner);
+
+        speed = (runner->currentRoom && runner->currentRoom->speed > 0)
+                    ? (int)runner->currentRoom->speed : 30;
+        runner->deltaTime = 1000000.0 / (double)speed;
+
+        Runner_step(runner);
+        audio->vtable->update(audio, (float)(runner->deltaTime / 1000000.0));
+
+        SWRenderer_clearFrameBuffer(renderer, 0);
+
+        if (!runner->appSurfaceEnabled)
+        {
+            runner->applicationWidth = UT_SCREEN_W;
+            runner->applicationHeight = UT_SCREEN_H;
+            runner->usingAppSurface = false;
+        }
+        else
+        {
+            if (runner->applicationWidth <= 0 || runner->applicationHeight <= 0)
+            {
+                runner->applicationWidth =
+                    (int32_t)data_win->gen8.defaultWindowWidth;
+                runner->applicationHeight =
+                    (int32_t)data_win->gen8.defaultWindowHeight;
+            }
+            runner->usingAppSurface = true;
+        }
+
+        {
+            int32_t game_w = runner->applicationWidth;
+            int32_t game_h = runner->applicationHeight;
+            int32_t fb_w = 0, fb_h = 0;
+            const uint16_t *fb;
+
+            Runner_drawPre(runner, UT_SCREEN_W, UT_SCREEN_H);
+            Runner_beginFrame(runner, game_w, game_h, UT_SCREEN_W,
+                              UT_SCREEN_H, UT_SCREEN_W, UT_SCREEN_H);
+            Runner_updateMousePosition(runner, UT_SCREEN_W, UT_SCREEN_H, 0, 0);
+            Runner_drawViews(runner, game_w, game_h, false);
+            renderer->vtable->endFrameInit(renderer);
+            Runner_drawPost(runner, UT_SCREEN_W, UT_SCREEN_H);
+            renderer->vtable->endFrameEnd(renderer);
+            Runner_drawGUI(runner, UT_SCREEN_W, UT_SCREEN_H, game_w, game_h);
+
+            fb = SWRenderer_getFrameBuffer(renderer, &fb_w, &fb_h);
+            if (fb)
+            {
+                ut_present_frame(fb, fb_w, fb_h);
+#ifdef SIMULATOR
+                ut_harness_frame_end(fb, fb_w, fb_h);
+#endif
+            }
+            ut_frames++;
+        }
+
+        Runner_handlePendingRoomChange(runner);
+
+        if (ut_frames % 300 == 0)
+        {
+            size_t used, peak, limit;
+
+            ut_heap_stats(&used, &peak, &limit);
+            ut_log("UNDERTALE: frame %d, heap %u/%u MB (peak %u)\n",
+                   ut_frames, (unsigned)(used >> 20),
+                   (unsigned)(limit >> 20), (unsigned)(peak >> 20));
+        }
+
+        next_frame += 1000000u / (unsigned)speed;
+        {
+            uint64_t now = ut_now_us();
+
+            if (now < next_frame)
+                ut_sleep_us((uint32_t)(next_frame - now));
+            else if (now > next_frame + 4 * (1000000u / (unsigned)speed))
+                next_frame = now;
+        }
+        ut_yield();
+
+#ifdef SIMULATOR
+        if (ut_harness_should_quit())
+            s_quit = 1;
+#endif
+    }
+
+    ut_log("UNDERTALE: quit at frame %d\n", ut_frames);
+    result = UT_OK;
+
+cleanup:
+    s_abort_ready = 0;
+    if (runner)
+    {
+        if (audio)
+        {
+            audio->vtable->destroy(audio);
+            runner->audioSystem = NULL;
+        }
+        if (renderer)
+            renderer->vtable->destroy(renderer);
+        Runner_free(runner);
+    }
+    else
+    {
+        if (audio)
+            audio->vtable->destroy(audio);
+        if (renderer)
+            renderer->vtable->destroy(renderer);
+    }
+    if (fs)
+        ut_file_system_destroy(fs);
+    if (vm)
+        VM_free(vm);
+    if (data_win)
+        DataWin_free(data_win);
+
+    if (ut_heap_oom())
+        return UT_ERR_NO_MEMORY;
+    return result;
+}

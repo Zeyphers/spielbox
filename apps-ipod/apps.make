@@ -46,6 +46,94 @@ SRC += $(call preprocess, $(APPSDIR)/SOURCES)
 # the Games list. The native build carries the assembly implementation.
 CORE_LIBS += $(SETJMPLIB)
 
+# Undertale is an imported GameMaker runner. Its globals (logInfo, Runner_*,
+# stb, bzip2, md5) would collide with the firmware's, so the engine is built
+# with its own flags, partial-linked into one object, and everything but the
+# entry points is made local before it is archived. The archive then links
+# like any other CORE_LIBS member.
+UT_DIR := $(APPSDIR)/games/undertale
+UT_CIN := $(UT_DIR)/cinnamon
+UT_SRC := $(UT_CIN)/src
+UT_OBJ_DIR := $(BUILDDIR)/games/undertale
+UT_ARCHIVE := $(BUILDDIR)/lib/libundertale_engine.a
+
+UT_CIN_SOURCES := $(filter-out $(UT_SRC)/log.c $(UT_SRC)/gettime.c \
+    $(UT_SRC)/data_win_print.c $(UT_SRC)/overlay_file_system.c, \
+    $(wildcard $(UT_SRC)/*.c) $(wildcard $(UT_SRC)/image/*.c))
+UT_VENDOR_SOURCES := $(wildcard $(UT_CIN)/vendor/bzip2/*.c) \
+    $(UT_CIN)/vendor/base64/base64.c \
+    $(UT_CIN)/vendor/md5/md5.c \
+    $(UT_CIN)/vendor/sha1/sha1.c
+UT_POD_SOURCES := $(addprefix $(UT_DIR)/, sw_renderer.c ut_engine.c \
+    ut_file_system.c ut_stdio.c ut_heap.c ut_compat.c ut_math.c \
+    ut_cover.c ut_stb_impl.c)
+
+UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
+UT_CIN_OBJS := $(patsubst $(UT_CIN)/%.c,$(UT_OBJ_DIR)/cin/%.o,$(UT_CIN_SOURCES) $(UT_VENDOR_SOURCES))
+UT_ALL_OBJS := $(UT_CIN_OBJS) $(UT_POD_OBJS)
+
+UT_DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
+    -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H
+ifneq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
+UT_DEFS += -DNO_ISNAN -DNO_ISINF
+endif
+UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
+    -I$(UT_SRC)/image -I$(UT_CIN)/vendor/stb/image \
+    -I$(UT_CIN)/vendor/stb/ds -I$(UT_CIN)/vendor/bzip2 \
+    -I$(UT_CIN)/vendor/base64 -I$(UT_CIN)/vendor/md5 \
+    -I$(UT_CIN)/vendor/sha1
+UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
+    -include $(UT_DIR)/ut_cinnamon_compat.h
+
+ifeq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
+UT_OBJCOPY := $(shell command -v llvm-objcopy 2>/dev/null)
+ifeq ($(UT_OBJCOPY),)
+UT_OBJCOPY := $(shell command -v objcopy 2>/dev/null)
+endif
+ifeq ($(UT_OBJCOPY),)
+UT_OBJCOPY := /opt/homebrew/opt/llvm/bin/llvm-objcopy
+endif
+# A Mach-O symbol carries a leading underscore; an ELF one does not.
+ifeq ($(UNAME),Darwin)
+UT_SYM_PREFIX := _
+else
+UT_SYM_PREFIX :=
+endif
+else
+UT_OBJCOPY := $(OC)
+UT_SYM_PREFIX :=
+endif
+
+UT_KEEP := ut_engine_run ut_heap_init ut_heap_deinit ut_heap_stats ut_heap_oom \
+    undertale_cover_draw
+UT_KEEP_FLAGS := $(foreach s,$(UT_KEEP),--keep-global-symbol=$(UT_SYM_PREFIX)$(s))
+
+$(UT_OBJ_DIR)/cin/%.o: $(UT_CIN)/%.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -w -c $< -o $@
+
+$(UT_OBJ_DIR)/pod/%.o: $(UT_DIR)/%.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -c $< -o $@
+
+# The imported software renderer predates this tree's warning policy.
+$(UT_OBJ_DIR)/pod/sw_renderer.o: $(UT_DIR)/sw_renderer.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -w -c $< -o $@
+
+$(UT_OBJ_DIR)/undertale_engine.o: $(UT_ALL_OBJS)
+	$(SILENT)echo "  LD  $(subst $(BUILDDIR)/,,$@)"
+	$(SILENT)$(CC) -nostdlib -r -o $@.raw $(UT_ALL_OBJS)
+	$(SILENT)$(UT_OBJCOPY) $(UT_KEEP_FLAGS) $@.raw $@
+	$(SILENT)rm -f $@.raw
+
+$(UT_ARCHIVE): $(UT_OBJ_DIR)/undertale_engine.o
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)rm -f $@
+	$(SILENT)$(AR) rcs $@ $<
+
+CORE_LIBS += $(UT_ARCHIVE)
+
 # apps/features.txt is a file that (is preprocessed and) lists named features
 # based on defines in the config-*.h files. The named features will be passed
 # to genlang and thus (translated) phrases can be used based on those names.

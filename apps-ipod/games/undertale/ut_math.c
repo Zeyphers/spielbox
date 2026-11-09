@@ -1,0 +1,497 @@
+/***************************************************************************
+ * GNU General Public License (version 2+)
+ *
+ * Undertale on PodBox: the float maths the engine needs. The cross
+ * toolchain has no libm, so these are computed in software. They are the
+ * portable versions of what libm would give; accuracy is enough for
+ * GameMaker's float real type, not for a calculator.
+ ****************************************************************************/
+
+#include <stdint.h>
+#include <math.h>
+
+#include "ut_cinnamon_compat.h"
+
+#define UT_PI       3.14159265358979323846f
+#define UT_HALF_PI  1.57079632679489661923f
+#define UT_LN2      0.69314718055994530942f
+#define UT_INV_LN2  1.44269504088896340736f
+
+float fabsf(float x)
+{
+    return x < 0.0f ? -x : x;
+}
+
+double fabs(double x)
+{
+    return x < 0.0 ? -x : x;
+}
+
+float floorf(float x)
+{
+    int64_t i;
+
+    if (x != x || x > 9.0e18f || x < -9.0e18f)
+        return x;
+    i = (int64_t)x;
+    if ((float)i > x)
+        i--;
+    return (float)i;
+}
+
+double floor(double x)
+{
+    return (double)floorf((float)x);
+}
+
+float ceilf(float x)
+{
+    return -floorf(-x);
+}
+
+double ceil(double x)
+{
+    return -floor((double)x);
+}
+
+float truncf(float x)
+{
+    return x < 0.0f ? ceilf(x) : floorf(x);
+}
+
+double trunc(double x)
+{
+    return x < 0.0 ? ceil(x) : floor(x);
+}
+
+float roundf(float x)
+{
+    return x < 0.0f ? ceilf(x - 0.5f) : floorf(x + 0.5f);
+}
+
+double round(double x)
+{
+    return x < 0.0 ? ceil(x - 0.5) : floor(x + 0.5);
+}
+
+float sqrtf(float x)
+{
+    float r;
+    int i;
+
+    if (x < 0.0f)
+        return 0.0f / 0.0f;
+    if (x == 0.0f)
+        return 0.0f;
+
+    r = x > 1.0f ? x : 1.0f;
+    for (i = 0; i < 24; i++)
+        r = 0.5f * (r + x / r);
+    return r;
+}
+
+double sqrt(double x)
+{
+    return (double)sqrtf((float)x);
+}
+
+float sinf(float x)
+{
+    float x2, term, sum;
+    int i;
+
+    x = fmodf(x, 2.0f * UT_PI);
+    if (x > UT_PI)
+        x -= 2.0f * UT_PI;
+    else if (x < -UT_PI)
+        x += 2.0f * UT_PI;
+
+    x2 = x * x;
+    term = x;
+    sum = x;
+    for (i = 1; i < 12; i++)
+    {
+        term *= -x2 / (float)((2 * i) * (2 * i + 1));
+        sum += term;
+    }
+    return sum;
+}
+
+double sin(double x)
+{
+    return (double)sinf((float)x);
+}
+
+float cosf(float x)
+{
+    return sinf(x + UT_HALF_PI);
+}
+
+double cos(double x)
+{
+    return (double)cosf((float)x);
+}
+
+float tanf(float x)
+{
+    float c = cosf(x);
+
+    return c == 0.0f ? 0.0f / 0.0f : sinf(x) / c;
+}
+
+double tan(double x)
+{
+    return (double)tanf((float)x);
+}
+
+float atanf(float x)
+{
+    int invert = 0;
+    float sign = 1.0f;
+    float x2, sum;
+
+    if (x != x)
+        return x;
+    if (x < 0.0f)
+    {
+        sign = -1.0f;
+        x = -x;
+    }
+    if (x > 1.0f)
+    {
+        invert = 1;
+        x = 1.0f / x;
+    }
+
+    x2 = x * x;
+    sum = x * (0.9998660f + x2 * (-0.3302995f + x2 * (0.1801410f
+          + x2 * (-0.0851330f + x2 * 0.0208351f))));
+
+    if (invert)
+        sum = UT_HALF_PI - sum;
+    return sign * sum;
+}
+
+double atan(double x)
+{
+    return (double)atanf((float)x);
+}
+
+float atan2f(float y, float x)
+{
+    if (x > 0.0f)
+        return atanf(y / x);
+    if (x < 0.0f)
+        return y >= 0.0f ? atanf(y / x) + UT_PI : atanf(y / x) - UT_PI;
+    if (y > 0.0f)
+        return UT_HALF_PI;
+    if (y < 0.0f)
+        return -UT_HALF_PI;
+    return 0.0f;
+}
+
+double atan2(double y, double x)
+{
+    return (double)atan2f((float)y, (float)x);
+}
+
+float asinf(float x)
+{
+    if (x > 1.0f || x < -1.0f)
+        return 0.0f / 0.0f;
+    return atan2f(x, sqrtf(1.0f - x * x));
+}
+
+double asin(double x)
+{
+    return (double)asinf((float)x);
+}
+
+float acosf(float x)
+{
+    return UT_HALF_PI - asinf(x);
+}
+
+double acos(double x)
+{
+    return (double)acosf((float)x);
+}
+
+float fmodf(float x, float y)
+{
+    float q;
+
+    if (y == 0.0f || x != x || y != y)
+        return 0.0f / 0.0f;
+    q = truncf(x / y);
+    return x - q * y;
+}
+
+double fmod(double x, double y)
+{
+    return (double)fmodf((float)x, (float)y);
+}
+
+float frexpf(float x, int *exp)
+{
+    union
+    {
+        float f;
+        uint32_t u;
+    } v;
+    uint32_t e;
+
+    if (x == 0.0f || x != x || x == 1.0f / 0.0f || x == -1.0f / 0.0f)
+    {
+        if (exp)
+            *exp = 0;
+        return x;
+    }
+
+    v.f = x;
+    e = (v.u >> 23) & 0xff;
+    if (e == 0)
+    {
+        v.f = x * 8388608.0f;
+        v.f = frexpf(v.f, exp);
+        if (exp)
+            *exp -= 23;
+        return v.f;
+    }
+
+    if (exp)
+        *exp = (int)e - 126;
+    v.u = (v.u & 0x807fffffu) | (126u << 23);
+    return v.f;
+}
+
+double frexp(double x, int *exp)
+{
+    return (double)frexpf((float)x, exp);
+}
+
+float ldexpf(float x, int exp)
+{
+    while (exp > 0)
+    {
+        x *= 2.0f;
+        exp--;
+    }
+    while (exp < 0)
+    {
+        x *= 0.5f;
+        exp++;
+    }
+    return x;
+}
+
+double ldexp(double x, int exp)
+{
+    return (double)ldexpf((float)x, exp);
+}
+
+float expf(float x)
+{
+    float k, r, term, sum;
+    int n, i;
+
+    if (x > 88.0f)
+        return 1.0f / 0.0f;
+    if (x < -88.0f)
+        return 0.0f;
+
+    k = roundf(x * UT_INV_LN2);
+    r = x - k * UT_LN2;
+    n = (int)k;
+
+    term = 1.0f;
+    sum = 1.0f;
+    for (i = 1; i < 12; i++)
+    {
+        term *= r / (float)i;
+        sum += term;
+    }
+    return ldexpf(sum, n);
+}
+
+double exp(double x)
+{
+    return (double)expf((float)x);
+}
+
+float logf(float x)
+{
+    float m, z, z2, term, sum;
+    int e, i;
+
+    if (x < 0.0f)
+        return 0.0f / 0.0f;
+    if (x == 0.0f)
+        return -1.0f / 0.0f;
+    if (x == 1.0f / 0.0f)
+        return x;
+
+    m = frexpf(x, &e);
+    if (m < 0.70710678f)
+    {
+        m *= 2.0f;
+        e--;
+    }
+    z = (m - 1.0f) / (m + 1.0f);
+    z2 = z * z;
+    term = z;
+    sum = z;
+    for (i = 3; i < 30; i += 2)
+    {
+        term *= z2;
+        sum += term / (float)i;
+    }
+    return 2.0f * sum + (float)e * UT_LN2;
+}
+
+double log(double x)
+{
+    return (double)logf((float)x);
+}
+
+float log2f(float x)
+{
+    return logf(x) * UT_INV_LN2;
+}
+
+double log2(double x)
+{
+    return (double)log2f((float)x);
+}
+
+float log10f(float x)
+{
+    return logf(x) * 0.43429448190325182765f;
+}
+
+double log10(double x)
+{
+    return (double)log10f((float)x);
+}
+
+float powf(float x, float y)
+{
+    float result = 1.0f;
+    int n;
+    int negative = 0;
+
+    if (y == 0.0f)
+        return 1.0f;
+    if (x == 0.0f)
+        return y < 0.0f ? 1.0f / 0.0f : 0.0f;
+    if (x < 0.0f)
+    {
+        if (y != floorf(y))
+            return 0.0f / 0.0f;
+        negative = ((int)y) & 1;
+        x = -x;
+    }
+
+    if (y == floorf(y) && y >= -64.0f && y <= 64.0f)
+    {
+        n = (int)y;
+        if (n < 0)
+        {
+            n = -n;
+            x = 1.0f / x;
+        }
+        while (n)
+        {
+            if (n & 1)
+                result *= x;
+            x *= x;
+            n >>= 1;
+        }
+    }
+    else
+    {
+        result = expf(y * logf(x));
+    }
+
+    return negative ? -result : result;
+}
+
+double pow(double x, double y)
+{
+    return (double)powf((float)x, (float)y);
+}
+
+float fmaxf(float x, float y)
+{
+    if (x != x)
+        return y;
+    if (y != y)
+        return x;
+    return x > y ? x : y;
+}
+
+double fmax(double x, double y)
+{
+    return (double)fmaxf((float)x, (float)y);
+}
+
+float fminf(float x, float y)
+{
+    if (x != x)
+        return y;
+    if (y != y)
+        return x;
+    return x < y ? x : y;
+}
+
+double fmin(double x, double y)
+{
+    return (double)fminf((float)x, (float)y);
+}
+
+float copysignf(float x, float y)
+{
+    union
+    {
+        float f;
+        uint32_t u;
+    } a, b;
+
+    a.f = x;
+    b.f = y;
+    a.u = (a.u & 0x7fffffffu) | (b.u & 0x80000000u);
+    return a.f;
+}
+
+double copysign(double x, double y)
+{
+    return (double)copysignf((float)x, (float)y);
+}
+
+float nextafterf(float x, float y)
+{
+    union
+    {
+        float f;
+        uint32_t u;
+    } v;
+
+    if (x != x || y != y)
+        return x + y;
+    if (x == y)
+        return y;
+    if (x == 0.0f)
+        return copysignf(1.0e-45f, y);
+
+    v.f = x;
+    if ((y > x) == (x > 0.0f))
+        v.u++;
+    else
+        v.u--;
+    return v.f;
+}
+
+double nextafter(double x, double y)
+{
+    return (double)nextafterf((float)x, (float)y);
+}

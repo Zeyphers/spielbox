@@ -1,0 +1,49 @@
+/***************************************************************************
+ * GNU General Public License (version 2+)
+ *
+ * Undertale on PodBox: the boundary between the localised Cinnamon object
+ * (ut_engine.c and the game) and the Rockbox-facing platform layer
+ * (undertale.c).
+ ****************************************************************************/
+
+#ifndef UT_ENGINE_H
+#define UT_ENGINE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define UT_SCREEN_W 320
+#define UT_SCREEN_H 240
+
+/* ut_engine_run() results. Anything but UT_OK is shown as a splash by the
+ * platform layer. */
+#define UT_OK            0
+#define UT_ERR_LOAD     -1
+#define UT_ERR_NO_MEMORY -2
+#define UT_ERR_NO_DATA  -3
+
+/* Runs the game until it quits. dir is /Undertale (or the host harness's
+ * game directory). */
+int ut_engine_run(const char *dir);
+
+/* Implemented by undertale.c, outside the localised object. */
+void ut_present_frame(const uint16_t *fb, int w, int h);
+uint32_t ut_buttons(void);
+uint64_t ut_now_us(void);
+void ut_sleep_us(uint32_t us);
+void ut_yield(void);
+void ut_thread_exit(void) __attribute__((noreturn));
+void ut_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* Implemented by ut_heap.c, inside the localised object. The pool is one
+ * pinned core_alloc block taken for the duration of a launch. */
+bool ut_heap_init(void *pool, size_t size);
+void ut_heap_deinit(void);
+void ut_heap_stats(size_t *used, size_t *peak, size_t *limit);
+bool ut_heap_oom(void);
+
+/* Frames presented since the engine started. */
+extern volatile int ut_frames;
+
+#endif /* UT_ENGINE_H */
