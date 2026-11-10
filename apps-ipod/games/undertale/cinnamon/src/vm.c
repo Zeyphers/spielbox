@@ -57,7 +57,7 @@ static int gmlTypeNativeSize(uint8_t gmlType) {
     }
 }
 
-static void stackPush(VMContext* ctx, RValue val) {
+static inline __attribute__((always_inline)) void stackPush(VMContext* ctx, RValue val) {
     require(VM_STACK_SIZE > ctx->stack.top);
 #ifdef ENABLE_VM_TRACING
     if (shouldTraceStack(ctx)) {
@@ -73,12 +73,12 @@ static void stackPush(VMContext* ctx, RValue val) {
     ctx->stack.slots[ctx->stack.top++] = val;
 }
 
-static void stackPushTyped(VMContext* ctx, RValue val, uint8_t gmlStackType) {
+static inline __attribute__((always_inline)) void stackPushTyped(VMContext* ctx, RValue val, uint8_t gmlStackType) {
     val.gmlStackType = gmlStackType;
     stackPush(ctx, val);
 }
 
-static RValue stackPop(VMContext* ctx) {
+static inline __attribute__((always_inline)) RValue stackPop(VMContext* ctx) {
     require(ctx->stack.top > 0);
     RValue val = ctx->stack.slots[--ctx->stack.top];
 #ifdef ENABLE_VM_TRACING
@@ -94,7 +94,7 @@ static RValue stackPop(VMContext* ctx) {
 }
 
 // Helper function that calls stackPop and returns the result as an int32_t
-static int32_t stackPopInt32(VMContext* ctx) {
+static inline __attribute__((always_inline)) int32_t stackPopInt32(VMContext* ctx) {
     RValue rvalue = stackPop(ctx);
     int32_t value = RValue_toInt32(rvalue);
     RValue_free(&rvalue);
@@ -141,18 +141,19 @@ static int32_t instrJumpOffset(uint32_t instr) {
     return ((int32_t) (instr << 9)) >> 7;
 }
 
-static uint32_t extraDataSize(uint8_t type1) {
-    switch (type1) {
-        case GML_TYPE_DOUBLE: return 8;
-        case GML_TYPE_INT64:  return 8;
-        case GML_TYPE_FLOAT:  return 4;
-        case GML_TYPE_INT32:  return 4;
-        case GML_TYPE_BOOL:   return 4;
-        case GML_TYPE_VARIABLE: return 4;
-        case GML_TYPE_STRING: return 4;
-        case GML_TYPE_INT16:  return 0;
-        default:              return 0;
-    }
+// Operand bytes per push type; every unlisted type carries none.
+static const uint8_t extraDataSizeTable[16] = {
+    [GML_TYPE_DOUBLE] = 8,
+    [GML_TYPE_FLOAT] = 4,
+    [GML_TYPE_INT32] = 4,
+    [GML_TYPE_INT64] = 8,
+    [GML_TYPE_BOOL] = 4,
+    [GML_TYPE_VARIABLE] = 4,
+    [GML_TYPE_STRING] = 4,
+};
+
+static inline uint32_t extraDataSize(uint8_t type1) {
+    return extraDataSizeTable[type1 & 0xF];
 }
 
 // ===[ Reference Chain Resolution ]===
@@ -446,7 +447,7 @@ static const char* instanceObjectName(VMContext* ctx, Instance* inst) {
 
 #endif
 
-static Variable* resolveVarDef(VMContext* ctx, uint32_t varRef) {
+static inline __attribute__((always_inline)) Variable* resolveVarDef(VMContext* ctx, uint32_t varRef) {
     uint32_t varIndex = varRef & 0x07FFFFFF;
     require(ctx->dataWin->vari.variableCount > varIndex);
     Variable* varDef = &ctx->dataWin->vari.variables[varIndex];
@@ -459,11 +460,7 @@ static Variable* resolveVarDef(VMContext* ctx, uint32_t varRef) {
 //
 // BC13/BC14, BC17+: a single GML local can surface as several VARI chunk entries that share a varID (BC17+) or has no pre-assigned slot at all (BC13/BC14).
 // We key by varID/varIdx via the per-code currentCodeLocalsSlotMap so reads/writes via any reference agree on the same localVars slot.
-static uint32_t resolveLocalSlot(VMContext* ctx, int32_t varID) {
-    if (IS_WAD15_OR_HIGHER(ctx) && IS_WAD16_OR_BELOW(ctx)) {
-        return (uint32_t) varID;
-    }
-
+static uint32_t resolveLocalSlotSlow(VMContext* ctx, int32_t varID) {
     // BC13/BC14 and BC17+: allocate the slot dynamically because the data.win CANNOT be trusted to know how many localVars the script has
     uint32_t slot = IntIntHashMap_getOrInsertSequential(ctx->currentCodeLocalsSlotMap, varID);
 
@@ -477,6 +474,14 @@ static uint32_t resolveLocalSlot(VMContext* ctx, int32_t varID) {
         ctx->localVarCount = slot + 1;
     }
     return slot;
+}
+
+static inline uint32_t resolveLocalSlot(VMContext* ctx, int32_t varID) {
+    // BC15/16: varIDs for locals already are sequential slot indices.
+    if (IS_WAD15_OR_HIGHER(ctx) && IS_WAD16_OR_BELOW(ctx)) {
+        return (uint32_t) varID;
+    }
+    return resolveLocalSlotSlow(ctx, varID);
 }
 
 // Finds an instance by target value.
@@ -1977,7 +1982,7 @@ static void handleCall(VMContext* ctx, uint32_t instr, const uint8_t* extraData)
 
     // Pop arguments from stack (args pushed right-to-left, so first arg is on top)
     RValue* args = nullptr;
-	RValue stackArgs[VM_MAX_STACK_ARGS] = {0};
+	RValue stackArgs[VM_MAX_STACK_ARGS];
 	bool useStackArgs = argCount <= VM_MAX_STACK_ARGS;
     if (argCount > 0) {
         args = useStackArgs ? stackArgs : (RValue *)safeCalloc(argCount, sizeof(RValue));
@@ -2109,7 +2114,7 @@ static void handleCallV(VMContext* ctx, uint32_t instr) {
     RValue instance = stackPop(ctx);
 
     RValue* args = nullptr;
-	RValue stackArgs[VM_MAX_STACK_ARGS] = {0};
+	RValue stackArgs[VM_MAX_STACK_ARGS];
 	bool useStackArgs = argCount <= VM_MAX_STACK_ARGS;
     if (argCount > 0) {
         args = useStackArgs ? stackArgs : (RValue *)safeCalloc(argCount, sizeof(RValue));
@@ -3026,7 +3031,17 @@ static RValue executeLoop(VMContext* ctx) {
             }
             case OP_PUSHGLB: {
                 uint32_t varRef = resolveVarOperand(extraData);
-                // TODO: Re-add fast-path here!
+                uint8_t varType = (uint8_t) ((varRef >> 24) & 0xF8);
+                if (varType == VARTYPE_NORMAL) {
+                    Variable* varDef = resolveVarDef(ctx, varRef);
+                    if (varDef->varID >= 0) {
+                        RValue val;
+                        if (tryFastVarRead(ctx, INSTANCE_GLOBAL, varDef, &val)) {
+                            stackPushTyped(ctx, val, GML_TYPE_VARIABLE);
+                            break;
+                        }
+                    }
+                }
                 RValue val = resolveVariableRead(ctx, INSTANCE_GLOBAL, varRef);
                 stackPushTyped(ctx, val, GML_TYPE_VARIABLE);
                 break;

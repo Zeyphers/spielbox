@@ -2463,26 +2463,45 @@ static RValue builtin_string_split(MAYBE_UNUSED VMContext* ctx, RValue* args, in
 }
 
 static RValue builtin_string_char_at(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
-    if (2 > argCount) return RValue_makeOwnedString(safeStrdup(""));
-    char* str = RValue_toString(args[0]);
+    if (2 > argCount) return RValue_makeString("");
+    // Read a string argument in place: make it independent only if the call
+    // has to convert a non-string value.
+    const char* str = args[0].string;
+    char* converted = nullptr;
+    if (args[0].type != RVALUE_STRING || str == nullptr) {
+        converted = RValue_toString(args[0]);
+        str = converted;
+    }
     int32_t pos = RValue_toInt32(args[1]) - 1; // 1-based
     int32_t strLen = (int32_t) strlen(str);
     if (0 > pos || pos >= strLen) {
-        free(str);
-        return RValue_makeOwnedString(safeStrdup(""));
+        free(converted);
+        return RValue_makeString("");
     }
     int32_t byteStart = TextUtils_utf8AdvanceCodepoints(str, strLen, pos);
     if (byteStart >= strLen) {
-        free(str);
-        return RValue_makeOwnedString(safeStrdup(""));
+        free(converted);
+        return RValue_makeString("");
     }
     int32_t byteNext = byteStart;
     TextUtils_decodeUtf8(str, strLen, &byteNext);
     int32_t nbytes = byteNext - byteStart;
+    // Single-byte characters repeat for every glyph in a line, so hand back a
+    // static string instead of allocating one per call. Non-owned strings are
+    // copied by RValue_makeIndependent when the game stores them.
+    if (nbytes == 1) {
+        uint8_t c = (uint8_t) str[byteStart];
+        static char oneChar[128][2];
+        if (c < 128) {
+            if (oneChar[c][0] == '\0') oneChar[c][0] = (char) c;
+            free(converted);
+            return RValue_makeString(oneChar[c]);
+        }
+    }
     char* out = (char *)safeMalloc(nbytes + 1);
     memcpy(out, str + byteStart, (size_t) nbytes);
     out[nbytes] = '\0';
-    free(str);
+    free(converted);
     return RValue_makeOwnedString(out);
 }
 
@@ -10103,7 +10122,13 @@ static RValue builtin_draw_text_transformed(VMContext* ctx, RValue* args, MAYBE_
 
     float x = (float) RValue_toReal(args[0]);
     float y = (float) RValue_toReal(args[1]);
-    char* str = RValue_toString(args[2]);
+    // Use a string argument in place: drawText only reads it during the call.
+    const char* str = args[2].string;
+    char* converted = nullptr;
+    if (args[2].type != RVALUE_STRING || str == nullptr) {
+        converted = RValue_toString(args[2]);
+        str = converted;
+    }
     float xscale = (float) RValue_toReal(args[3]);
     float yscale = (float) RValue_toReal(args[4]);
     float angle = (float) RValue_toReal(args[5]);
@@ -10111,7 +10136,7 @@ static RValue builtin_draw_text_transformed(VMContext* ctx, RValue* args, MAYBE_
     PreprocessedText processedText = TextUtils_preprocessGmlTextIfNeeded(runner, str);
     runner->renderer->vtable->drawText(runner->renderer, processedText.text, x, y, xscale, yscale, angle, -1.0f);
     PreprocessedText_free(processedText);
-    free(str);
+    free(converted);
     return RValue_makeUndefined();
 }
 

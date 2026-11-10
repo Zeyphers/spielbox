@@ -1352,23 +1352,30 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     uint32_t a = drawA == 255 ? ta : swDiv255(ta * drawA);
                     if (a != 0) {
                         uint16_t s = srcRow[tx];
-                        int32_t sr = (s >> 11) & 31;
-                        int32_t sg = (s >> 5) & 63;
-                        int32_t sb = s & 31;
-                        uint16_t d = dstRgb[dstIdx];
-                        int32_t dr = (d >> 11) & 31;
-                        int32_t dg = (d >> 5) & 63;
-                        int32_t db = d & 31;
-                        uint32_t invA = 255u - a;
-                        int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
-                        int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
-                        int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
-                        dstRgb[dstIdx] = swPack(or_, og, ob);
-                        if (dstAlpha) {
-                            int32_t da = dstAlpha[dstIdx];
-                            int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
-                            if (oa > 255) oa = 255;
-                            dstAlpha[dstIdx] = (uint8_t) oa;
+                        // Fully opaque texels are most of a glyph's body, and
+                        // the blend below reduces to the source there.
+                        if (a == 255) {
+                            dstRgb[dstIdx] = s;
+                            if (dstAlpha) dstAlpha[dstIdx] = 255;
+                        } else {
+                            int32_t sr = (s >> 11) & 31;
+                            int32_t sg = (s >> 5) & 63;
+                            int32_t sb = s & 31;
+                            uint16_t d = dstRgb[dstIdx];
+                            int32_t dr = (d >> 11) & 31;
+                            int32_t dg = (d >> 5) & 63;
+                            int32_t db = d & 31;
+                            uint32_t invA = 255u - a;
+                            int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
+                            int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
+                            int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
+                            dstRgb[dstIdx] = swPack(or_, og, ob);
+                            if (dstAlpha) {
+                                int32_t da = dstAlpha[dstIdx];
+                                int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
+                                if (oa > 255) oa = 255;
+                                dstAlpha[dstIdx] = (uint8_t) oa;
+                            }
                         }
                     }
                 }
@@ -2263,11 +2270,9 @@ static void swTransformLocal(const Matrix4f* transform, float lx, float ly, floa
     Matrix4f_transformPoint(transform, lx, ly, ox, oy);
 }
 
-static void swSpriteTransform(float x, float y, float xscale, float yscale, float angleDeg,
-                              float lx, float ly, float* ox, float* oy) {
-    float angleRad = -angleDeg * ((float) M_PI / 180.0f);
-    float c = cosf(angleRad);
-    float s = sinf(angleRad);
+static void swSpriteTransform(float x, float y, float xscale, float yscale,
+                              float c, float s, float lx, float ly,
+                              float* ox, float* oy) {
     *ox = x + c * lx * xscale - s * ly * yscale;
     *oy = y + s * lx * xscale + c * ly * yscale;
 }
@@ -2291,11 +2296,20 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
     float lx1 = lx0 + targetW;
     float ly1 = ly0 + targetH;
 
+    // All four corners share the rotation, so take the trigonometry once.
+    float c = 1.0f;
+    float s = 0.0f;
+    if (angleDeg != 0.0f) {
+        float angleRad = -angleDeg * ((float) M_PI / 180.0f);
+        c = cosf(angleRad);
+        s = sinf(angleRad);
+    }
+
     float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
-    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx0, ly0, &p0x, &p0y);
-    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx1, ly0, &p1x, &p1y);
-    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx1, ly1, &p2x, &p2y);
-    swSpriteTransform(x, y, xscale, yscale, angleDeg, lx0, ly1, &p3x, &p3y);
+    swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly0, &p0x, &p0y);
+    swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly0, &p1x, &p1y);
+    swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly1, &p2x, &p2y);
+    swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly1, &p3x, &p3y);
 
     swDrawTextureQuad(r, tex,
                       (float) tpag->sourceX, (float) tpag->sourceY,
@@ -3444,8 +3458,12 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
     else if (renderer->drawValign == 2) valignOffset = -totalHeight;
 
     float angleRad = -angleDeg * ((float) M_PI / 180.0f);
+    bool straight = angleDeg == 0.0f;
+    float sx = xscale * scaleX;
+    float sy = yscale * scaleY;
     Matrix4f transform;
-    Matrix4f_setTransform2D(&transform, x, y, xscale * scaleX, yscale * scaleY, angleRad);
+    if (!straight)
+        Matrix4f_setTransform2D(&transform, x, y, sx, sy, angleRad);
 
     float cursorY = valignOffset - (float) font->ascenderOffset;
     int32_t lineStart = 0;
@@ -3458,7 +3476,9 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
         while (textLen > lineEnd && !TextUtils_isNewlineChar(text[lineEnd])) lineEnd++;
         int32_t lineLen = lineEnd - lineStart;
 
-        float lineWidth = TextUtils_measureLineWidth(font, text + lineStart, lineLen);
+        float lineWidth = 0.0f;
+        if (renderer->drawHalign != 0 || needsLerp)
+            lineWidth = TextUtils_measureLineWidth(font, text + lineStart, lineLen);
         float halignOffset = 0.0f;
         if (renderer->drawHalign == 1) halignOffset = -lineWidth / 2.0f;
         else if (renderer->drawHalign == 2) halignOffset = -lineWidth;
@@ -3501,10 +3521,21 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                         float localX1 = localX0 + (float) glyph->sourceWidth;
                         float localY1 = localY0 + (float) glyph->sourceHeight;
                         float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
-                        swTransformLocal(&transform, localX0, localY0, &p0x, &p0y);
-                        swTransformLocal(&transform, localX1, localY0, &p1x, &p1y);
-                        swTransformLocal(&transform, localX1, localY1, &p2x, &p2y);
-                        swTransformLocal(&transform, localX0, localY1, &p3x, &p3y);
+                        if (straight) {
+                            p0x = x + localX0 * sx;
+                            p0y = y + localY0 * sy;
+                            p1x = x + localX1 * sx;
+                            p1y = p0y;
+                            p2x = p1x;
+                            p2y = y + localY1 * sy;
+                            p3x = p0x;
+                            p3y = p2y;
+                        } else {
+                            swTransformLocal(&transform, localX0, localY0, &p0x, &p0y);
+                            swTransformLocal(&transform, localX1, localY0, &p1x, &p1y);
+                            swTransformLocal(&transform, localX1, localY1, &p2x, &p2y);
+                            swTransformLocal(&transform, localX0, localY1, &p3x, &p3y);
+                        }
                         swDrawTextureQuad(r, tex, u0, v0, u1, v1,
                                           p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                           cc1, cc2, cc3, cc4, alphaByte, needsLerp);

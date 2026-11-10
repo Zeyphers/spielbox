@@ -184,8 +184,12 @@ static inline Matrix4f* Matrix4f_scale(Matrix4f* dest, float sx, float sy, float
 // Directly sets dest to a combined translate * rotateZ * scale matrix (no post-multiply)
 // Equivalent to: identity -> translate(x, y, 0) -> rotateZ(angleRad) -> scale(sx, sy, 1)
 static inline Matrix4f* Matrix4f_setTransform2D(Matrix4f* dest, float x, float y, float sx, float sy, float angleRad) {
-    float c = cosf(angleRad);
-    float s = sinf(angleRad);
+    float c = 1.0f;
+    float s = 0.0f;
+    if (angleRad != 0.0f) {
+        c = cosf(angleRad);
+        s = sinf(angleRad);
+    }
 
     // Column 0: rotated+scaled X axis
     dest->m[0] = c * sx;
