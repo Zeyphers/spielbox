@@ -115,6 +115,11 @@ static bool discarded(Renderer *r)
     return t < 0 || t == s_runner->applicationSurfaceId;
 }
 
+bool ut_engine_draws_discarded(Renderer *renderer)
+{
+    return discarded(renderer);
+}
+
 #define RASTER(which, call) do { uint32_t t0_ = ut_usec(), d_; call; \
     d_ = ut_usec() - t0_; s_sect_us[T_RASTER] += d_; \
     s_raster_us[which] += d_; s_raster_calls[which]++; } while (0)

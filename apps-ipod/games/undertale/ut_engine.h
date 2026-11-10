@@ -27,6 +27,11 @@
  * game directory). */
 int ut_engine_run(const char *dir);
 
+/* Whether draws to the current renderer target are being dropped because
+ * the engine is not presenting this frame. */
+struct Renderer;
+bool ut_engine_draws_discarded(struct Renderer *renderer);
+
 #ifdef SIMULATOR
 /* Decodes every texture page and writes its cache file, without running the
  * game. Used by the host harness to pre-build a cache. */
