@@ -110,7 +110,7 @@ UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
 UT_TREMOR_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
     -DUT_CINNAMON_COMPAT_H -include config.h -include stdbool.h \
     -include $(UT_DIR)/tremor_shim/no_iram.h \
-    -I$(UT_DIR)/tremor_shim -I$(UT_TREMOR_DIR) -I$(UT_CODECLIB_DIR) -w
+    -I$(UT_DIR)/tremor_shim -I$(UT_TREMOR_DIR) -I$(UT_CODECLIB_DIR) -w -O2
 
 ifeq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
 UT_OBJCOPY := $(shell command -v llvm-objcopy 2>/dev/null)
@@ -147,7 +147,7 @@ $(UT_OBJ_DIR)/pod/%.o: $(UT_DIR)/%.c
 # decoder and whose Rockbox dependencies are answered by the shim directory.
 $(UT_OBJ_DIR)/pod/ut_audio.o: $(UT_DIR)/ut_audio.c
 	$(SILENT)mkdir -p $(dir $@)
-	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -I$(UT_DIR)/tremor_shim \
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -O2 -I$(UT_DIR)/tremor_shim \
 	    -I$(UT_TREMOR_DIR) -c $< -o $@
 
 # tlsf.c's feature test reads CONFIG_PLATFORM and PLATFORM_HOSTED before

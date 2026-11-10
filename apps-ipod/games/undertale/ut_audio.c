@@ -718,7 +718,25 @@ static void mix_voice(struct ut_voice *v, int32_t *acc, int frames)
             {
                 int32_t *a = acc + done * 2;
 
-                if (amp != 0 && stride == 2)
+                if (amp == UT_GAIN_ONE && stride == 2)
+                {
+                    /* (s * 65536) >> 16 is s, so a unity span needs no
+                     * multiply at all. */
+                    for (i = 0; i < n; i++)
+                    {
+                        a[i * 2] += p[i * 2];
+                        a[i * 2 + 1] += p[i * 2 + 1];
+                    }
+                }
+                else if (amp == UT_GAIN_ONE)
+                {
+                    for (i = 0; i < n; i++)
+                    {
+                        a[i * 2] += p[i];
+                        a[i * 2 + 1] += p[i];
+                    }
+                }
+                else if (amp != 0 && stride == 2)
                 {
                     for (i = 0; i < n; i++)
                     {
@@ -882,26 +900,30 @@ static inline __attribute__((always_inline)) int32_t ut_dc_decay(int32_t y)
 /* Clips the accumulator once and DC-blocks it in the same pass. */
 static void clip_dc(int16_t *dst, const int32_t *src, int frames)
 {
+    int32_t xl = s_dc_x[0];
+    int32_t xr = s_dc_x[1];
+    int32_t yl = s_dc_y[0];
+    int32_t yr = s_dc_y[1];
     int i;
 
     for (i = 0; i < frames; i++)
     {
-        int32_t xl = ut_clip16(src[i * 2]);
-        int32_t xr = ut_clip16(src[i * 2 + 1]);
-        int32_t yl = ((xl - s_dc_x[0]) << UT_DC_SHIFT) +
-                     ut_dc_decay(s_dc_y[0]);
-        int32_t yr = ((xr - s_dc_x[1]) << UT_DC_SHIFT) +
-                     ut_dc_decay(s_dc_y[1]);
+        int32_t in_l = ut_clip16(src[i * 2]);
+        int32_t in_r = ut_clip16(src[i * 2 + 1]);
 
-        s_dc_x[0] = xl;
-        s_dc_x[1] = xr;
-        s_dc_y[0] = yl;
-        s_dc_y[1] = yr;
+        yl = ((in_l - xl) << UT_DC_SHIFT) + ut_dc_decay(yl);
+        yr = ((in_r - xr) << UT_DC_SHIFT) + ut_dc_decay(yr);
+        xl = in_l;
+        xr = in_r;
         dst[i * 2] = ut_clip16((yl +
             (1 << (UT_DC_SHIFT - 1))) >> UT_DC_SHIFT);
         dst[i * 2 + 1] = ut_clip16((yr +
             (1 << (UT_DC_SHIFT - 1))) >> UT_DC_SHIFT);
     }
+    s_dc_x[0] = xl;
+    s_dc_x[1] = xr;
+    s_dc_y[0] = yl;
+    s_dc_y[1] = yr;
 }
 
 static int32_t s_acc[UT_BLOCK_FRAMES * 2] __attribute__((aligned(4)));
