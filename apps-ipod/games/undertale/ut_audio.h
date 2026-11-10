@@ -32,6 +32,14 @@ struct ut_audio_stats
 
 void ut_audio_get_stats(struct ut_audio_stats *stats);
 
+#ifdef SIMULATOR
+/* Host harness benchmark: mixes `seconds` of audio from the named files as
+ * fast as possible, looping them, and logs the cost per second of audio
+ * split into decode and mix. Bypasses the game and its output queue. */
+void ut_audio_bench(const char *dir, const char *const *files,
+                    const float *pitches, int count, int seconds);
+#endif
+
 /* Called with the mixed 44.1 kHz stereo S16 output, in block order. The
  * simulator harness uses this to write UNDERTALE_AUDIO; NULL removes it. */
 typedef void (*ut_audio_capture_fn)(const int16_t *frames, int count,

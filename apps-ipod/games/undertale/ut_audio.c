@@ -21,6 +21,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Before the decoder's headers, which redefine the IRAM attributes. */
+#ifndef SIMULATOR
+#include "kernel.h"
+#endif
+
 #include "audio_system.h"
 #include "data_win.h"
 #include "file_system.h"
@@ -31,17 +36,27 @@
 #include "ut_audio_mem.h"
 #include "ut_engine.h"
 
+
 #define UT_RATE             44100
 #define UT_BLOCK_FRAMES     1024
+#ifdef SIMULATOR
 #define UT_BLOCK_COUNT      16
+#else
+#define UT_BLOCK_COUNT      24
+#endif
 #define UT_VOICES           8
 #define UT_FIFO_FRAMES      2048
 #define UT_STREAM_SLOTS     8
 
-/* The game thread mixes, so the queue has to carry a frame that stalls in
- * texture decode (about 250 ms on the player). Mixing runs this far ahead of
- * the frame clock; sounds triggered later share that much latency. */
+/* On the player the audio thread keeps the queue this far ahead, so a long
+ * game frame cannot drain it. A looping track is buffered to UT_QUEUE_START
+ * before the output starts; sounds triggered later share that latency. */
+#ifdef SIMULATOR
 #define UT_QUEUE_TARGET     (UT_RATE * 280 / 1000)
+#else
+#define UT_QUEUE_TARGET     (UT_RATE * 500 / 1000)
+#endif
+#define UT_QUEUE_START      (UT_RATE * 200 / 1000)
 #define UT_TOPUP_MAX        (4 * UT_BLOCK_FRAMES)
 #define UT_GAIN_ONE         65536
 #define UT_INSTANCE_BASE    0x40000000
@@ -137,15 +152,19 @@ static int16_t s_fill[UT_BLOCK_FRAMES * 2];
 static int32_t s_fill_frames;
 static volatile uint32_t s_head;
 static volatile uint32_t s_tail;
+
+#ifndef SIMULATOR
+#define UT_AUDIO_STACK_BYTES (32 * 1024)
+static long long s_audio_stack[UT_AUDIO_STACK_BYTES / sizeof(long long)];
+static unsigned int s_audio_thread_id;
+static volatile bool s_audio_thread_stop;
+static volatile bool s_audio_busy;
+static volatile bool s_game_busy;
+#endif
 static bool s_output_open;
 static bool s_output_started;
 
-/* One-pole DC blocker at about 3.5 Hz. mus_story.ogg carries a +1776 DC
- * bias of its own; removing it keeps the output centred and the headroom
- * for the audible signal. */
-#define UT_DC_R 65503           /* 0.9995 in Q16 */
-static int32_t s_dc_x[2];
-static int64_t s_dc_y[2];
+
 
 static double s_frames_wanted;
 static uint64_t s_frames_mixed;
@@ -287,7 +306,7 @@ static void voice_update_step(struct ut_voice *v)
     v->step = (uint32_t)step;
 }
 
-static int16_t ut_clip16(int32_t s)
+static inline __attribute__((always_inline)) int16_t ut_clip16(int32_t s)
 {
     if (s > 32767)
         return 32767;
@@ -541,10 +560,7 @@ static int voice_fill_ogg(struct ut_voice *v, int room)
 
     for (attempt = 0; attempt < 2; attempt++)
     {
-        uint64_t t0 = ut_now_us();
-
         n = ov_read_fixed(&v->vf, &pcm, room, &section);
-        s_decode_us += ut_now_us() - t0;
         if (n > 0)
         {
             s_decoded_frames += (uint64_t)n;
@@ -631,6 +647,7 @@ static int voice_fill_wav(struct ut_voice *v, int room)
 
 static void voice_fill(struct ut_voice *v)
 {
+    uint64_t t0 = ut_now_us();
     int room = UT_FIFO_FRAMES - (v->fifo_start + v->fifo_count);
 
     if (room <= 0)
@@ -638,7 +655,10 @@ static void voice_fill(struct ut_voice *v)
         voice_compact(v);
         room = UT_FIFO_FRAMES - v->fifo_count;
         if (room <= 0)
+        {
+            s_decode_us += ut_now_us() - t0;
             return;
+        }
     }
     if (room < 64)
     {
@@ -649,71 +669,37 @@ static void voice_fill(struct ut_voice *v)
         voice_fill_ogg(v, room);
     else if (v->source == UT_SRC_WAV)
         voice_fill_wav(v, room);
-}
-
-/* Returns one stereo output frame, advancing the resampler. */
-static bool voice_next(struct ut_voice *v, int16_t out[2])
-{
-    int stride = v->src_channels;
-    int32_t l0, r0, l1, r1;
-    int32_t frac;
-    int16_t *p;
-
-    if (v->fifo_count < 2 && !v->ended)
-        voice_fill(v);
-    if (v->fifo_count < 1)
-        return false;
-
-    p = v->fifo + (size_t)v->fifo_start * stride;
-    l0 = p[0];
-    r0 = stride > 1 ? p[1] : p[0];
-    l1 = l0;
-    r1 = r0;
-    if (v->fifo_count > 1)
-    {
-        int16_t *q = p + stride;
-
-        l1 = q[0];
-        r1 = stride > 1 ? q[1] : q[0];
-    }
-
-    frac = (int32_t)v->frac;
-    out[0] = (int16_t)(l0 + (((l1 - l0) * frac) >> 16));
-    out[1] = (int16_t)(r0 + (((r1 - r0) * frac) >> 16));
-
-    v->frac += v->step;
-    while (v->frac >= 65536)
-    {
-        v->frac -= 65536;
-        v->fifo_start++;
-        v->fifo_count--;
-        v->src_frames++;
-    }
-    if (v->fifo_count == 0)
-    {
-        v->fifo_start = 0;
-        v->frac = 0;
-    }
-    return true;
+    s_decode_us += ut_now_us() - t0;
 }
 
 /* -------------------------------------------------------------------------
  * Mixing and the PCM block queue
  */
 
-static int32_t voice_amp(const struct ut_voice *v)
+/* (a * b) >> 16, exact for a and b in [0, 65536] with a 32-bit multiply. */
+static inline __attribute__((always_inline)) int32_t ut_mul16(int32_t a,
+                                                               int32_t b)
 {
-    int64_t amp = ((int64_t)v->base_gain * v->gain) >> 16;
+    uint32_t lo = (uint32_t)(a & 0xffff) * (uint32_t)b;
 
-    amp = (amp * s_master_gain) >> 16;
+    return (int32_t)(((uint32_t)(a >> 16) * (uint32_t)b) + (lo >> 16));
+}
+
+static inline __attribute__((always_inline))
+int32_t voice_amp(const struct ut_voice *v)
+{
+    int32_t amp = ut_mul16(v->base_gain, v->gain);
+
+    amp = ut_mul16(amp, s_master_gain);
     if (amp > UT_GAIN_ONE)
         amp = UT_GAIN_ONE;
     if (amp < 0)
         amp = 0;
-    return (int32_t)amp;
+    return amp;
 }
 
-static void voice_advance_gain(struct ut_voice *v)
+static inline __attribute__((always_inline)) void voice_step_gain(
+    struct ut_voice *v)
 {
     if (v->fade_left > 0)
     {
@@ -721,71 +707,245 @@ static void voice_advance_gain(struct ut_voice *v)
         if (--v->fade_left == 0)
             v->gain = v->gain_target;
     }
-    else
-    {
-        v->gain = v->gain_target;
-    }
 }
 
-static void dc_block(int16_t *dst, int frames)
+/* Mixes up to `frames` frames of one voice into acc. The voice is pulled in
+ * spans bounded by its decoded FIFO, and resampling runs only when its step
+ * needs it. No call is made per sample. */
+static void mix_voice(struct ut_voice *v, int32_t *acc, int frames)
 {
-    int i, c;
+    int done = 0;
+    int stride = v->src_channels;
 
-    for (i = 0; i < frames; i++)
+    while (done < frames)
     {
-        for (c = 0; c < 2; c++)
-        {
-            int32_t x = dst[i * 2 + c];
-            int64_t y = ((int64_t)(x - s_dc_x[c]) << 16) +
-                        ((UT_DC_R * s_dc_y[c]) >> 16);
+        int16_t *p;
+        int32_t amp;
+        int i, n;
 
-            s_dc_x[c] = x;
-            s_dc_y[c] = y;
-            dst[i * 2 + c] = ut_clip16((int32_t)((y + 32768) >> 16));
+        if (v->fifo_count < 2 && !v->ended)
+            voice_fill(v);
+        if (v->fifo_count < 1)
+        {
+            voice_stop(v);
+            return;
+        }
+
+        amp = voice_amp(v);
+        if (v->step == 65536 && v->frac == 0)
+        {
+            n = v->fifo_count;
+            if (n > frames - done)
+                n = frames - done;
+            p = v->fifo + (size_t)v->fifo_start * stride;
+            if (v->fade_left == 0)
+            {
+                int32_t *a = acc + done * 2;
+
+                if (amp != 0 && stride == 2)
+                {
+                    for (i = 0; i < n; i++)
+                    {
+                        a[i * 2] += (p[i * 2] * amp) >> 16;
+                        a[i * 2 + 1] += (p[i * 2 + 1] * amp) >> 16;
+                    }
+                }
+                else if (amp != 0)
+                {
+                    for (i = 0; i < n; i++)
+                    {
+                        int32_t s = (p[i] * amp) >> 16;
+
+                        a[i * 2] += s;
+                        a[i * 2 + 1] += s;
+                    }
+                }
+            }
+            else if (stride == 2)
+            {
+                int32_t *a = acc + done * 2;
+
+                for (i = 0; i < n; i++)
+                {
+                    voice_step_gain(v);
+                    amp = voice_amp(v);
+                    if (amp != 0)
+                    {
+                        a[i * 2] += (p[i * 2] * amp) >> 16;
+                        a[i * 2 + 1] += (p[i * 2 + 1] * amp) >> 16;
+                    }
+                }
+            }
+            else
+            {
+                int32_t *a = acc + done * 2;
+
+                for (i = 0; i < n; i++)
+                {
+                    int32_t s;
+
+                    voice_step_gain(v);
+                    amp = voice_amp(v);
+                    if (amp != 0)
+                    {
+                        s = (p[i] * amp) >> 16;
+                        a[i * 2] += s;
+                        a[i * 2 + 1] += s;
+                    }
+                }
+            }
+            v->fifo_start += n;
+            v->fifo_count -= n;
+            v->src_frames += n;
+            if (v->fifo_count == 0)
+            {
+                v->fifo_start = 0;
+                v->frac = 0;
+            }
+            done += n;
+            continue;
+        }
+
+        {
+            int32_t frac = (int32_t)v->frac;
+            uint32_t step = v->step;
+            int32_t l0, r0, l1, r1;
+            int32_t *a = acc + done * 2;
+            int produced = 0;
+
+            p = v->fifo + (size_t)v->fifo_start * stride;
+            l0 = p[0];
+            r0 = stride > 1 ? p[1] : p[0];
+            l1 = l0;
+            r1 = r0;
+            if (v->fifo_count > 1)
+            {
+                l1 = p[stride];
+                r1 = stride > 1 ? p[stride + 1] : p[stride];
+            }
+
+            if (v->ended)
+            {
+                n = frames - done;
+            }
+            else
+            {
+                uint32_t limit = (uint32_t)(v->fifo_count - 1) << 16;
+
+                n = 1 + (int)((limit - (uint32_t)frac - 1) / step);
+                if (n > frames - done)
+                    n = frames - done;
+            }
+
+            for (i = 0; i < n; i++)
+            {
+                int32_t l = l0 + (((l1 - l0) * frac) >> 16);
+                int32_t r = r0 + (((r1 - r0) * frac) >> 16);
+
+                if (v->fade_left > 0)
+                {
+                    voice_step_gain(v);
+                    amp = voice_amp(v);
+                }
+                if (amp != 0)
+                {
+                    a[produced * 2] += (l * amp) >> 16;
+                    a[produced * 2 + 1] += (r * amp) >> 16;
+                }
+                produced++;
+
+                frac += (int32_t)step;
+                while (frac >= 65536)
+                {
+                    frac -= 65536;
+                    v->fifo_start++;
+                    v->fifo_count--;
+                    v->src_frames++;
+                }
+                if (v->fifo_count == 0)
+                {
+                    v->fifo_start = 0;
+                    frac = 0;
+                    break;
+                }
+                p = v->fifo + (size_t)v->fifo_start * stride;
+                l0 = p[0];
+                r0 = stride > 1 ? p[1] : p[0];
+                if (v->fifo_count > 1)
+                {
+                    l1 = p[stride];
+                    r1 = stride > 1 ? p[stride + 1] : p[stride];
+                }
+                else
+                {
+                    l1 = l0;
+                    r1 = r0;
+                }
+            }
+
+            v->frac = (uint32_t)frac;
+            done += produced;
         }
     }
 }
 
-static void mix_frames(int16_t *dst, int frames)
+/* One-pole DC blocker at about 3.5 Hz. mus_story.ogg carries a +1776 DC
+ * bias of its own; removing it keeps the output centred and the headroom
+ * for the audible signal. State is Q12: 32-bit throughout, no 64-bit
+ * multiply in the loop. */
+#define UT_DC_SHIFT 12
+static int32_t s_dc_x[2];
+static int32_t s_dc_y[2];
+
+/* 65503/65536 written as 1 - 1/2048 - 1/65536, which needs no multiply. */
+static inline __attribute__((always_inline)) int32_t ut_dc_decay(int32_t y)
+{
+    return y - (y >> 11) - (y >> 16);
+}
+
+/* Clips the accumulator once and DC-blocks it in the same pass. */
+static void clip_dc(int16_t *dst, const int32_t *src, int frames)
 {
     int i;
+
+    for (i = 0; i < frames; i++)
+    {
+        int32_t xl = ut_clip16(src[i * 2]);
+        int32_t xr = ut_clip16(src[i * 2 + 1]);
+        int32_t yl = ((xl - s_dc_x[0]) << UT_DC_SHIFT) +
+                     ut_dc_decay(s_dc_y[0]);
+        int32_t yr = ((xr - s_dc_x[1]) << UT_DC_SHIFT) +
+                     ut_dc_decay(s_dc_y[1]);
+
+        s_dc_x[0] = xl;
+        s_dc_x[1] = xr;
+        s_dc_y[0] = yl;
+        s_dc_y[1] = yr;
+        dst[i * 2] = ut_clip16((yl +
+            (1 << (UT_DC_SHIFT - 1))) >> UT_DC_SHIFT);
+        dst[i * 2 + 1] = ut_clip16((yr +
+            (1 << (UT_DC_SHIFT - 1))) >> UT_DC_SHIFT);
+    }
+}
+
+static int32_t s_acc[UT_BLOCK_FRAMES * 2] __attribute__((aligned(4)));
+
+static void mix_frames(int16_t *dst, int frames)
+{
     int vi;
 
-    memset(dst, 0, (size_t)frames * 2 * sizeof(int16_t));
+    memset(s_acc, 0, (size_t)frames * 2 * sizeof(int32_t));
 
     for (vi = 0; vi < UT_VOICES; vi++)
     {
         struct ut_voice *v = &s_voices[vi];
-        int32_t amp;
 
         if (!v->active || v->paused)
             continue;
-        amp = voice_amp(v);
-        for (i = 0; i < frames; i++)
-        {
-            int16_t s[2];
-            int32_t l, r;
-
-            if (!voice_next(v, s))
-            {
-                voice_stop(v);
-                break;
-            }
-            if (v->fade_left > 0)
-            {
-                voice_advance_gain(v);
-                amp = voice_amp(v);
-            }
-            if (amp == 0)
-                continue;
-            l = dst[i * 2] + ((s[0] * amp) >> 16);
-            r = dst[i * 2 + 1] + ((s[1] * amp) >> 16);
-            dst[i * 2] = ut_clip16(l);
-            dst[i * 2 + 1] = ut_clip16(r);
-        }
+        mix_voice(v, s_acc, frames);
     }
 
-    dc_block(dst, frames);
+    clip_dc(dst, s_acc, frames);
 }
 
 static bool any_voice_active(void)
@@ -799,6 +959,20 @@ static bool any_voice_active(void)
     }
     return false;
 }
+
+#ifndef SIMULATOR
+static bool any_voice_loops(void)
+{
+    int i;
+
+    for (i = 0; i < UT_VOICES; i++)
+    {
+        if (s_voices[i].active && s_voices[i].loop)
+            return true;
+    }
+    return false;
+}
+#endif
 
 static void queue_reset(void)
 {
@@ -835,6 +1009,13 @@ static void queue_block(const int16_t *data, int frames)
 
     if (!s_output_started)
     {
+#ifndef SIMULATOR
+        /* A looping track is given a head start, so the first long frame
+         * cannot drain the queue before it has been filled. */
+        if (s_audio_thread_id != 0 && any_voice_loops() &&
+            (int)(s_head - s_tail) * UT_BLOCK_FRAMES < UT_QUEUE_START)
+            return;
+#endif
         /* Let the mixer fetch the first block through the callback. Passing
          * it as initial data races with a callback that can run before the
          * tail is advanced, which makes tail outrun head. */
@@ -887,6 +1068,78 @@ static void output_stop(void)
         ut_audio_output_stop();
     queue_reset();
 }
+
+#ifndef SIMULATOR
+/* The audio thread decodes and mixes while the game thread is busy. Rockbox
+ * is cooperative, so s_audio_busy covers the file reads that yield inside a
+ * service pass: the game thread waits for it before touching a voice. */
+static void audio_wait_idle(void)
+{
+    while (s_audio_busy)
+        yield();
+}
+
+static void audio_lock_game(void)
+{
+    audio_wait_idle();
+    s_game_busy = true;
+}
+
+static void audio_unlock_game(void)
+{
+    s_game_busy = false;
+}
+
+static void audio_service(void)
+{
+    int queued;
+
+    if (!s_output_open)
+    {
+        s_output_open = ut_audio_output_open();
+        if (!s_output_open)
+            return;
+    }
+
+    queued = (int)(s_head - s_tail) * UT_BLOCK_FRAMES + s_fill_frames;
+    /* Fill to the target in one turn: the game thread may not yield again
+     * for a whole frame. */
+    if (queued < UT_QUEUE_TARGET)
+        mix_queue(UT_QUEUE_TARGET - queued);
+}
+
+static void audio_thread(void)
+{
+    while (!s_audio_thread_stop)
+    {
+        if (s_game_busy || s_all_paused || !any_voice_active())
+        {
+            sleep(1);
+            continue;
+        }
+
+        s_audio_busy = true;
+        audio_service();
+        s_audio_busy = false;
+
+        if (!any_voice_active())
+        {
+            if (s_fill_frames > 0)
+            {
+                queue_capture(s_fill, s_fill_frames);
+                s_fill_frames = 0;
+            }
+            output_stop();
+        }
+        sleep(1);
+    }
+    thread_exit();
+}
+#else
+#define audio_wait_idle()   do { } while (0)
+#define audio_lock_game()   do { } while (0)
+#define audio_unlock_game() do { } while (0)
+#endif
 
 void ut_audio_set_capture(ut_audio_capture_fn fn, void *user)
 {
@@ -968,6 +1221,8 @@ static int32_t play_sound(AudioSystem *base, int32_t sound_index,
     int32_t user_gain;
 
     (void)base;
+
+    audio_wait_idle();
 
     if (sound_index >= UT_STREAM_BASE &&
         sound_index < UT_STREAM_BASE + UT_STREAM_SLOTS)
@@ -1071,15 +1326,40 @@ static void ut_audio_init(AudioSystem *base, DataWin *dw,
     }
 
     s_audio = a;
+    s_all_paused = false;
+    s_frames_wanted = 0;
     arrput(base->audioGroups, dw);
     ut_log("UNDERTALE: audio from %s, %u sounds\n", s_dir,
            (unsigned)dw->sond.count);
+
+#ifndef SIMULATOR
+    s_audio_thread_stop = false;
+    s_audio_busy = false;
+    s_game_busy = false;
+    s_audio_thread_id = create_thread(audio_thread, s_audio_stack,
+                                      sizeof(s_audio_stack), 0,
+                                      "undertale audio"
+                                      IF_PRIO(, PRIORITY_PLAYBACK)
+                                      IF_COP(, CPU));
+    if (!s_audio_thread_id)
+        ut_log("UNDERTALE: audio thread not started; mixing on the game "
+               "thread\n");
+#endif
 }
 
 static void ut_audio_destroy(AudioSystem *base)
 {
     struct ut_audio *a = (struct ut_audio *)base;
     int i;
+
+#ifndef SIMULATOR
+    if (s_audio_thread_id)
+    {
+        s_audio_thread_stop = true;
+        thread_wait(s_audio_thread_id);
+        s_audio_thread_id = 0;
+    }
+#endif
 
     for (i = 0; i < UT_VOICES; i++)
         voice_stop(&s_voices[i]);
@@ -1121,6 +1401,21 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
 
     if (s_all_paused)
         return;
+
+#ifndef SIMULATOR
+    if (s_audio_thread_id != 0)
+    {
+        int active = 0;
+        int vi;
+
+        for (vi = 0; vi < UT_VOICES; vi++)
+            active += s_voices[vi].active;
+        if (active > s_max_voices)
+            s_max_voices = active;
+        return;
+    }
+#endif
+
     if (!any_voice_active())
     {
         if (s_fill_frames > 0)
@@ -1149,7 +1444,13 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
 
     mix_queue(want);
 
+#ifdef SIMULATOR
+    /* A capture records the mix timeline, not the output timeline. Top-up
+     * depends on wall-clock drain and would move effects in the file. */
+    if (s_output_started && any_voice_active() && !s_capture)
+#else
     if (s_output_started && any_voice_active())
+#endif
     {
         int queued = (int)(s_head - s_tail) * UT_BLOCK_FRAMES +
                      s_fill_frames;
@@ -1183,6 +1484,7 @@ static void ut_audio_stop_sound(AudioSystem *base, int32_t value)
     int i;
 
     (void)base;
+    audio_wait_idle();
     for (i = 0; i < UT_VOICES; i++)
     {
         if (!s_voices[i].active)
@@ -1200,6 +1502,7 @@ static void ut_audio_stop_all(AudioSystem *base)
     int i;
 
     (void)base;
+    audio_wait_idle();
     for (i = 0; i < UT_VOICES; i++)
         voice_stop(&s_voices[i]);
     output_stop();
@@ -1259,6 +1562,7 @@ static void ut_audio_resume_sound(AudioSystem *base, int32_t value)
 static void ut_audio_pause_all(AudioSystem *base)
 {
     (void)base;
+    audio_wait_idle();
     s_all_paused = true;
     ut_audio_output_pause(true);
 }
@@ -1266,6 +1570,7 @@ static void ut_audio_pause_all(AudioSystem *base)
 static void ut_audio_resume_all(AudioSystem *base)
 {
     (void)base;
+    audio_wait_idle();
     s_all_paused = false;
     ut_audio_output_pause(false);
 }
@@ -1411,6 +1716,7 @@ static void ut_audio_set_position(AudioSystem *base, int32_t value,
     (void)base;
     if (seconds < 0.0f)
         seconds = 0.0f;
+    audio_lock_game();
     for (i = 0; i < UT_VOICES; i++)
     {
         struct ut_voice *v = &s_voices[i];
@@ -1421,6 +1727,7 @@ static void ut_audio_set_position(AudioSystem *base, int32_t value,
             (!is_sound_index(value) && v->id == (uint32_t)value))
             voice_seek(v, (int64_t)(seconds * (float)v->src_rate));
     }
+    audio_unlock_game();
 }
 
 static float ut_audio_get_length(AudioSystem *base, int32_t value)
@@ -1503,6 +1810,7 @@ static bool ut_audio_destroy_stream(AudioSystem *base, int32_t stream)
     slot = stream - UT_STREAM_BASE;
     if (slot < 0 || slot >= UT_STREAM_SLOTS || !s_audio->streams[slot].used)
         return false;
+    audio_wait_idle();
     for (i = 0; i < UT_VOICES; i++)
     {
         if (s_voices[i].active && s_voices[i].sound_index == stream)
@@ -1527,6 +1835,92 @@ void ut_audio_get_stats(struct ut_audio_stats *stats)
     stats->mem_peak = ut_audio_mem_peak();
     stats->max_voices = s_max_voices;
 }
+
+#ifdef SIMULATOR
+void ut_audio_bench(const char *dir, const char *const *files,
+                    const float *pitches, int count, int seconds)
+{
+    int16_t block[UT_BLOCK_FRAMES * 2];
+    uint64_t start, total_us, target, mixed;
+    uint32_t hash = 2166136261u;
+    int i;
+
+    if (!dir || !files || count <= 0 || seconds <= 0)
+        return;
+    if (count > UT_VOICES)
+        count = UT_VOICES;
+
+    ut_log("UNDERTALE: audio bench start, dir %s\n", dir);
+    snprintf(s_dir, sizeof(s_dir), "%s", dir);
+    for (i = 0; i < UT_VOICES; i++)
+        voice_stop(&s_voices[i]);
+    queue_reset();
+    s_decode_us = 0;
+    s_decoded_frames = 0;
+    s_frames_mixed = 0;
+    s_underruns = 0;
+    s_dropped_frames = 0;
+
+    for (i = 0; i < count; i++)
+    {
+        struct ut_voice *v = voice_alloc(0);
+
+        ut_log("UNDERTALE: audio bench opening %s\n", files[i]);
+        if (!voice_open_stream(v, files[i]))
+        {
+            ut_log("UNDERTALE: audio bench cannot open %s\n", files[i]);
+            voice_stop(v);
+            continue;
+        }
+        v->sound_index = -1;
+        v->priority = 0;
+        v->loop = true;
+        v->serial = ++s_serial;
+        v->id = s_next_id++;
+        v->base_gain = UT_GAIN_ONE;
+        v->asset_pitch = 1.0f;
+        v->user_pitch = pitches ? pitches[i] : 1.0f;
+        v->gain = v->gain_target = UT_GAIN_ONE;
+        v->fade_left = 0;
+        v->src_frames = 0;
+        v->ended = false;
+        voice_update_step(v);
+        v->active = true;
+        ut_log("UNDERTALE: audio bench voice %d: %s, %d Hz, %d ch, "
+               "%.2fx\n", i, files[i], (int)v->src_rate,
+               (int)v->src_channels, (double)v->user_pitch);
+    }
+
+    start = ut_now_us();
+    mixed = 0;
+    target = (uint64_t)seconds * UT_RATE;
+    while (mixed < target)
+    {
+        int n = (int)(target - mixed);
+
+        if (n > UT_BLOCK_FRAMES)
+            n = UT_BLOCK_FRAMES;
+        mix_frames(block, n);
+        mixed += (uint64_t)n;
+        for (i = 0; i < n * 2; i++)
+            hash = (hash ^ (uint16_t)block[i]) * 16777619u;
+    }
+    total_us = ut_now_us() - start;
+
+    ut_log("UNDERTALE: audio bench %llu frames in %llu us: "
+           "total %llu us/s, decode %llu us/s, mix %llu us/s, "
+           "decoded %llu, hash %08x\n",
+           (unsigned long long)mixed, (unsigned long long)total_us,
+           (unsigned long long)(total_us / (uint64_t)seconds),
+           (unsigned long long)(s_decode_us / (uint64_t)seconds),
+           (unsigned long long)((total_us - s_decode_us) /
+                                (uint64_t)seconds),
+           (unsigned long long)s_decoded_frames, (unsigned)hash);
+
+    for (i = 0; i < UT_VOICES; i++)
+        voice_stop(&s_voices[i]);
+}
+#endif /* SIMULATOR */
 
 static AudioSystemVtable ut_audio_vtable;
 
