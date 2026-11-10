@@ -26,6 +26,8 @@
 #include "core_alloc.h"
 #include "audio.h"
 #include "settings/settings.h"
+#include "system/volume.h"
+#include "sound.h"
 #include "draw/viewport.h"
 #include "widgets/splash.h"
 #include "root_menu.h"
@@ -172,6 +174,36 @@ static void screen_give_back(void)
     viewportmanager_theme_undo(SCREEN_MAIN, true);
 }
 
+#define UT_VOL_SHOW_TICKS   (HZ * 3 / 2)
+#define UT_VOL_DELAY_TICKS  (HZ * 2 / 5)
+#define UT_VOL_REPEAT_TICKS (HZ / 10)
+#define UT_VOL_BAR_W        200
+#define UT_VOL_BAR_H        8
+
+static int s_vol_dir;
+static bool s_vol_chord;
+static long s_vol_next;
+
+/* Drawn over the game's frame for a moment after any volume change. */
+static void draw_volume_bar(void)
+{
+    int lo = sound_min(SOUND_VOLUME);
+    int hi = sound_max(SOUND_VOLUME);
+    int x = (LCD_WIDTH - UT_VOL_BAR_W) / 2;
+    int y = 8;
+    int fill;
+
+    if (hi <= lo)
+        return;
+    fill = (global_status.volume - lo) * (UT_VOL_BAR_W - 4) / (hi - lo);
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_set_foreground(LCD_BLACK);
+    lcd_fillrect(x - 2, y - 2, UT_VOL_BAR_W + 4, UT_VOL_BAR_H + 4);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_drawrect(x, y, UT_VOL_BAR_W, UT_VOL_BAR_H);
+    lcd_fillrect(x + 2, y + 2, fill, UT_VOL_BAR_H - 4);
+}
+
 void ut_present_frame(const uint16_t *fb, int w, int h)
 {
     int y;
@@ -186,6 +218,10 @@ void ut_present_frame(const uint16_t *fb, int w, int h)
     for (y = 0; y < h; y++)
         memcpy(FBADDR(0, y), fb + (size_t)y * w,
                (size_t)w * sizeof(fb_data));
+    if (global_status.last_volume_change &&
+        TIME_BEFORE(current_tick,
+                    global_status.last_volume_change + UT_VOL_SHOW_TICKS))
+        draw_volume_bar();
     lcd_update();
 }
 
@@ -217,6 +253,35 @@ uint32_t ut_buttons(void)
     if (ut_sim_owned)
         b = ut_sim_buttons;
 #endif
+
+    /* Menu held with Prev or Next is the volume, repeating while held. Once
+     * the chord is used the game sees none of the three until Menu is let
+     * go, so Up is released rather than walked. */
+    if (b & UT_BTN_MENU)
+    {
+        int dir = (b & UT_BTN_RIGHT) ? 1 : (b & UT_BTN_LEFT) ? -1 : 0;
+
+        if (dir && dir != s_vol_dir)
+        {
+            adjust_volume(dir);
+            s_vol_next = current_tick + UT_VOL_DELAY_TICKS;
+        }
+        else if (dir && TIME_AFTER(current_tick, s_vol_next))
+        {
+            adjust_volume(dir);
+            s_vol_next = current_tick + UT_VOL_REPEAT_TICKS;
+        }
+        if (dir)
+            s_vol_chord = true;
+        s_vol_dir = dir;
+        if (s_vol_chord)
+            b &= ~(UT_BTN_MENU | UT_BTN_LEFT | UT_BTN_RIGHT);
+    }
+    else
+    {
+        s_vol_chord = false;
+        s_vol_dir = 0;
+    }
     return b;
 }
 
