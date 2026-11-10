@@ -474,6 +474,49 @@ bool undertale_cover_draw(int x, int y, int size)
     return true;
 }
 
+/* Diagnostic: after a return to the Games list, logs once a second for half
+ * a minute, so a hang after quitting shows when it happened and what was
+ * still running. This thread runs below the UI: if the UI thread spins, the
+ * lines stop; if it blocks, they carry on. */
+#ifndef SIMULATOR
+#include "pcm_mixer.h"
+
+static long s_watch_stack[8192 / sizeof(long)];
+static volatile bool s_watching;
+
+static void ut_watch_thread(void)
+{
+    long t0 = current_tick;
+    int i;
+
+    for (i = 0; i < 30; i++)
+    {
+        ut_log("UNDERTALE: after quit +%lds chan %d audio %d "
+               "free %u KB buttons %x\n", (current_tick - t0) / HZ,
+               (int)mixer_channel_status(PCM_MIXER_CHAN_PLAYBACK),
+               audio_status(), (unsigned)(core_allocatable() >> 10),
+               (unsigned)button_status());
+        sleep(HZ);
+    }
+    s_watching = false;
+}
+
+static void watch_start(void)
+{
+    if (s_watching)
+        return;
+    s_watching = true;
+    if (create_thread(ut_watch_thread, s_watch_stack, sizeof(s_watch_stack),
+                      0, "undertale watch"
+                      IF_PRIO(, PRIORITY_BACKGROUND) IF_COP(, CPU)) == 0)
+        s_watching = false;
+}
+#else
+static void watch_start(void)
+{
+}
+#endif
+
 int undertale_screen(void)
 {
     char path[64];
@@ -550,6 +593,7 @@ int undertale_screen(void)
 
     ut_heap_deinit();
     pool_give();
+    watch_start();
 
     if (s_result == UT_ERR_NO_MEMORY)
         splash(HZ * 2, "Not enough memory for Undertale");
