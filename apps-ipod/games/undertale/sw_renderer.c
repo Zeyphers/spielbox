@@ -74,10 +74,9 @@ typedef struct {
     uint8_t b[32];
 } SWColorState;
 
-/* A room tile cache holds the leading run of room tiles, the ones drawn
- * before every visible instance. Such a run cannot be interleaved with an
- * instance draw, so its pixels can be composed once into a room-space buffer
- * and copied back until the tiles or their order change. */
+/* A room tile cache composes maximal runs of consecutive tiles from the
+ * runner's draw order, each into its own room-space buffer. The tile cache
+ * section below states the exactness rules. */
 #define SW_TILE_CACHE_MAX_PIXELS (640 * 480)
 #define SW_TILE_CACHE_MAX_SPANS  16384
 
@@ -88,16 +87,27 @@ typedef struct {
 } SWTileSpan;
 
 typedef struct {
-    Room* room;
-    int32_t count;
-    int32_t* indices;
-    RoomTile* tiles;
-    int32_t nextTile;
+    int32_t firstTile;      /* index into SWTileCache.indices */
+    int32_t tileCount;
     uint16_t* rgb;
     SWTileSpan* spans;
     int32_t spanCount;
     int32_t originX, originY;
     int32_t w, h;
+    bool built;
+} SWTileCacheRun;
+
+typedef struct {
+    Room* room;
+    int32_t count;          /* cached tiles, in draw order */
+    int32_t capacity;
+    int32_t* indices;
+    RoomTile* tiles;
+    int32_t runCount;
+    SWTileCacheRun* runs;
+    int32_t nextTile;
+    int32_t nextRun;
+    int32_t pixelsUsed;
     bool haveSet;
     bool contentTried;
     bool contentScaled;
@@ -177,7 +187,6 @@ typedef struct SWRenderer {
 
     SWTileCache tileCache;
     bool tileCacheViewDone;
-    bool tileCacheBlitted;
     bool tileCacheBuildTried;
     bool tileCacheOverride;
     SWTarget tileCacheTarget;
@@ -2338,16 +2347,25 @@ static void swDrawSpritePart(Renderer* renderer, int32_t tpagIndex,
 
 /* ===[ Room tile cache ]=== */
 
+/* A room's tiles are drawn in depth order, interleaved with instance draws.
+ * Every maximal run of tiles in that order is composed once into a room-space
+ * buffer and copied back when the run is reached. Nothing can draw between the
+ * tiles of a run, so the composed pixels are the ones the per-tile path would
+ * produce; runs are blitted in draw order, so instances between them still
+ * draw in between. A run that cannot be composed exactly falls back to the
+ * per-tile path on its own, and the composed runs together may not exceed the
+ * pixel budget. */
+
 static void swTileCacheFreeBuffers(SWTileCache* c) {
-    free(c->rgb);
-    c->rgb = nullptr;
-    free(c->spans);
-    c->spans = nullptr;
-    c->spanCount = 0;
-    c->originX = 0;
-    c->originY = 0;
-    c->w = 0;
-    c->h = 0;
+    for (int32_t i = 0; c->runCount > i; i++) {
+        free(c->runs[i].rgb);
+        c->runs[i].rgb = nullptr;
+        free(c->runs[i].spans);
+        c->runs[i].spans = nullptr;
+        c->runs[i].spanCount = 0;
+        c->runs[i].built = false;
+    }
+    c->pixelsUsed = 0;
     c->built = false;
 }
 
@@ -2357,8 +2375,13 @@ static void swTileCacheReset(SWTileCache* c) {
     c->indices = nullptr;
     free(c->tiles);
     c->tiles = nullptr;
+    free(c->runs);
+    c->runs = nullptr;
     c->count = 0;
+    c->capacity = 0;
+    c->runCount = 0;
     c->nextTile = 0;
+    c->nextRun = 0;
     c->haveSet = false;
     c->contentTried = false;
     c->room = nullptr;
@@ -2456,110 +2479,159 @@ static bool swSameRoomTile(const RoomTile* a, const RoomTile* b) {
            a->color == b->color && a->alpha == b->alpha;
 }
 
-static int32_t swTileCacheLeadingCount(Runner* runner, Room* room,
-                                       bool* valid) {
+/* Counts the tiles and the runs of consecutive tiles in the runner's draw
+ * order, so the capture arrays can be sized exactly. */
+static bool swTileCacheCount(Runner* runner, Room* room,
+                             int32_t* tileCount, int32_t* runCount) {
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
-    int32_t leading = 0;
+    bool inRun = false;
+    int32_t tiles = 0, runs = 0;
 
-    *valid = true;
     for (int32_t i = 0; drawableCount > i; i++) {
         Drawable* d = &drawables[i];
 
         if (d->type == DRAWABLE_TILE) {
             if (d->tileIndex < 0 || (uint32_t) d->tileIndex >= room->tileCount)
-                *valid = false;
-            leading++;
+                return false;
+            if (!inRun) {
+                runs++;
+                inRun = true;
+            }
+            tiles++;
         } else if (d->type == DRAWABLE_INSTANCE) {
             if (d->instance == nullptr || !d->instance->active ||
                 !d->instance->visible)
                 continue;
-            break;
+            inRun = false;
         } else {
             break;
         }
     }
-    return leading;
+
+    *tileCount = tiles;
+    *runCount = runs;
+    return true;
+}
+
+static bool swTileCacheReserve(SWTileCache* c, int32_t count) {
+    int32_t capacity;
+    int32_t* indices;
+    RoomTile* tiles;
+
+    if (count <= c->capacity) return true;
+    capacity = c->capacity > 0 ? c->capacity : 64;
+    while (count > capacity) capacity *= 2;
+
+    indices = (int32_t*) realloc(c->indices,
+                                 (size_t) capacity * sizeof(int32_t));
+    if (indices == nullptr) return false;
+    c->indices = indices;
+
+    tiles = (RoomTile*) realloc(c->tiles,
+                                (size_t) capacity * sizeof(RoomTile));
+    if (tiles == nullptr) return false;
+    c->tiles = tiles;
+
+    c->capacity = capacity;
+    return true;
 }
 
 static bool swTileCacheCapture(SWRenderer* r, Runner* runner, Room* room) {
     SWTileCache* c = &r->tileCache;
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
-    int32_t leading;
-    bool valid;
-    int32_t i, k;
+    int32_t tileCount, runCount;
+    int32_t k = 0, run = 0;
+    bool inRun = false;
 
-    leading = swTileCacheLeadingCount(runner, room, &valid);
+    c->count = 0;
+    c->runCount = 0;
+    c->haveSet = true;
+    c->contentTried = true;
 
-    if (!valid) {
+    if (!swTileCacheCount(runner, room, &tileCount, &runCount)) {
         swTileCacheReject(c, room, "drawable list has a bad tile index");
-        leading = 0;
-    } else if (leading == 0) {
-        swTileCacheReject(c, room,
-                          "first visible drawable is not a tile");
+        return false;
     }
+    if (tileCount == 0) {
+        swTileCacheReject(c, room, "no tiles in the draw order");
+        return false;
+    }
+    if (!swTileCacheReserve(c, tileCount)) {
+        ut_heap_clear_oom();
+        swTileCacheReject(c, room, "out of memory for the tile list");
+        return false;
+    }
+    {
+        SWTileCacheRun* runs = (SWTileCacheRun*) realloc(
+            c->runs, (size_t) runCount * sizeof(SWTileCacheRun));
 
-    if (leading > c->count) {
-        int32_t* indices = (int32_t*) realloc(
-            c->indices, (size_t) leading * sizeof(int32_t));
-        RoomTile* tiles = (RoomTile*) realloc(
-            c->tiles, (size_t) leading * sizeof(RoomTile));
-        if (indices != nullptr) c->indices = indices;
-        if (tiles != nullptr) c->tiles = tiles;
-        if (indices == nullptr || tiles == nullptr) {
-            leading = 0;
-            valid = false;
+        if (runs == nullptr) {
+            ut_heap_clear_oom();
+            swTileCacheReject(c, room, "out of memory for the run list");
+            return false;
         }
+        c->runs = runs;
+        memset(c->runs, 0, (size_t) runCount * sizeof(SWTileCacheRun));
     }
 
-    k = 0;
-    for (i = 0; valid && drawableCount > i; i++) {
+    for (int32_t i = 0; drawableCount > i; i++) {
         Drawable* d = &drawables[i];
 
         if (d->type == DRAWABLE_TILE) {
-            int32_t index = d->tileIndex;
-
-            if (index < 0 || (uint32_t) index >= room->tileCount ||
-                k >= leading) {
-                valid = false;
-                break;
+            if (!inRun) {
+                c->runs[run].firstTile = k;
+                run++;
+                inRun = true;
             }
-            c->indices[k] = index;
-            c->tiles[k] = room->tiles[index];
+            c->indices[k] = d->tileIndex;
+            c->tiles[k] = room->tiles[d->tileIndex];
+            c->runs[run - 1].tileCount++;
             k++;
         } else if (d->type == DRAWABLE_INSTANCE) {
             if (d->instance == nullptr || !d->instance->active ||
                 !d->instance->visible)
                 continue;
-            break;
+            inRun = false;
         } else {
             break;
         }
     }
 
-    if (!valid || k != leading) {
-        swTileCacheReject(c, room, "drawable list changed while capturing");
+    if (k != tileCount || run != runCount) {
         c->count = 0;
-        c->haveSet = true;
-        c->contentTried = true;
+        c->runCount = 0;
+        swTileCacheReject(c, room, "drawable list changed while capturing");
         return false;
     }
 
-    c->count = leading;
-    c->haveSet = true;
+    c->count = tileCount;
+    c->runCount = runCount;
     c->contentTried = false;
-    return leading > 0;
+    return true;
 }
 
-static bool swTileCacheSetMatches(SWRenderer* r, Runner* runner, Room* room) {
+/* A visible instance may only sit between runs, never inside one: a run is
+ * blitted as a unit at its first tile. */
+static bool swTileCacheIsBoundary(const SWTileCache* c, int32_t k) {
+    if (k == 0 || k == c->count) return true;
+    for (int32_t i = 0; c->runCount > i; i++) {
+        if (c->runs[i].firstTile == k) return true;
+    }
+    return false;
+}
+
+/* Walks the draw order against the captured tile sequence. compareTiles also
+ * checks each tile's content and its layer's visibility and offset. */
+static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
+                                   bool compareTiles) {
     SWTileCache* c = &r->tileCache;
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
     int32_t k = 0;
 
     if (!c->haveSet) return false;
-
     for (int32_t i = 0; drawableCount > i; i++) {
         Drawable* d = &drawables[i];
 
@@ -2567,22 +2639,34 @@ static bool swTileCacheSetMatches(SWRenderer* r, Runner* runner, Room* room) {
             int32_t index = d->tileIndex;
 
             if (k >= c->count || index != c->indices[k] || index < 0 ||
-                (uint32_t) index >= room->tileCount ||
-                !swSameRoomTile(&room->tiles[index], &c->tiles[k]) ||
-                !swTileCacheLayerUsable(runner, &room->tiles[index]))
+                (uint32_t) index >= room->tileCount)
+                return false;
+            if (compareTiles &&
+                (!swSameRoomTile(&room->tiles[index], &c->tiles[k]) ||
+                 !swTileCacheLayerUsable(runner, &room->tiles[index])))
                 return false;
             k++;
         } else if (d->type == DRAWABLE_INSTANCE) {
             if (d->instance == nullptr || !d->instance->active ||
                 !d->instance->visible)
                 continue;
-            break;
+            if (!swTileCacheIsBoundary(c, k)) return false;
         } else {
             break;
         }
     }
 
     return k == c->count;
+}
+
+static bool swTileCacheRunLayersUsable(Runner* runner, const SWTileCache* c,
+                                       const SWTileCacheRun* run) {
+    for (int32_t i = 0; run->tileCount > i; i++) {
+        if (!swTileCacheLayerUsable(runner,
+                                    &c->tiles[run->firstTile + i]))
+            return false;
+    }
+    return true;
 }
 
 static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
@@ -2592,11 +2676,12 @@ static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
 
     swTileCacheSetRoom(c, room);
     c->nextTile = 0;
+    c->nextRun = 0;
     if (room == nullptr || runner == nullptr) return;
     if (c->built && !swTileCacheScaleMatches(r, c)) swTileCacheFreeBuffers(c);
     if (c->contentTried && !swTileCacheContentScaleMatches(r, c))
         c->contentTried = false;
-    if (swTileCacheSetMatches(r, runner, room)) return;
+    if (swTileCacheWalkMatches(r, runner, room, true)) return;
 
     swTileCacheFreeBuffers(c);
     c->contentTried = false;
@@ -2718,20 +2803,245 @@ static bool swTileSpanAdd(SWTileSpan** spans, int32_t* count, int32_t* capacity,
     return true;
 }
 
-static void swTileCacheBuild(SWRenderer* r, Renderer* renderer) {
+static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
+                                SWTileCacheRun* run) {
+    SWTileCache* c = &r->tileCache;
+    Runner* runner = renderer->runner;
+    DataWin* dw = renderer->dataWin;
+    int32_t minX = INT32_MAX, minY = INT32_MAX;
+    int32_t maxX = INT32_MIN, maxY = INT32_MIN;
+    bool scaled;
+    int32_t sx, sy, us, vs;
+
+    if (!swTileCacheCurrentScale(r, &scaled, &sx, &sy, &us, &vs)) {
+        swTileCacheReject(c, room,
+                          "view transform is not an integer translation");
+        return false;
+    }
+
+    for (int32_t k = 0; run->tileCount > k; k++) {
+        RoomTile* tile = &room->tiles[c->indices[run->firstTile + k]];
+        SWTileDraw d;
+        TexturePageItem* tpag;
+        SWTexture* tex;
+        int64_t right = (int64_t) tile->x + (int64_t) tile->width;
+        int64_t bottom = (int64_t) tile->y + (int64_t) tile->height;
+
+        if (!swTileCacheLayerUsable(runner, tile)) {
+            swTileCacheReject(c, room,
+                              "cached tile layer is hidden or shifted");
+            return false;
+        }
+        if (tile->alpha != 1.0f || tile->scaleX != 1.0f ||
+            tile->scaleY != 1.0f ||
+            (tile->color & 0x00FFFFFFu) != 0x00FFFFFFu) {
+            swTileCacheReject(c, room, "tile alpha, scale or colour is set");
+            return false;
+        }
+        if (tile->width == 0 || tile->height == 0 || tile->x < 0 ||
+            tile->y < 0 || right > room->width || bottom > room->height) {
+            swTileCacheReject(c, room, "tile lies outside the room");
+            return false;
+        }
+        if (!swTileDrawResolve(dw, tile, 0.0f, 0.0f, &d)) {
+            swTileCacheReject(c, room, "tile source rect is empty");
+            return false;
+        }
+        if (!swResolveTexture(r, d.tpagIndex, &tpag, &tex)) {
+            swTileCacheReject(c, room, "tile texture page unavailable");
+            return false;
+        }
+        if (!swTextureRectBinaryAlpha(tex, tpag->sourceX + d.atlasX,
+                                      tpag->sourceY + d.atlasY, d.srcW,
+                                      d.srcH)) {
+            swTileCacheReject(c, room, "tile texture has partial alpha");
+            return false;
+        }
+
+        int32_t px0, py0, px1, py1;
+        swTilePhysicalRect(&d, scaled, sx, sy, &px0, &py0, &px1, &py1);
+        if (px0 < minX) minX = px0;
+        if (py0 < minY) minY = py0;
+        if (px1 > maxX) maxX = px1;
+        if (py1 > maxY) maxY = py1;
+    }
+
+    int32_t w = maxX - minX;
+    int32_t h = maxY - minY;
+    if (w <= 0 || h <= 0) {
+        swTileCacheReject(c, room, "run has no area");
+        return false;
+    }
+    if ((int64_t) c->pixelsUsed + (int64_t) w * (int64_t) h >
+        SW_TILE_CACHE_MAX_PIXELS) {
+        swTileCacheReject(c, room, "cache pixel budget exhausted");
+        return false;
+    }
+
+    size_t pixels = (size_t) w * (size_t) h;
+    uint16_t* rgb = (uint16_t*) malloc(pixels * sizeof(uint16_t));
+    uint8_t* alpha = (uint8_t*) calloc(pixels, 1);
+    if (rgb == nullptr || alpha == nullptr) {
+        free(rgb);
+        free(alpha);
+        ut_heap_clear_oom();
+        swTileCacheReject(c, room, "out of memory for the cache buffer");
+        return false;
+    }
+
+    bool savedOverride = r->tileCacheOverride;
+    int32_t savedClipX0 = r->clipX0, savedClipY0 = r->clipY0;
+    int32_t savedClipX1 = r->clipX1, savedClipY1 = r->clipY1;
+    bool savedAxisValid = r->axisFastValid;
+    bool savedAxisScaled = r->axisFastScaled;
+    int32_t savedAxisX = r->axisFastX, savedAxisY = r->axisFastY;
+    int32_t savedScaleX = r->axisScaleXFix, savedScaleY = r->axisScaleYFix;
+    int32_t savedScaleTx = r->axisScaleTxFix, savedScaleTy = r->axisScaleTyFix;
+    int32_t savedUStep = r->axisUStep, savedVStep = r->axisVStep;
+    Matrix4f savedTransform = r->drawTransform;
+
+    memset(&r->tileCacheTarget, 0, sizeof(r->tileCacheTarget));
+    r->tileCacheTarget.rgb = rgb;
+    r->tileCacheTarget.alpha = alpha;
+    r->tileCacheTarget.logicalW = w;
+    r->tileCacheTarget.logicalH = h;
+    r->tileCacheTarget.w = w;
+    r->tileCacheTarget.h = h;
+    r->tileCacheTarget.sx = 1.0f;
+    r->tileCacheTarget.sy = 1.0f;
+    r->tileCacheOverride = true;
+    r->clipX0 = 0;
+    r->clipY0 = 0;
+    r->clipX1 = w;
+    r->clipY1 = h;
+    r->axisFastValid = true;
+    r->axisFastScaled = scaled;
+    if (scaled) {
+        r->axisScaleXFix = sx;
+        r->axisScaleYFix = sy;
+        r->axisScaleTxFix = -minX * 65536;
+        r->axisScaleTyFix = -minY * 65536;
+        r->axisUStep = us;
+        r->axisVStep = vs;
+    } else {
+        r->axisFastX = -minX;
+        r->axisFastY = -minY;
+    }
+    Matrix4f_identity(&r->drawTransform);
+    if (scaled) {
+        r->drawTransform.m[0] = (float) sx / 65536.0f;
+        r->drawTransform.m[5] = (float) sy / 65536.0f;
+    }
+    r->drawTransform.m[12] = (float) -minX;
+    r->drawTransform.m[13] = (float) -minY;
+
+    bool composed = true;
+    for (int32_t k = 0; run->tileCount > k; k++) {
+        RoomTile* tile = &room->tiles[c->indices[run->firstTile + k]];
+        SWTileDraw d;
+
+        if (!swTileDrawResolve(dw, tile, 0.0f, 0.0f, &d)) {
+            composed = false;
+            break;
+        }
+        swDrawSpritePart(renderer, d.tpagIndex, d.atlasX, d.atlasY,
+                         d.srcW, d.srcH, d.drawX, d.drawY, 1.0f, 1.0f,
+                         0.0f, 0.0f, 0.0f, d.bgr, tile->alpha);
+    }
+
+    /* Only alpha 0 or 255 may remain: anything between means a texel was
+     * blended against the empty buffer instead of the screen. */
+    if (composed) {
+        for (size_t i = 0; pixels > i; i++) {
+            if (alpha[i] != 0 && alpha[i] != 255) {
+                composed = false;
+                break;
+            }
+        }
+    }
+
+    r->tileCacheOverride = savedOverride;
+    r->clipX0 = savedClipX0;
+    r->clipY0 = savedClipY0;
+    r->clipX1 = savedClipX1;
+    r->clipY1 = savedClipY1;
+    r->axisFastValid = savedAxisValid;
+    r->axisFastScaled = savedAxisScaled;
+    r->axisFastX = savedAxisX;
+    r->axisFastY = savedAxisY;
+    r->axisScaleXFix = savedScaleX;
+    r->axisScaleYFix = savedScaleY;
+    r->axisScaleTxFix = savedScaleTx;
+    r->axisScaleTyFix = savedScaleTy;
+    r->axisUStep = savedUStep;
+    r->axisVStep = savedVStep;
+    r->drawTransform = savedTransform;
+
+    if (!composed) {
+        free(rgb);
+        free(alpha);
+        swTileCacheReject(c, room, "tile composition is not opaque");
+        return false;
+    }
+
+    int32_t capacity = h + run->tileCount + 16;
+    int32_t spanCount = 0;
+    SWTileSpan* spans = nullptr;
+    bool spansOk = true;
+
+    if (capacity > SW_TILE_CACHE_MAX_SPANS) capacity = SW_TILE_CACHE_MAX_SPANS;
+    spans = (SWTileSpan*) malloc((size_t) capacity * sizeof(SWTileSpan));
+    if (spans == nullptr) spansOk = false;
+
+    for (int32_t y = 0; spansOk && h > y; y++) {
+        int32_t x = 0;
+        const uint8_t* row = alpha + (size_t) y * (size_t) w;
+
+        while (w > x) {
+            int32_t x0;
+
+            while (w > x && row[x] == 0) x++;
+            if (w <= x) break;
+            x0 = x;
+            while (w > x && row[x] != 0) x++;
+            if (!swTileSpanAdd(&spans, &spanCount, &capacity, y, x0, x))
+                spansOk = false;
+        }
+    }
+
+    free(alpha);
+    if (!spansOk) {
+        free(rgb);
+        free(spans);
+        swTileCacheReject(c, room, "too many cache spans");
+        return false;
+    }
+
+    run->rgb = rgb;
+    run->spans = spans;
+    run->spanCount = spanCount;
+    run->originX = minX;
+    run->originY = minY;
+    run->w = w;
+    run->h = h;
+    run->built = true;
+    c->pixelsUsed += (int32_t) pixels;
+    return true;
+}
+
+static void swTileCacheBuildAll(SWRenderer* r, Renderer* renderer) {
     SWTileCache* c = &r->tileCache;
     Runner* runner = renderer->runner;
     Room* room = runner != nullptr ? runner->currentRoom : nullptr;
     DataWin* dw = renderer->dataWin;
-    int32_t minX = INT32_MAX, minY = INT32_MAX;
-    int32_t maxX = INT32_MIN, maxY = INT32_MIN;
-    bool scaled, ok = true;
+    bool scaled;
     int32_t sx, sy, us, vs;
+    int32_t built = 0;
 
     if (room == nullptr) return;
     if (c->contentTried) return;
-    if (c->count <= 0) {
-        swTileCacheReject(c, room, "empty leading tile run");
+    if (c->runCount <= 0) {
+        swTileCacheReject(c, room, "no tile runs");
         return;
     }
     if (r->tileCacheOverride) {
@@ -2782,226 +3092,24 @@ static void swTileCacheBuild(SWRenderer* r, Renderer* renderer) {
         return;
     }
 
-    for (int32_t k = 0; c->count > k; k++) {
-        RoomTile* tile = &room->tiles[c->indices[k]];
-        SWTileDraw d;
-        TexturePageItem* tpag;
-        SWTexture* tex;
-        int64_t right = (int64_t) tile->x + (int64_t) tile->width;
-        int64_t bottom = (int64_t) tile->y + (int64_t) tile->height;
-
-        if (!swTileCacheLayerUsable(runner, tile)) {
-            swTileCacheReject(c, room, "cached tile layer is hidden or shifted");
-            ok = false;
-            break;
-        }
-        if (tile->alpha != 1.0f || tile->scaleX != 1.0f ||
-            tile->scaleY != 1.0f ||
-            (tile->color & 0x00FFFFFFu) != 0x00FFFFFFu) {
-            swTileCacheReject(c, room, "tile alpha, scale or colour is set");
-            ok = false;
-            break;
-        }
-        if (tile->width == 0 || tile->height == 0 || tile->x < 0 ||
-            tile->y < 0 || right > room->width || bottom > room->height) {
-            swTileCacheReject(c, room, "tile lies outside the room");
-            ok = false;
-            break;
-        }
-        if (!swTileDrawResolve(dw, tile, 0.0f, 0.0f, &d)) {
-            swTileCacheReject(c, room, "tile source rect is empty");
-            ok = false;
-            break;
-        }
-        if (!swResolveTexture(r, d.tpagIndex, &tpag, &tex)) {
-            swTileCacheReject(c, room, "tile texture page unavailable");
-            ok = false;
-            break;
-        }
-        if (!swTextureRectBinaryAlpha(tex, tpag->sourceX + d.atlasX,
-                                      tpag->sourceY + d.atlasY, d.srcW,
-                                      d.srcH)) {
-            swTileCacheReject(c, room, "tile texture has partial alpha");
-            ok = false;
-            break;
-        }
-
-        int32_t px0, py0, px1, py1;
-        swTilePhysicalRect(&d, scaled, sx, sy, &px0, &py0, &px1, &py1);
-        if (px0 < minX) minX = px0;
-        if (py0 < minY) minY = py0;
-        if (px1 > maxX) maxX = px1;
-        if (py1 > maxY) maxY = py1;
+    for (int32_t i = 0; c->runCount > i; i++) {
+        if (swTileCacheBuildRun(r, renderer, room, &c->runs[i])) built++;
     }
-    if (!ok) return;
-
-    int32_t w = maxX - minX;
-    int32_t h = maxY - minY;
-    if (w <= 0 || h <= 0 ||
-        (int64_t) w * (int64_t) h > SW_TILE_CACHE_MAX_PIXELS) {
-        swTileCacheReject(c, room, "cache area exceeds the pixel limit");
+    if (built == 0) {
+        swTileCacheReject(c, room, "no run could be composed");
         return;
     }
 
-    size_t pixels = (size_t) w * (size_t) h;
-    uint16_t* rgb = (uint16_t*) malloc(pixels * sizeof(uint16_t));
-    uint8_t* alpha = (uint8_t*) calloc(pixels, 1);
-    if (rgb == nullptr || alpha == nullptr) {
-        free(rgb);
-        free(alpha);
-        ut_heap_clear_oom();
-        swTileCacheReject(c, room, "out of memory for the cache buffer");
-        return;
-    }
-
-    bool savedOverride = r->tileCacheOverride;
-    int32_t savedClipX0 = r->clipX0, savedClipY0 = r->clipY0;
-    int32_t savedClipX1 = r->clipX1, savedClipY1 = r->clipY1;
-    bool savedAxisValid = r->axisFastValid;
-    bool savedAxisScaled = r->axisFastScaled;
-    int32_t savedAxisX = r->axisFastX, savedAxisY = r->axisFastY;
-    int32_t savedScaleX = r->axisScaleXFix, savedScaleY = r->axisScaleYFix;
-    int32_t savedScaleTx = r->axisScaleTxFix, savedScaleTy = r->axisScaleTyFix;
-    int32_t savedUStep = r->axisUStep, savedVStep = r->axisVStep;
-    Matrix4f savedTransform = r->drawTransform;
-
-    memset(&r->tileCacheTarget, 0, sizeof(r->tileCacheTarget));
-    r->tileCacheTarget.rgb = rgb;
-    r->tileCacheTarget.alpha = alpha;
-    r->tileCacheTarget.logicalW = w;
-    r->tileCacheTarget.logicalH = h;
-    r->tileCacheTarget.w = w;
-    r->tileCacheTarget.h = h;
-    r->tileCacheTarget.sx = 1.0f;
-    r->tileCacheTarget.sy = 1.0f;
-    r->tileCacheOverride = true;
-    r->clipX0 = 0;
-    r->clipY0 = 0;
-    r->clipX1 = w;
-    r->clipY1 = h;
-    r->axisFastValid = true;
-    r->axisFastScaled = scaled;
-    if (scaled) {
-        r->axisScaleXFix = sx;
-        r->axisScaleYFix = sy;
-        r->axisScaleTxFix = -minX * 65536;
-        r->axisScaleTyFix = -minY * 65536;
-        r->axisUStep = us;
-        r->axisVStep = vs;
-    } else {
-        r->axisFastX = -minX;
-        r->axisFastY = -minY;
-    }
-    Matrix4f_identity(&r->drawTransform);
-    if (scaled) {
-        r->drawTransform.m[0] = (float) sx / 65536.0f;
-        r->drawTransform.m[5] = (float) sy / 65536.0f;
-    }
-    r->drawTransform.m[12] = (float) -minX;
-    r->drawTransform.m[13] = (float) -minY;
-
-    bool composed = true;
-    for (int32_t k = 0; c->count > k; k++) {
-        RoomTile* tile = &room->tiles[c->indices[k]];
-        SWTileDraw d;
-
-        if (!swTileDrawResolve(dw, tile, 0.0f, 0.0f, &d)) {
-            composed = false;
-            break;
-        }
-        swDrawSpritePart(renderer, d.tpagIndex, d.atlasX, d.atlasY,
-                         d.srcW, d.srcH, d.drawX, d.drawY, 1.0f, 1.0f,
-                         0.0f, 0.0f, 0.0f, d.bgr, tile->alpha);
-    }
-
-    /* Only alpha 0 or 255 may remain: anything between means a texel was
-     * blended against the empty buffer instead of the screen. */
-    if (composed) {
-        size_t count = (size_t) w * (size_t) h;
-
-        for (size_t i = 0; count > i; i++) {
-            if (alpha[i] != 0 && alpha[i] != 255) {
-                composed = false;
-                break;
-            }
-        }
-    }
-
-    r->tileCacheOverride = savedOverride;
-    r->clipX0 = savedClipX0;
-    r->clipY0 = savedClipY0;
-    r->clipX1 = savedClipX1;
-    r->clipY1 = savedClipY1;
-    r->axisFastValid = savedAxisValid;
-    r->axisFastScaled = savedAxisScaled;
-    r->axisFastX = savedAxisX;
-    r->axisFastY = savedAxisY;
-    r->axisScaleXFix = savedScaleX;
-    r->axisScaleYFix = savedScaleY;
-    r->axisScaleTxFix = savedScaleTx;
-    r->axisScaleTyFix = savedScaleTy;
-    r->axisUStep = savedUStep;
-    r->axisVStep = savedVStep;
-    r->drawTransform = savedTransform;
-
-    if (!composed) {
-        free(rgb);
-        free(alpha);
-        swTileCacheReject(c, room, "tile composition is not opaque");
-        return;
-    }
-
-    int32_t capacity = h + c->count + 16;
-    int32_t spanCount = 0;
-    SWTileSpan* spans = nullptr;
-    bool spansOk = true;
-
-    if (capacity > SW_TILE_CACHE_MAX_SPANS) capacity = SW_TILE_CACHE_MAX_SPANS;
-    spans = (SWTileSpan*) malloc((size_t) capacity * sizeof(SWTileSpan));
-    if (spans == nullptr) spansOk = false;
-
-    for (int32_t y = 0; spansOk && h > y; y++) {
-        int32_t x = 0;
-        const uint8_t* row = alpha + (size_t) y * (size_t) w;
-
-        while (w > x) {
-            int32_t x0;
-
-            while (w > x && row[x] == 0) x++;
-            if (w <= x) break;
-            x0 = x;
-            while (w > x && row[x] != 0) x++;
-            if (!swTileSpanAdd(&spans, &spanCount, &capacity, y, x0, x))
-                spansOk = false;
-        }
-    }
-
-    free(alpha);
-    if (!spansOk) {
-        free(rgb);
-        free(spans);
-        swTileCacheReject(c, room, "too many cache spans");
-        return;
-    }
-
-    free(c->rgb);
-    free(c->spans);
-    c->rgb = rgb;
-    c->spans = spans;
-    c->spanCount = spanCount;
-    c->originX = minX;
-    c->originY = minY;
-    c->w = w;
-    c->h = h;
     c->scaled = scaled;
     c->scaleXFix = sx;
     c->scaleYFix = sy;
     c->uStep = us;
     c->vStep = vs;
     c->built = true;
-    logInfo("SW: Tile cache %s: %d tiles, %dx%d, %u KB\n",
+    logInfo("SW: Tile cache %s: %d tiles in %d/%d runs, %u KB\n",
             room->name != nullptr ? room->name : "?", (int) c->count,
-            (int) w, (int) h, (unsigned) ((pixels * 3u) >> 10));
+            (int) built, (int) c->runCount,
+            (unsigned) ((c->pixelsUsed * 3u) >> 10));
 }
 
 static bool swTileCacheCanBlit(SWRenderer* r) {
@@ -3012,13 +3120,11 @@ static bool swTileCacheCanBlit(SWRenderer* r) {
            r->colorWriteB && r->colorWriteA;
 }
 
-static void swTileCacheBlit(SWRenderer* r) {
-    SWTileCache* c = &r->tileCache;
+static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
     SWTarget* t = swCurrentTarget(r);
-
-    if (t == nullptr || t->rgb == nullptr) return;
     int32_t offX, offY;
 
+    if (t == nullptr || t->rgb == nullptr) return;
     if (r->axisFastScaled) {
         offX = r->axisScaleTxFix / 65536;
         offY = r->axisScaleTyFix / 65536;
@@ -3026,11 +3132,11 @@ static void swTileCacheBlit(SWRenderer* r) {
         offX = r->axisFastX;
         offY = r->axisFastY;
     }
-    for (int32_t i = 0; c->spanCount > i; i++) {
-        const SWTileSpan* span = &c->spans[i];
-        int32_t dy = span->y + c->originY + offY;
-        int32_t dx = span->x0 + c->originX + offX;
-        int32_t x1 = span->x1 + c->originX + offX;
+    for (int32_t i = 0; run->spanCount > i; i++) {
+        const SWTileSpan* span = &run->spans[i];
+        int32_t dy = span->y + run->originY + offY;
+        int32_t dx = span->x0 + run->originX + offX;
+        int32_t x1 = span->x1 + run->originX + offX;
         int32_t srcX;
 
         if (dy < r->clipY0 || dy >= r->clipY1) continue;
@@ -3038,9 +3144,9 @@ static void swTileCacheBlit(SWRenderer* r) {
         if (x1 > r->clipX1) x1 = r->clipX1;
         if (x1 <= dx) continue;
 
-        srcX = dx - (c->originX + offX);
+        srcX = dx - (run->originX + offX);
         memcpy(t->rgb + (size_t) dy * (size_t) t->w + (size_t) dx,
-               c->rgb + (size_t) span->y * (size_t) c->w + (size_t) srcX,
+               run->rgb + (size_t) span->y * (size_t) run->w + (size_t) srcX,
                (size_t) (x1 - dx) * sizeof(uint16_t));
         if (t->alpha != nullptr) {
             memset(t->alpha + (size_t) dy * (size_t) t->w + (size_t) dx,
@@ -3054,6 +3160,8 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
     SWTileCache* c = &r->tileCache;
     Runner* runner = renderer->runner;
     Room* room = runner != nullptr ? runner->currentRoom : nullptr;
+    SWTileCacheRun* run;
+    int32_t k;
 
     if (offsetX != 0.0f || offsetY != 0.0f) {
         swTileCacheReject(c, room, "tile layer is offset");
@@ -3062,19 +3170,14 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
 
     if (!r->tileCacheViewDone) {
         r->tileCacheViewDone = true;
-        r->tileCacheBlitted = false;
         r->tileCacheBuildTried = false;
         swTileCachePrepare(r, renderer);
     }
 
-    if (!c->built && !r->tileCacheBuildTried) {
+    if (!r->tileCacheBuildTried) {
         r->tileCacheBuildTried = true;
-        swTileCacheBuild(r, renderer);
+        swTileCacheBuildAll(r, renderer);
     }
-    if (!c->built && !c->contentTried) {
-        swTileCacheReject(c, room, "cache was not attempted");
-    }
-    if (!c->built) return false;
     if (!swTileCacheCanBlit(r)) {
         swTileCacheReject(c, room, "draw state changed after the build");
         return false;
@@ -3084,20 +3187,35 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
         swTileCacheReject(c, room, "room changed");
         return false;
     }
-    /* Tiles after the run are drawn directly; that is the normal end of the
-     * cached prefix, not a rejection. */
     if (0 > c->nextTile || c->nextTile >= c->count) return false;
     if (tile != &room->tiles[c->indices[c->nextTile]]) {
         swTileCacheReject(c, room, "tiles drawn out of the cached order");
         c->nextTile = c->count;
         return false;
     }
-    c->nextTile++;
 
-    if (!r->tileCacheBlitted) {
-        if (!ut_engine_draws_discarded(renderer)) swTileCacheBlit(r);
-        r->tileCacheBlitted = true;
+    k = c->nextTile;
+    while (c->nextRun < c->runCount &&
+           k >= c->runs[c->nextRun].firstTile +
+                c->runs[c->nextRun].tileCount)
+        c->nextRun++;
+    if (c->nextRun >= c->runCount || k < c->runs[c->nextRun].firstTile) {
+        c->nextTile = c->count;
+        return false;
     }
+    run = &c->runs[c->nextRun];
+    if (k == run->firstTile) {
+        /* A draw event between runs may have put a drawable inside this run or
+         * changed a tile layer; then the run cannot be blitted as a unit. */
+        if (!swTileCacheWalkMatches(r, runner, room, false) ||
+            !swTileCacheRunLayersUsable(runner, c, run)) {
+            c->nextTile = c->count;
+            return false;
+        }
+    }
+    c->nextTile++;
+    if (!run->built) return false;
+    if (k == run->firstTile) swTileCacheBlitRun(r, run);
     return true;
 }
 
@@ -3679,8 +3797,7 @@ static bool swSetRenderTarget(Renderer* renderer, int32_t surfaceID, bool implic
         r->base.CPortW = renderer->CPortW;
         r->base.CPortH = renderer->CPortH;
         r->tileCacheViewDone = false;
-        r->tileCacheBlitted = false;
-        r->tileCacheBuildTried = false;
+            r->tileCacheBuildTried = false;
         swApplyProjection((Renderer*) r, &camera->viewMatrix, &camera->projectionMatrix);
         swSetClipToPort(r, &s->target);
         return true;
@@ -3688,8 +3805,7 @@ static bool swSetRenderTarget(Renderer* renderer, int32_t surfaceID, bool implic
 
     if (surfaceID == view->surfaceId) {
         r->tileCacheViewDone = false;
-        r->tileCacheBlitted = false;
-        r->tileCacheBuildTried = false;
+            r->tileCacheBuildTried = false;
         r->base.CPortX = 0;
         r->base.CPortY = 0;
         r->base.CPortW = s->target.logicalW;
@@ -3888,7 +4004,6 @@ static void swBeginFrame(Renderer* renderer, int32_t gameW, int32_t gameH, int32
                        renderer->runner != nullptr
                            ? renderer->runner->currentRoom : nullptr);
     r->tileCacheViewDone = false;
-    r->tileCacheBlitted = false;
     r->tileCacheBuildTried = false;
 
     int32_t appId = renderer->runner->applicationSurfaceId;
@@ -3990,7 +4105,6 @@ static void swBeginView(Renderer* renderer, MAYBE_UNUSED int32_t viewX, MAYBE_UN
                         MAYBE_UNUSED float viewAngle) {
     SWRenderer* r = swRenderer(renderer);
     r->tileCacheViewDone = false;
-    r->tileCacheBlitted = false;
     r->tileCacheBuildTried = false;
     r->base.CPortX = portX;
     r->base.CPortY = portY;

@@ -86,6 +86,21 @@ void vLogDebug(const char *fmt, va_list va)
 
 int64_t nowNanos(void)
 {
+#ifdef SIMULATOR
+    /* An unpaced run holds the game clock still: the portrait blink picks
+     * its subimage from current_time, so machine load would otherwise change
+     * the picture between runs. */
+    static int frozen = -1;
+
+    if (frozen < 0)
+    {
+        const char *s = getenv("UNDERTALE_UNPACED");
+
+        frozen = s && *s && *s != '0';
+    }
+    if (frozen)
+        return 0;
+#endif
     return (int64_t)ut_now_us() * 1000;
 }
 
