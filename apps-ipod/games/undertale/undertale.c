@@ -302,8 +302,37 @@ static void ut_cover_thread(void)
         s_cover_size = -1;
 }
 
+/* The rendered cover, saved as raw native pixels, size x size. */
+static bool cover_file(int size, bool save)
+{
+    char path[64];
+    ssize_t bytes = (ssize_t)size * size * sizeof(fb_data);
+    char extra;
+    int fd;
+    bool ok;
+
+    snprintf(path, sizeof(path), "%s/cache/cover-%d.bin", UT_DIR, size);
+    if (save)
+    {
+        mkdir(UT_DIR "/cache");
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    }
+    else
+        fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    if (save)
+        ok = write(fd, s_cover, bytes) == bytes;
+    else
+        ok = read(fd, s_cover, bytes) == bytes && read(fd, &extra, 1) == 0;
+    close(fd);
+    if (save && !ok)
+        remove(path);
+    return ok;
+}
+
 /* Parsing the data file costs seconds on the player, so the cover is rendered
- * once per size and redrawn from s_cover. */
+ * once, saved, and redrawn from s_cover. */
 bool undertale_cover_draw(int x, int y, int size)
 {
     char path[64];
@@ -318,6 +347,8 @@ bool undertale_cover_draw(int x, int y, int size)
     if (s_cover_size == -1)
         return false;
 
+    if (s_cover_size != size && cover_file(size, false))
+        s_cover_size = size;
     if (s_cover_size != size)
     {
         if (!data_path(path, sizeof(path)))
@@ -343,6 +374,7 @@ bool undertale_cover_draw(int x, int y, int size)
         ut_log("UNDERTALE: cover thread done\n");
         if (s_cover_size == -1)
             return false;
+        cover_file(size, true);
     }
     lcd_bitmap(s_cover, x, y, size, size);
     return true;
