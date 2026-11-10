@@ -254,10 +254,10 @@ uint32_t ut_buttons(void)
         b = ut_sim_buttons;
 #endif
 
-    /* Menu held with Prev or Next is the volume, repeating while held. Once
-     * the chord is used the game sees none of the three until Menu is let
-     * go, so Up is released rather than walked. */
-    if (b & UT_BTN_MENU)
+    /* Select held with Prev or Next is the volume, repeating while held.
+     * Menu with Prev or Next stays the diagonal walk. Once the chord is used
+     * the game sees none of the three until Select is let go. */
+    if (b & UT_BTN_SELECT)
     {
         int dir = (b & UT_BTN_RIGHT) ? 1 : (b & UT_BTN_LEFT) ? -1 : 0;
 
@@ -275,7 +275,7 @@ uint32_t ut_buttons(void)
             s_vol_chord = true;
         s_vol_dir = dir;
         if (s_vol_chord)
-            b &= ~(UT_BTN_MENU | UT_BTN_LEFT | UT_BTN_RIGHT);
+            b &= ~(UT_BTN_SELECT | UT_BTN_LEFT | UT_BTN_RIGHT);
     }
     else
     {
