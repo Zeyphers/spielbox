@@ -16,6 +16,7 @@
 #include "audio.h"
 
 #include "ut_audio.h"
+#include "ut_engine.h"
 
 #define UT_PCM_CHANNEL PCM_MIXER_CHAN_PLAYBACK
 
@@ -45,6 +46,7 @@ bool ut_audio_output_open(void)
     if (mixer_get_frequency() != 44100)
         mixer_set_frequency(44100);
     mixer_channel_set_amplitude(UT_PCM_CHANNEL, MIX_AMP_UNITY);
+    ut_apply_volume();
     s_open = true;
     return true;
 }
