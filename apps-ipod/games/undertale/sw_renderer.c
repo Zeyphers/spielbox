@@ -3662,3 +3662,7 @@ const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth,
     if (outHeight) *outHeight = SW_RENDERER_HEIGHT;
     return r->host.rgb;
 }
+
+int32_t SWRenderer_getTargetSurface(Renderer* renderer) {
+    return swRenderer(renderer)->targetSurface;
+}

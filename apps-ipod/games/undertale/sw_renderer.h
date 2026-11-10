@@ -31,6 +31,9 @@ void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color);
 // The pointer is owned by the renderer and remains valid for its lifetime.
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight);
 
+/* The surface draws currently go to, or a negative value for the screen. */
+int32_t SWRenderer_getTargetSurface(Renderer* renderer);
+
 /* Draw-path counters. Counts accumulate until the caller resets them; the
  * engine logs and resets them every 150 frames. */
 typedef struct {

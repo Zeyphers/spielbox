@@ -204,6 +204,33 @@ static void draw_volume_bar(void)
     lcd_fillrect(x + 2, y + 2, fill, UT_VOL_BAR_H - 4);
 }
 
+/* Drawn frames and game frames over the last second, bottom left. Game frames
+ * hold at the room speed while drawn frames drop when the player is slow. */
+#define UT_SHOW_FPS 1
+
+static void draw_fps(void)
+{
+    static long since;
+    static int presents, frames_at, shown_fps, shown_game;
+    char text[24];
+
+    presents++;
+    if (TIME_AFTER(current_tick, since + HZ))
+    {
+        shown_fps = presents;
+        shown_game = ut_frames - frames_at;
+        presents = 0;
+        frames_at = ut_frames;
+        since = current_tick;
+    }
+    snprintf(text, sizeof(text), "%d fps  game %d", shown_fps, shown_game);
+    lcd_setfont(FONT_SYSFIXED);
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_background(LCD_BLACK);
+    lcd_putsxy(2, LCD_HEIGHT - 10, text);
+}
+
 void ut_present_frame(const uint16_t *fb, int w, int h)
 {
     int y;
@@ -222,6 +249,8 @@ void ut_present_frame(const uint16_t *fb, int w, int h)
         TIME_BEFORE(current_tick,
                     global_status.last_volume_change + UT_VOL_SHOW_TICKS))
         draw_volume_bar();
+    if (UT_SHOW_FPS)
+        draw_fps();
     lcd_update();
 }
 

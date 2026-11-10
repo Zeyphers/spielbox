@@ -100,15 +100,32 @@ static const char *const s_raster_names[R_COUNT] =
 static uint32_t s_raster_us[R_COUNT];
 static uint32_t s_raster_calls[R_COUNT];
 
+/* On a frame that will not be shown, draws aimed at the screen are dropped.
+ * Draws into other surfaces still happen: a later frame may show them. */
+static Runner *s_runner;
+static bool s_discard;
+
+static bool discarded(Renderer *r)
+{
+    int32_t t;
+
+    if (!s_discard)
+        return false;
+    t = SWRenderer_getTargetSurface(r);
+    return t < 0 || t == s_runner->applicationSurfaceId;
+}
+
 #define RASTER(which, call) do { uint32_t t0_ = ut_usec(), d_; call; \
     d_ = ut_usec() - t0_; s_sect_us[T_RASTER] += d_; \
     s_raster_us[which] += d_; s_raster_calls[which]++; } while (0)
+#define DRAW(which, call) do { if (!discarded(r)) RASTER(which, call); \
+    } while (0)
 
 static void p_drawSprite(Renderer *r, int32_t tp, float x, float y, float ox,
                          float oy, float xs, float ys, float ang, uint32_t c,
                          float a)
 {
-    RASTER(R_SPRITE, s_raw.drawSprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a));
+    DRAW(R_SPRITE, s_raw.drawSprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a));
 }
 
 static void p_drawSpritePart(Renderer *r, int32_t tp, int32_t sx, int32_t sy,
@@ -116,20 +133,20 @@ static void p_drawSpritePart(Renderer *r, int32_t tp, int32_t sx, int32_t sy,
                              float xs, float ys, float ang, float px, float py,
                              uint32_t c, float a)
 {
-    RASTER(R_PART, s_raw.drawSpritePart(r, tp, sx, sy, sw, sh, x, y, xs, ys, ang,
+    DRAW(R_PART, s_raw.drawSpritePart(r, tp, sx, sy, sw, sh, x, y, xs, ys, ang,
                                 px, py, c, a));
 }
 
 static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
                             float y2, uint32_t c, float a, bool outline)
 {
-    RASTER(R_RECT, s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
+    DRAW(R_RECT, s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
 }
 
 static void p_drawText(Renderer *r, const char *t, float x, float y, float xs,
                        float ys, float ang, float sep)
 {
-    RASTER(R_TEXT, s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
+    DRAW(R_TEXT, s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
 }
 
 static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
@@ -137,7 +154,7 @@ static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
                             int32_t c2, int32_t c3, int32_t c4, float a,
                             float sep)
 {
-    RASTER(R_TEXT, s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
+    DRAW(R_TEXT, s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
                                sep));
 }
 
@@ -145,7 +162,7 @@ static void p_drawSpriteTiled(Renderer *r, int32_t tp, float ox, float oy,
                               float x, float y, float xs, float ys, bool tx,
                               bool ty, float rw, float rh, uint32_t c, float a)
 {
-    RASTER(R_TILED, s_raw.drawSpriteTiled(r, tp, ox, oy, x, y, xs, ys, tx, ty, rw, rh,
+    DRAW(R_TILED, s_raw.drawSpriteTiled(r, tp, ox, oy, x, y, xs, ys, tx, ty, rw, rh,
                                  c, a));
 }
 
@@ -153,17 +170,17 @@ static void p_drawSurface(Renderer *r, int32_t id, int32_t sl, int32_t st,
                           int32_t sw, int32_t sh, float x, float y, float xs,
                           float ys, float ang, uint32_t c, float a)
 {
-    RASTER(R_SURFACE, s_raw.drawSurface(r, id, sl, st, sw, sh, x, y, xs, ys, ang, c, a));
+    DRAW(R_SURFACE, s_raw.drawSurface(r, id, sl, st, sw, sh, x, y, xs, ys, ang, c, a));
 }
 
 static void p_clearScreen(Renderer *r, uint32_t c, float a)
 {
-    RASTER(R_CLEAR, s_raw.clearScreen(r, c, a));
+    DRAW(R_CLEAR, s_raw.clearScreen(r, c, a));
 }
 
 static void p_endFrameEnd(Renderer *r)
 {
-    RASTER(R_END, s_raw.endFrameEnd(r));
+    DRAW(R_END, s_raw.endFrameEnd(r));
 }
 
 /* Times the renderer's pixel work by wrapping its heaviest entry points. */
@@ -223,21 +240,25 @@ static unsigned sw_model_ms10(const SWDrawStats *st)
 }
 #endif
 
-/* Logs the game's own work per frame, sleep excluded, every 150 frames. */
-static void ut_frame_stats(uint64_t frame_us, Renderer *renderer)
+/* Logs the game's own work per frame, sleep excluded, every 150 frames.
+ * Section times are per game frame, skipped draws included. */
+static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 {
     static uint64_t total_us, worst_us;
+    static unsigned drawn_count;
 
     total_us += frame_us;
     if (frame_us > worst_us)
         worst_us = frame_us;
+    if (drawn)
+        drawn_count++;
     if (ut_frames % 150 == 0)
     {
         size_t used, peak, limit;
 
         ut_heap_stats(&used, &peak, &limit);
-        ut_log("UNDERTALE: frame %d, work mean %u ms worst %u ms, "
-               "heap %u/%u MB (peak %u)\n", ut_frames,
+        ut_log("UNDERTALE: frame %d, drawn %u/150, work mean %u ms worst %u "
+               "ms, heap %u/%u MB (peak %u)\n", ut_frames, drawn_count,
                (unsigned)(total_us / 150000u), (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
                (unsigned)(peak >> 20));
@@ -310,6 +331,7 @@ static void ut_frame_stats(uint64_t frame_us, Renderer *renderer)
         memset(s_sect_us, 0, sizeof(s_sect_us));
         total_us = 0;
         worst_us = 0;
+        drawn_count = 0;
     }
 }
 
@@ -341,6 +363,7 @@ static const struct
 
 #define UT_WHEEL_FRAMES 6       /* ~200 ms at 30 fps */
 #define UT_QUIT_FRAMES  30      /* one second at 30 fps */
+#define UT_MAX_SKIP     4       /* at least one frame in five is drawn */
 
 #ifdef SIMULATOR
 static bool s_bench_freeze_room;
@@ -487,8 +510,10 @@ int ut_engine_run(const char *dir)
     char *game_argv[1] = { (char *)"undertale" };
     volatile int result = UT_ERR_LOAD;
     int speed = 30;
+    volatile int skipped = 0;
     uint64_t next_frame;
 #ifdef SIMULATOR
+    int draw_every = 0;
     volatile uint64_t parse_us = 0;
     volatile uint64_t frame_total_us = 0;
     volatile uint64_t frame_worst_us = 0;
@@ -544,6 +569,7 @@ int ut_engine_run(const char *dir)
     profile_renderer(renderer);
 
     runner = Runner_create(data_win, vm, renderer, fs, audio);
+    s_runner = runner;
     if (!runner)
     {
         ut_log("UNDERTALE: Runner_create failed\n");
@@ -604,10 +630,18 @@ int ut_engine_run(const char *dir)
     s_c_frames = 0;
     s_quit_frames = 0;
     next_frame = ut_now_us();
+#ifdef SIMULATOR
+    {
+        const char *every = getenv("UNDERTALE_DRAW_EVERY");
+
+        draw_every = every ? atoi(every) : 0;
+    }
+#endif
 
     while (!s_quit && !runner->shouldExit)
     {
         uint64_t frame_t0 = ut_now_us();
+        bool draw;
 
 #ifdef SIMULATOR
         ut_harness_frame_begin();
@@ -627,54 +661,74 @@ int ut_engine_run(const char *dir)
         audio->vtable->update(audio, (float)(runner->deltaTime / 1000000.0));
         sect_end(T_AUDIO);
 
-        RASTER(R_FB, SWRenderer_clearFrameBuffer(renderer, 0));
-
-        if (!runner->appSurfaceEnabled)
-        {
-            runner->applicationWidth = UT_SCREEN_W;
-            runner->applicationHeight = UT_SCREEN_H;
-            runner->usingAppSurface = false;
-        }
-        else
-        {
-            if (runner->applicationWidth <= 0 || runner->applicationHeight <= 0)
-            {
-                runner->applicationWidth =
-                    (int32_t)data_win->gen8.defaultWindowWidth;
-                runner->applicationHeight =
-                    (int32_t)data_win->gen8.defaultWindowHeight;
-            }
-            runner->usingAppSurface = true;
-        }
-
-        {
-            int32_t game_w = runner->applicationWidth;
-            int32_t game_h = runner->applicationHeight;
-            int32_t fb_w = 0, fb_h = 0;
-            const uint16_t *fb;
-
-            Runner_drawPre(runner, UT_SCREEN_W, UT_SCREEN_H);
-            Runner_beginFrame(runner, game_w, game_h, UT_SCREEN_W,
-                              UT_SCREEN_H, UT_SCREEN_W, UT_SCREEN_H);
-            Runner_updateMousePosition(runner, UT_SCREEN_W, UT_SCREEN_H, 0, 0);
-            Runner_drawViews(runner, game_w, game_h, false);
-            renderer->vtable->endFrameInit(renderer);
-            Runner_drawPost(runner, UT_SCREEN_W, UT_SCREEN_H);
-            renderer->vtable->endFrameEnd(renderer);
-            Runner_drawGUI(runner, UT_SCREEN_W, UT_SCREEN_H, game_w, game_h);
-
-            sect_end(T_DRAW);
-            fb = SWRenderer_getFrameBuffer(renderer, &fb_w, &fb_h);
-            if (fb)
-            {
-                ut_present_frame(fb, fb_w, fb_h);
-                sect_end(T_PRESENT);
+        /* The game keeps its own speed by not showing frames: a frame that
+         * starts a whole frame late is not shown, up to UT_MAX_SKIP in a
+         * row. Its draw events still run, since the game keeps state in
+         * them; only their drawing to the screen is dropped. */
+        draw = frame_t0 < next_frame + 1000000u / (unsigned)speed ||
+               skipped >= UT_MAX_SKIP;
 #ifdef SIMULATOR
-                ut_harness_frame_end(fb, fb_w, fb_h);
+        if (draw_every > 0)
+            draw = ut_frames % draw_every == 0;
 #endif
+        skipped = draw ? 0 : skipped + 1;
+        s_discard = !draw;
+
+        {
+            if (draw)
+                RASTER(R_FB, SWRenderer_clearFrameBuffer(renderer, 0));
+
+            if (!runner->appSurfaceEnabled)
+            {
+                runner->applicationWidth = UT_SCREEN_W;
+                runner->applicationHeight = UT_SCREEN_H;
+                runner->usingAppSurface = false;
             }
-            ut_frames++;
+            else
+            {
+                if (runner->applicationWidth <= 0 ||
+                    runner->applicationHeight <= 0)
+                {
+                    runner->applicationWidth =
+                        (int32_t)data_win->gen8.defaultWindowWidth;
+                    runner->applicationHeight =
+                        (int32_t)data_win->gen8.defaultWindowHeight;
+                }
+                runner->usingAppSurface = true;
+            }
+
+            {
+                int32_t game_w = runner->applicationWidth;
+                int32_t game_h = runner->applicationHeight;
+                int32_t fb_w = 0, fb_h = 0;
+                const uint16_t *fb;
+
+                Runner_drawPre(runner, UT_SCREEN_W, UT_SCREEN_H);
+                Runner_beginFrame(runner, game_w, game_h, UT_SCREEN_W,
+                                  UT_SCREEN_H, UT_SCREEN_W, UT_SCREEN_H);
+                Runner_updateMousePosition(runner, UT_SCREEN_W, UT_SCREEN_H,
+                                           0, 0);
+                Runner_drawViews(runner, game_w, game_h, false);
+                renderer->vtable->endFrameInit(renderer);
+                Runner_drawPost(runner, UT_SCREEN_W, UT_SCREEN_H);
+                renderer->vtable->endFrameEnd(renderer);
+                Runner_drawGUI(runner, UT_SCREEN_W, UT_SCREEN_H, game_w,
+                               game_h);
+
+                sect_end(T_DRAW);
+                s_discard = false;
+                fb = SWRenderer_getFrameBuffer(renderer, &fb_w, &fb_h);
+                if (fb && draw)
+                {
+                    ut_present_frame(fb, fb_w, fb_h);
+                    sect_end(T_PRESENT);
+#ifdef SIMULATOR
+                    ut_harness_frame_end(fb, fb_w, fb_h);
+#endif
+                }
+            }
         }
+        ut_frames++;
 
         sect_start();
 #ifdef SIMULATOR
@@ -700,7 +754,7 @@ int ut_engine_run(const char *dir)
             measured_frames++;
         }
 #endif
-        ut_frame_stats(ut_now_us() - frame_t0, renderer);
+        ut_frame_stats(ut_now_us() - frame_t0, draw, renderer);
 
         next_frame += 1000000u / (unsigned)speed;
         {
