@@ -80,6 +80,10 @@ UT_TREMOR_OBJS := $(patsubst $(UT_TREMOR_DIR)/%.c,\
     $(UT_OBJ_DIR)/tremor/%.o,$(UT_TREMOR_SOURCES)) \
     $(UT_OBJ_DIR)/tremor/mdct.o $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o \
     $(UT_OBJ_DIR)/tremor/mdct_lookup.o
+# The decoder rules record no header dependencies; the shims they force in
+# must at least rebuild them.
+$(UT_TREMOR_OBJS) $(UT_OBJ_DIR)/pod/ut_audio.o: \
+    $(wildcard $(UT_DIR)/tremor_shim/*.h)
 
 UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
 UT_CIN_OBJS := $(patsubst $(UT_CIN)/%.c,$(UT_OBJ_DIR)/cin/%.o,$(UT_CIN_SOURCES) $(UT_VENDOR_SOURCES))

@@ -72,11 +72,15 @@ static inline int32_t MULT31_SHIFT16(int32_t x, int32_t y)
 }
 #endif
 
+/* The three macro forms below are called with outputs that alias inputs
+ * (fft-ffmpeg_arm.h passes t5, t6 as both), so every input is read before
+ * either output is written, as the ARM assembly versions do. */
 #ifndef INCL_OPTIMIZED_XPROD32
 #define INCL_OPTIMIZED_XPROD32
 #define XPROD32(_a, _b, _t, _v, _x, _y) \
-    { (_x) = MULT32(_a, _t) + MULT32(_b, _v); \
-      (_y) = MULT32(_b, _t) - MULT32(_a, _v); }
+    { int32_t x_ = MULT32(_a, _t) + MULT32(_b, _v); \
+      int32_t y_ = MULT32(_b, _t) - MULT32(_a, _v); \
+      (_x) = x_; (_y) = y_; }
 #endif
 
 #ifndef INCL_OPTIMIZED_XPROD31
@@ -102,15 +106,17 @@ static inline void XNPROD31(int32_t a, int32_t b, int32_t t, int32_t v,
 #ifndef INCL_OPTIMIZED_XPROD31_R
 #define INCL_OPTIMIZED_XPROD31_R
 #define XPROD31_R(_a, _b, _t, _v, _x, _y) \
-    { _x = MULT31(_a, _t) + MULT31(_b, _v); \
-      _y = MULT31(_b, _t) - MULT31(_a, _v); }
+    { int32_t x_ = MULT31(_a, _t) + MULT31(_b, _v); \
+      int32_t y_ = MULT31(_b, _t) - MULT31(_a, _v); \
+      _x = x_; _y = y_; }
 #endif
 
 #ifndef INCL_OPTIMIZED_XNPROD31_R
 #define INCL_OPTIMIZED_XNPROD31_R
 #define XNPROD31_R(_a, _b, _t, _v, _x, _y) \
-    { _x = MULT31(_a, _t) - MULT31(_b, _v); \
-      _y = MULT31(_b, _t) + MULT31(_a, _v); }
+    { int32_t x_ = MULT31(_a, _t) - MULT31(_b, _v); \
+      int32_t y_ = MULT31(_b, _t) + MULT31(_a, _v); \
+      _x = x_; _y = y_; }
 #endif
 
 static inline int32_t VFLOAT_MULT(int32_t a, int32_t ap, int32_t b,
