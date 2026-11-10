@@ -173,11 +173,52 @@ static void profile_renderer(Renderer *r)
     v->endFrameEnd = p_endFrameEnd;
 }
 
+#ifdef SIMULATOR
+/* ARM926 at 216 MHz. Setup costs are calibrated against the bench rooms;
+ * pixel costs come from the inner loops in sw_renderer.o. */
+#define SW_MODEL_HZ 216000000ull
+#define SW_MODEL_WINDOW 150ull
+#define SW_MODEL_AXIS_FAST_SETUP 800ull
+#define SW_MODEL_AXIS_GEN_SETUP 28000ull
+#define SW_MODEL_AFFINE_SETUP 30000ull
+#define SW_MODEL_TRIANGLE_SETUP 30000ull
+#define SW_MODEL_OPAQUE_PIXEL 22ull
+#define SW_MODEL_ALPHA_PIXEL 80ull
+#define SW_MODEL_COLOR_PIXEL 100ull
+#define SW_MODEL_SCALED_PIXEL 10ull
+#define SW_MODEL_FILL_SETUP 200ull
+#define SW_MODEL_FILL_PIXEL 2ull
+#define SW_MODEL_CLEAR_SETUP 100ull
+#define SW_MODEL_CLEAR_PIXEL 2ull
+
+static unsigned sw_model_ms10(const SWDrawStats *st)
+{
+    uint64_t c =
+        (uint64_t)st->axis_fast_calls * SW_MODEL_AXIS_FAST_SETUP +
+        (uint64_t)st->axis_generic_calls * SW_MODEL_AXIS_GEN_SETUP +
+        (uint64_t)st->affine_calls * SW_MODEL_AFFINE_SETUP +
+        (uint64_t)st->triangle_calls * SW_MODEL_TRIANGLE_SETUP +
+        (uint64_t)st->axis_opaque_pixels * SW_MODEL_OPAQUE_PIXEL +
+        (uint64_t)st->axis_alpha_pixels * SW_MODEL_ALPHA_PIXEL +
+        (uint64_t)st->axis_color_pixels * SW_MODEL_COLOR_PIXEL +
+        (uint64_t)st->axis_scaled_pixels * SW_MODEL_SCALED_PIXEL +
+        (uint64_t)st->affine_pixels * SW_MODEL_OPAQUE_PIXEL +
+        (uint64_t)st->triangle_pixels * SW_MODEL_OPAQUE_PIXEL +
+        (uint64_t)st->fill_calls * SW_MODEL_FILL_SETUP +
+        (uint64_t)st->fill_pixels * SW_MODEL_FILL_PIXEL +
+        (uint64_t)st->clear_calls * SW_MODEL_CLEAR_SETUP +
+        (uint64_t)st->clear_pixels * SW_MODEL_CLEAR_PIXEL;
+
+    return (unsigned)(c * 10000ull / (SW_MODEL_HZ * SW_MODEL_WINDOW));
+}
+#endif
+
 /* Logs the game's own work per frame, sleep excluded, every 150 frames. */
-static void ut_frame_stats(uint64_t frame_us)
+static void ut_frame_stats(uint64_t frame_us, Renderer *renderer)
 {
     static uint64_t total_us, worst_us;
 
+    (void)renderer;
     total_us += frame_us;
     if (frame_us > worst_us)
         worst_us = frame_us;
@@ -199,6 +240,43 @@ static void ut_frame_stats(uint64_t frame_us)
                (unsigned)(s_sect_us[T_RASTER] / 150u),
                (unsigned)(s_sect_us[T_PRESENT] / 150u),
                (unsigned)(s_sect_us[T_ROOM] / 150u));
+#ifdef SIMULATOR
+        {
+            SWDrawStats st;
+
+            unsigned model10;
+
+            SWRenderer_getDrawStats(renderer, &st);
+            model10 = sw_model_ms10(&st);
+            ut_log("UNDERTALE: model %u.%u ms raster on ARM926/216 MHz\n",
+                   model10 / 10u, model10 % 10u);
+            ut_log("UNDERTALE: draws/frame axis-fast %u (%u px), axis-gen "
+                   "%u (%u px), affine %u (%u px), tri %u (%u px)\n",
+                   (unsigned)(st.axis_fast_calls / 150u),
+                   (unsigned)(st.axis_fast_pixels / 150u),
+                   (unsigned)(st.axis_generic_calls / 150u),
+                   (unsigned)(st.axis_generic_pixels / 150u),
+                   (unsigned)(st.affine_calls / 150u),
+                   (unsigned)(st.affine_pixels / 150u),
+                   (unsigned)(st.triangle_calls / 150u),
+                   (unsigned)(st.triangle_pixels / 150u));
+            ut_log("UNDERTALE: axis px/frame opaque %u, alpha %u, color "
+                   "%u, scaled %u\n",
+                   (unsigned)(st.axis_opaque_pixels / 150u),
+                   (unsigned)(st.axis_alpha_pixels / 150u),
+                   (unsigned)(st.axis_color_pixels / 150u),
+                   (unsigned)(st.axis_scaled_pixels / 150u));
+            ut_log("UNDERTALE: draws/frame fill %u (%u px), glyph %u, "
+                   "surface %u (%u px), clear %u\n",
+                   (unsigned)(st.fill_calls / 150u),
+                   (unsigned)(st.fill_pixels / 150u),
+                   (unsigned)(st.glyph_calls / 150u),
+                   (unsigned)(st.surface_calls / 150u),
+                   (unsigned)(st.surface_pixels / 150u),
+                   (unsigned)(st.clear_calls / 150u));
+            SWRenderer_resetDrawStats(renderer);
+        }
+#endif
         memset(s_sect_us, 0, sizeof(s_sect_us));
         total_us = 0;
         worst_us = 0;
@@ -233,6 +311,10 @@ static const struct
 
 #define UT_WHEEL_FRAMES 6       /* ~200 ms at 30 fps */
 #define UT_QUIT_FRAMES  30      /* one second at 30 fps */
+
+#ifdef SIMULATOR
+static bool s_bench_freeze_room;
+#endif
 
 static uint32_t s_prev_bits;
 static int s_x_frames;
@@ -449,6 +531,41 @@ int ut_engine_run(const char *dir)
 
     ut_log("UNDERTALE: first room %s\n",
            runner->currentRoom ? runner->currentRoom->name : "(none)");
+
+#ifdef SIMULATOR
+    /* A bench can start directly in a named room instead of scripting its way
+     * through the opening. The room transition runs the same code as walking
+     * in, so the room's own Create and Room Start events still fire. */
+    {
+        const char *start_room = getenv("UNDERTALE_START_ROOM");
+
+        if (start_room && *start_room)
+        {
+            DataWin *dw = runner->dataWin;
+            int32_t index = -1;
+
+            for (uint32_t i = 0; i < dw->room.count; i++)
+            {
+                if (strcmp(dw->room.rooms[i].name, start_room) == 0)
+                {
+                    index = (int32_t)i;
+                    break;
+                }
+            }
+            if (index >= 0 && index != runner->currentRoomIndex)
+            {
+                Runner_startRoomForBench(runner, index);
+                s_bench_freeze_room = true;
+                ut_log("UNDERTALE: start room %s (room %d), room changes frozen\n",
+                       start_room, index);
+            }
+            else if (index < 0)
+            {
+                ut_log("UNDERTALE: no room named %s\n", start_room);
+            }
+        }
+    }
+#endif
     ut_log_heap("after first room");
 
     s_quit = 0;
@@ -530,7 +647,12 @@ int ut_engine_run(const char *dir)
         }
 
         sect_start();
-        Runner_handlePendingRoomChange(runner);
+#ifdef SIMULATOR
+        if (s_bench_freeze_room)
+            runner->pendingRoom = -1;
+        else
+#endif
+            Runner_handlePendingRoomChange(runner);
         sect_end(T_ROOM);
 
 #ifdef SIMULATOR
@@ -543,7 +665,7 @@ int ut_engine_run(const char *dir)
             measured_frames++;
         }
 #endif
-        ut_frame_stats(ut_now_us() - frame_t0);
+        ut_frame_stats(ut_now_us() - frame_t0, renderer);
 
         next_frame += 1000000u / (unsigned)speed;
         {

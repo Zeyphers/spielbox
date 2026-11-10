@@ -3596,6 +3596,17 @@ static void persistRoomState(Runner* runner, int32_t roomIndex) {
     state->initialized = true;
 }
 
+void Runner_startRoomForBench(Runner* runner, int32_t roomIndex) {
+    require(roomIndex >= 0 && runner->dataWin->room.count > (uint32_t) roomIndex);
+
+    initRoom(runner, roomIndex);
+    runner->pendingRoom = -1;
+    runner->shouldExit = false;
+    logInfo("Runner: Bench start in room %s (room %d) with %d instances\n",
+            runner->currentRoom->name, roomIndex,
+            (int) arrlen(runner->instances));
+}
+
 void Runner_handlePendingRoomChange(Runner* runner) {
     // Handle game restart
     if (runner->pendingRoom == ROOM_RESTARTGAME) {

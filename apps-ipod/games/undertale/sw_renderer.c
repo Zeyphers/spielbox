@@ -100,6 +100,16 @@ typedef struct SWRenderer {
     int32_t gameW, gameH;
     int32_t windowW, windowH;
 
+    /* Axis-aligned, integer-translation transform. The common tile/sprite
+     * path then needs no float setup at all. The scaled form additionally
+     * requires a power-of-two scale so its fixed-point steps are exact. */
+    bool axisFastValid;
+    bool axisFastScaled;
+    int32_t axisFastX, axisFastY;
+    int32_t axisScaleXFix, axisScaleYFix;
+    int32_t axisScaleTxFix, axisScaleTyFix;
+    int32_t axisUStep, axisVStep;
+
     // GPU state
     int32_t blendMode;
     bool blendEnabled;
@@ -123,6 +133,9 @@ typedef struct SWRenderer {
 
     char cacheDir[SW_TXTR_CACHE_DIR_BYTES];
     bool cacheWriteFailed;
+#ifdef SIMULATOR
+    SWDrawStats stats;
+#endif
 } SWRenderer;
 
 // ===[ Small helpers ]===
@@ -162,6 +175,96 @@ static inline int32_t swClampi(int32_t v, int32_t lo, int32_t hi) {
 
 static inline float swAbsf(float v) {
     return v < 0.0f ? -v : v;
+}
+
+/* Float bit inspection. These run on the ARM926's integer unit, so they do
+ * not pull in the soft-float helpers the draw path is trying to avoid. */
+static inline uint32_t swFloatBits(float v) {
+    union { float f; uint32_t u; } bits;
+    bits.f = v;
+    return bits.u;
+}
+
+/* The projection leaves a few 1e-5 artifacts in transforms that are meant to
+ * be axis-aligned integers. Snap those once per view, not once per draw. */
+static inline bool swFloatNearZero(float v)
+{
+    return swAbsf(v) < 0.0001f;
+}
+
+static inline bool swFloatNearOne(float v)
+{
+    return swAbsf(v - 1.0f) < 0.0001f;
+}
+
+static inline bool swFloatNearInt(float v, int32_t* out)
+{
+    int32_t r = (int32_t) (v + (v >= 0.0f ? 0.5f : -0.5f));
+    float d = v - (float) r;
+
+    if (d < 0.0f) d = -d;
+    if (d > 0.001f) return false;
+    *out = r;
+    return true;
+}
+
+/* Exact power-of-two axis scales, with their 16.16 value and source step. */
+static inline bool swFloatAxisScale(float v, int32_t* fix, int32_t* step)
+{
+    uint32_t bits = swFloatBits(v);
+    int32_t sign = (bits >> 31) ? -1 : 1;
+
+    switch (bits & 0x7fffffffu) {
+    case 0x3f000000u: /* 0.5 */
+        *fix = sign * 32768;
+        *step = sign * 131072;
+        return true;
+    case 0x3e800000u: /* 0.25 */
+        *fix = sign * 16384;
+        *step = sign * 262144;
+        return true;
+    case 0x40000000u: /* 2 */
+        *fix = sign * 131072;
+        *step = sign * 32768;
+        return true;
+    case 0x40800000u: /* 4 */
+        *fix = sign * 262144;
+        *step = sign * 16384;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Returns true only for a finite float that is exactly an int32. */
+static inline bool swFloatIsInt(float v, int32_t* out) {
+    uint32_t bits = swFloatBits(v);
+    uint32_t sign = bits >> 31;
+    uint32_t exp = (bits >> 23) & 0xffu;
+    uint32_t mant = bits & 0x7fffffu;
+    int32_t e;
+
+    if (exp == 0xffu) return false;
+    if (exp == 0) {
+        *out = 0;
+        return mant == 0;
+    }
+
+    e = (int32_t) exp - 127;
+    mant |= 0x800000u;
+    if (e >= 23) {
+        if (e > 30) return false;
+        mant <<= (e - 23);
+    } else if (e >= 0) {
+        uint32_t frac = mant & ((1u << (23 - e)) - 1u);
+        if (frac != 0) return false;
+        mant >>= (23 - e);
+    } else {
+        return false;
+    }
+
+    *out = sign ? -(int32_t) mant : (int32_t) mant;
+    return true;
 }
 
 static SWRenderer* swRenderer(Renderer* renderer) {
@@ -230,6 +333,35 @@ static void swRecomputeTransform(SWRenderer* r) {
     m->m[12] = r->wvp.m[12] * kx + cx;
     m->m[13] = -r->wvp.m[13] * ky + cy;
     m->m[15] = r->wvp.m[15];
+
+    r->axisFastValid = false;
+    r->axisFastScaled = false;
+    if (swFloatNearZero(m->m[1]) && swFloatNearZero(m->m[4])) {
+        int32_t tx, ty;
+
+        if (swFloatNearOne(m->m[0]) && swFloatNearOne(m->m[5]) &&
+            swFloatNearInt(m->m[12], &tx) &&
+            swFloatNearInt(m->m[13], &ty)) {
+            r->axisFastValid = true;
+            r->axisFastX = tx;
+            r->axisFastY = ty;
+        } else if (swFloatNearInt(m->m[12], &tx) &&
+                   swFloatNearInt(m->m[13], &ty)) {
+            int32_t sx, sy, us, vs;
+
+            if (swFloatAxisScale(m->m[0], &sx, &us) && sx > 0 &&
+                swFloatAxisScale(m->m[5], &sy, &vs)) {
+                r->axisFastValid = true;
+                r->axisFastScaled = true;
+                r->axisScaleXFix = sx;
+                r->axisScaleYFix = sy;
+                r->axisScaleTxFix = tx * 65536;
+                r->axisScaleTyFix = ty * 65536;
+                r->axisUStep = us;
+                r->axisVStep = vs;
+            }
+        }
+    }
 }
 
 static void swApplyProjection(Renderer* renderer, const Matrix4f* viewMatrix, const Matrix4f* projectionMatrix) {
@@ -1251,6 +1383,36 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
     }
 }
 
+static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
+                                           const SWTexture* tex,
+                                           int32_t ix0, int32_t ix1,
+                                           int32_t iy0, int32_t iy1,
+                                           int32_t uStart, int32_t uStep,
+                                           int32_t v, int32_t vStep,
+                                           const SWColorState* cs) {
+    int32_t texW = tex->w;
+    int32_t texH = tex->h;
+    int32_t dstW = t->w;
+
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t ty = v >> 16;
+        if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+        const uint16_t* srcRow = tex->rgb + (size_t) ty * (size_t) texW;
+        int32_t srcBase = ty * texW;
+        int32_t u = uStart;
+        int32_t dstIdx = y * dstW + ix0;
+
+        for (int32_t x = ix0; x < ix1; x++) {
+            int32_t tx = u >> 16;
+            if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+            swBlendTexel(r, t, dstIdx, srcRow[tx], swTextureAlpha(tex, srcBase + tx), cs);
+            u += uStep;
+            dstIdx++;
+        }
+        v += vStep;
+    }
+}
+
 static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* tex,
                                   float u0, float v0, float u1, float v1,
                                   float p0x, float p0y, float p1x, float p1y,
@@ -1280,6 +1442,11 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
     if (iy1 > r->clipY1) iy1 = r->clipY1;
     if (ix1 <= ix0 || iy1 <= iy0) return;
 
+#ifdef SIMULATOR
+    r->stats.axis_generic_calls++;
+    r->stats.axis_generic_pixels += (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
+#endif
+
     float uStepF = (u1 - u0) / dx;
     float vStepF = (v1 - v0) / dy;
     float uStartF = u0 + ((float) ix0 + 0.5f - p0x) * uStepF;
@@ -1294,33 +1461,29 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
     swColorStateInit(&cs, color, alpha);
     if (cs.alpha == 0) return;
 
+#ifdef SIMULATOR
+    {
+        uint32_t px = (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
+
+        if (swFastWhiteNormal(r, &cs) && !tex->alpha && cs.alpha == 255)
+            r->stats.axis_opaque_pixels += px;
+        else if (swFastWhiteNormal(r, &cs))
+            r->stats.axis_alpha_pixels += px;
+        else
+            r->stats.axis_color_pixels += px;
+        if (uStep != 65536 || vStep != 65536)
+            r->stats.axis_scaled_pixels += px;
+    }
+#endif
+
     if (swFastWhiteNormal(r, &cs)) {
         swDrawTextureQuadAxisWhite(t, tex, ix0, ix1, iy0, iy1,
                                    uStart, uStep, v, vStep, cs.alpha);
         return;
     }
 
-    int32_t texW = tex->w;
-    int32_t texH = tex->h;
-    int32_t dstW = t->w;
-
-    for (int32_t y = iy0; y < iy1; y++) {
-        int32_t ty = v >> 16;
-        if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
-        const uint16_t* srcRow = tex->rgb + (size_t) ty * (size_t) texW;
-        int32_t srcBase = ty * texW;
-        int32_t u = uStart;
-        int32_t dstIdx = y * dstW + ix0;
-
-        for (int32_t x = ix0; x < ix1; x++) {
-            int32_t tx = u >> 16;
-            if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
-            swBlendTexel(r, t, dstIdx, srcRow[tx], swTextureAlpha(tex, srcBase + tx), &cs);
-            u += uStep;
-            dstIdx++;
-        }
-        v += vStep;
-    }
+    swDrawTextureQuadAxisColorLoop(r, t, tex, ix0, ix1, iy0, iy1,
+                                   uStart, uStep, v, vStep, &cs);
 }
 
 static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture* tex,
@@ -1388,6 +1551,11 @@ static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture*
     int32_t c3r = (int32_t) BGR_R(c3), c3g = (int32_t) BGR_G(c3), c3b = (int32_t) BGR_B(c3);
     int32_t c4r = (int32_t) BGR_R(c4), c4g = (int32_t) BGR_G(c4), c4b = (int32_t) BGR_B(c4);
 
+#ifdef SIMULATOR
+    r->stats.affine_calls++;
+    r->stats.affine_pixels += (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
+#endif
+
     SWColorState cs;
     swColorStateInit(&cs, c1, alpha);
 
@@ -1438,6 +1606,197 @@ static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture*
     }
 }
 
+static inline int32_t swFixedCeil(int32_t v)
+{
+    return (v + 65535) >> 16;
+}
+
+static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
+                                           const SWTexture* tex,
+                                           int32_t ix0, int32_t ix1,
+                                           int32_t iy0, int32_t iy1,
+                                           int32_t uStart, int32_t uStep,
+                                           int32_t vStart, int32_t vStep,
+                                           uint32_t color, uint8_t alpha)
+{
+    bool white = r->blendEnabled && r->blendMode == bm_normal &&
+                 !r->fogEnabled && !r->alphaTestEnabled &&
+                 r->colorWriteR && r->colorWriteG &&
+                 r->colorWriteB && r->colorWriteA &&
+                 color == 0xFFFFFFu;
+
+#ifdef SIMULATOR
+    {
+        uint32_t px = (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
+
+        r->stats.axis_fast_calls++;
+        r->stats.axis_fast_pixels += px;
+        if (white && !tex->alpha && alpha == 255)
+            r->stats.axis_opaque_pixels += px;
+        else if (white)
+            r->stats.axis_alpha_pixels += px;
+        else
+            r->stats.axis_color_pixels += px;
+    }
+#endif
+
+    if (white) {
+        swDrawTextureQuadAxisWhite(t, tex, ix0, ix1, iy0, iy1,
+                                   uStart, uStep, vStart, vStep, alpha);
+        return true;
+    }
+
+    {
+        SWColorState cs;
+
+        swColorStateInit(&cs, color, alpha);
+        swDrawTextureQuadAxisColorLoop(r, t, tex, ix0, ix1, iy0, iy1,
+                                       uStart, uStep, vStart, vStep, &cs);
+    }
+    return true;
+}
+
+static bool swDrawTextureQuadAxisFastUnit(SWRenderer* r, SWTarget* t,
+                                           const SWTexture* tex,
+                                           int32_t iu0, int32_t iv0,
+                                           int32_t iu1, int32_t iv1,
+                                           int32_t ix0, int32_t iy0,
+                                           int32_t ix1, int32_t iy1,
+                                           uint32_t color, uint8_t alpha)
+{
+    int32_t dx = ix1 - ix0;
+    int32_t dy = iy1 - iy0;
+    int32_t du = iu1 - iu0;
+    int32_t dv = iv1 - iv0;
+    int32_t minX, maxX, minY, maxY;
+    int32_t minDestX, minDestY;
+    int32_t ix0c, iy0c, ix1c, iy1c;
+    int32_t uStep, vStep, uStart, vStart;
+
+    if (dx == 0 || dy == 0) return false;
+    if (dx != du && dx != -du) return false;
+    if (dy != dv && dy != -dv) return false;
+
+    minX = ix0 < ix1 ? ix0 : ix1;
+    maxX = ix0 > ix1 ? ix0 : ix1;
+    minY = iy0 < iy1 ? iy0 : iy1;
+    maxY = iy0 > iy1 ? iy0 : iy1;
+    minDestX = minX + r->axisFastX;
+    minDestY = minY + r->axisFastY;
+    ix0c = minDestX < r->clipX0 ? r->clipX0 : minDestX;
+    iy0c = minDestY < r->clipY0 ? r->clipY0 : minDestY;
+    ix1c = maxX + r->axisFastX;
+    iy1c = maxY + r->axisFastY;
+    if (ix1c > r->clipX1) ix1c = r->clipX1;
+    if (iy1c > r->clipY1) iy1c = r->clipY1;
+    if (ix1c <= ix0c || iy1c <= iy0c) return true;
+
+    uStep = ((dx ^ du) < 0) ? -65536 : 65536;
+    vStep = ((dy ^ dv) < 0) ? -65536 : 65536;
+    uStart = (dx > 0 ? iu0 : iu1) * 65536 + 32768 +
+             (ix0c - minDestX) * uStep;
+    vStart = (dy > 0 ? iv0 : iv1) * 65536 + 32768 +
+             (iy0c - minDestY) * vStep;
+
+    return swDrawTextureQuadAxisFastBlit(r, t, tex, ix0c, ix1c, iy0c, iy1c,
+                                          uStart, uStep, vStart, vStep,
+                                          color, alpha);
+}
+
+static bool swDrawTextureQuadAxisFastScaled(SWRenderer* r, SWTarget* t,
+                                             const SWTexture* tex,
+                                             int32_t iu0, int32_t iv0,
+                                             int32_t iu1, int32_t iv1,
+                                             int32_t ix0, int32_t iy0,
+                                             int32_t ix1, int32_t iy1,
+                                             uint32_t color, uint8_t alpha)
+{
+    int32_t mdx = ix1 - ix0;
+    int32_t mdy = iy1 - iy0;
+    int32_t du = iu1 - iu0;
+    int32_t dv = iv1 - iv0;
+    int32_t p0x, p1x, p0y, p3y;
+    int32_t dxDest, dyDest;
+    int32_t minX, maxX, minY, maxY;
+    int32_t ix0c, iy0c, ix1c, iy1c;
+    int32_t uStep, vStep, uStart, vStart;
+
+    if (r->axisScaleXFix <= 0) return false;
+    if (mdx == 0 || mdy == 0) return false;
+    if (mdx != du && mdx != -du) return false;
+    if (mdy != dv && mdy != -dv) return false;
+
+    p0x = r->axisScaleXFix * ix0 + r->axisScaleTxFix;
+    p1x = r->axisScaleXFix * ix1 + r->axisScaleTxFix;
+    p0y = r->axisScaleYFix * iy0 + r->axisScaleTyFix;
+    p3y = r->axisScaleYFix * iy1 + r->axisScaleTyFix;
+    dxDest = p1x - p0x;
+    dyDest = p3y - p0y;
+    if (dxDest == 0 || dyDest == 0) return false;
+
+    ix0 = swFixedCeil(p0x - 32768);
+    ix1 = swFixedCeil(p1x - 32768);
+    iy0 = swFixedCeil(p0y - 32768);
+    iy1 = swFixedCeil(p3y - 32768);
+
+    minX = ix0 < ix1 ? ix0 : ix1;
+    maxX = ix0 > ix1 ? ix0 : ix1;
+    minY = iy0 < iy1 ? iy0 : iy1;
+    maxY = iy0 > iy1 ? iy0 : iy1;
+    ix0c = minX < r->clipX0 ? r->clipX0 : minX;
+    iy0c = minY < r->clipY0 ? r->clipY0 : minY;
+    ix1c = maxX > r->clipX1 ? r->clipX1 : maxX;
+    iy1c = maxY > r->clipY1 ? r->clipY1 : maxY;
+    if (ix1c <= ix0c || iy1c <= iy0c) return true;
+
+    uStep = r->axisUStep;
+    vStep = r->axisVStep;
+    if (mdx != du) uStep = -uStep;
+    if (mdy != dv) vStep = -vStep;
+    uStart = (dxDest > 0 ? iu0 : iu1) * 65536 + uStep / 2 +
+             (ix0c - minX) * uStep;
+    vStart = (dyDest > 0 ? iv0 : iv1) * 65536 + vStep / 2 +
+             (iy0c - minY) * vStep;
+
+    return swDrawTextureQuadAxisFastBlit(r, t, tex, ix0c, ix1c, iy0c, iy1c,
+                                          uStart, uStep, vStart, vStep,
+                                          color, alpha);
+}
+
+/* Returns true when the draw was handled, including when it was fully
+ * clipped. Any transform the fixed-point paths do not describe falls through
+ * to the float path, which remains the reference for rotation and skew. */
+static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
+                                      float u0, float v0, float u1, float v1,
+                                      float x0, float y0, float x1, float y3,
+                                      uint32_t color, uint8_t alpha,
+                                      bool multiColor)
+{
+    int32_t iu0, iv0, iu1, iv1;
+    int32_t ix0, iy0, ix1, iy1;
+    SWTarget* t;
+
+    if (multiColor || alpha == 0 || !r->axisFastValid) return false;
+    t = swCurrentTarget(r);
+    if (!t || !t->rgb) return false;
+    if (!swFloatIsInt(u0, &iu0) || !swFloatIsInt(v0, &iv0) ||
+        !swFloatIsInt(u1, &iu1) || !swFloatIsInt(v1, &iv1)) return false;
+    if (!swFloatIsInt(x0, &ix0) || !swFloatIsInt(y0, &iy0) ||
+        !swFloatIsInt(x1, &ix1) || !swFloatIsInt(y3, &iy1)) return false;
+
+    iu0 -= tex->cropX;
+    iu1 -= tex->cropX;
+    iv0 -= tex->cropY;
+    iv1 -= tex->cropY;
+
+    if (r->axisFastScaled)
+        return swDrawTextureQuadAxisFastScaled(r, t, tex, iu0, iv0, iu1, iv1,
+                                                ix0, iy0, ix1, iy1,
+                                                color, alpha);
+    return swDrawTextureQuadAxisFastUnit(r, t, tex, iu0, iv0, iu1, iv1,
+                                         ix0, iy0, ix1, iy1, color, alpha);
+}
+
 static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                               float u0, float v0, float u1, float v1,
                               float x0, float y0, float x1, float y1,
@@ -1445,6 +1804,10 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                               uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
                               uint8_t alpha, bool multiColor) {
     if (!tex || !tex->rgb || !r->wvpValid) return;
+
+    if (swDrawTextureQuadAxisFast(r, tex, u0, v0, u1, v1,
+                                  x0, y0, x1, y3,
+                                  c1, alpha, multiColor)) return;
 
     u0 -= (float) tex->cropX;
     v0 -= (float) tex->cropY;
@@ -1531,6 +1894,11 @@ static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
     int32_t du2 = (int32_t)(u2 - u0 + ((u2 - u0) >= 0.0f ? 0.5f : -0.5f));
     int32_t dv2 = (int32_t)(v2 - v0 + ((v2 - v0) >= 0.0f ? 0.5f : -0.5f));
 
+#ifdef SIMULATOR
+    r->stats.triangle_calls++;
+    r->stats.triangle_pixels += (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
+#endif
+
     SWColorState cs;
     swColorStateInit(&cs, 0xFFFFFFu, alpha);
 
@@ -1586,7 +1954,10 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     if (y0 < r->clipY0) y0 = r->clipY0;
     if (x1 > r->clipX1) x1 = r->clipX1;
     if (y1 > r->clipY1) y1 = r->clipY1;
-    if (x1 <= x0 || y1 <= y0) return;
+#ifdef SIMULATOR
+    r->stats.fill_calls++;
+    r->stats.fill_pixels += (uint32_t)(x1 - x0) * (uint32_t)(y1 - y0);
+#endif
 
     uint16_t src = swRGB565FromBGR(color);
     if (r->fogEnabled) src = r->fogRGB;
@@ -2194,6 +2565,9 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                                           p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                           cc1, cc2, cc3, cc4, alphaByte, needsLerp);
                         drew = true;
+#ifdef SIMULATOR
+                        r->stats.glyph_calls++;
+#endif
                     }
                 }
 
@@ -2536,6 +2910,11 @@ static void swDrawSurface(Renderer* renderer, int32_t surfaceID,
     }
     if (srcWidth <= 0 || srcHeight <= 0) return;
 
+#ifdef SIMULATOR
+    r->stats.surface_calls++;
+    r->stats.surface_pixels += (uint32_t) srcWidth * (uint32_t) srcHeight;
+#endif
+
     float u0 = (float) srcLeft * s->target.sx;
     float v0 = (float) srcTop * s->target.sy;
     float u1 = (float) (srcLeft + srcWidth) * s->target.sx;
@@ -2832,6 +3211,11 @@ static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
     SWRenderer* r = swRenderer(renderer);
     SWTarget* t = swCurrentTarget(r);
     if (!t || !t->rgb) return;
+
+#ifdef SIMULATOR
+    r->stats.clear_calls++;
+    r->stats.clear_pixels += (uint32_t) t->w * (uint32_t) t->h;
+#endif
 
     uint16_t c = swRGB565FromBGR(color);
     uint8_t a = swAlphaByte(alpha);
@@ -3273,6 +3657,22 @@ void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
     swFillRGB565Row(r->host.rgb, count, c);
     if (r->host.alpha) memset(r->host.alpha, 255, count);
 }
+
+#ifdef SIMULATOR
+void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out) {
+    if (!out) return;
+    if (!renderer) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    *out = swRenderer(renderer)->stats;
+}
+
+void SWRenderer_resetDrawStats(Renderer* renderer) {
+    if (!renderer) return;
+    memset(&swRenderer(renderer)->stats, 0, sizeof(swRenderer(renderer)->stats));
+}
+#endif
 
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight) {
     SWRenderer* r = swRenderer(renderer);
