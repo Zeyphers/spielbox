@@ -35,6 +35,7 @@ static int s_shot_every;
 static int s_run_frames;
 static const char *s_shots;
 static bool s_active;
+static uint32_t s_load_us;
 static FILE *s_wav;
 static uint32_t s_wav_bytes;
 
@@ -202,6 +203,8 @@ void ut_harness_start(void)
     s_shot_every = every ? atoi(every) : 0;
     s_run_frames = run ? atoi(run) : 0;
     s_shots = getenv("UNDERTALE_SHOTS");
+    s_load_us = getenv("UNDERTALE_LOAD_MS") ?
+                (uint32_t)atoi(getenv("UNDERTALE_LOAD_MS")) * 1000u : 0;
     s_active = (keys && *keys) || s_shots || s_run_frames > 0;
 
     if (keys && *keys)
@@ -220,6 +223,16 @@ void ut_harness_frame_begin(void)
 
     if (!s_active)
         return;
+
+    /* UNDERTALE_LOAD_MS: spin without yielding, so a frame costs what it
+     * does on the player and the audio queue drains as it does there. */
+    if (s_load_us)
+    {
+        uint32_t t0 = ut_usec();
+
+        while (ut_usec() - t0 < s_load_us)
+            ;
+    }
 
     for (i = 0; i < s_key_count; i++)
     {

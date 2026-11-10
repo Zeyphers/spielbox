@@ -91,14 +91,24 @@ static void sect_end(int which)
 
 static RendererVtable s_raw;
 
-#define RASTER(call) do { uint32_t t0_ = ut_usec(); call; \
-    s_sect_us[T_RASTER] += ut_usec() - t0_; } while (0)
+/* Raster time and calls by renderer entry point, logged with the sections. */
+enum { R_SPRITE, R_PART, R_TILED, R_TEXT, R_RECT, R_SURFACE, R_CLEAR,
+       R_END, R_FB, R_COUNT };
+static const char *const s_raster_names[R_COUNT] =
+    { "sprite", "part", "tiled", "text", "rect", "surface", "clear", "end",
+      "fb" };
+static uint32_t s_raster_us[R_COUNT];
+static uint32_t s_raster_calls[R_COUNT];
+
+#define RASTER(which, call) do { uint32_t t0_ = ut_usec(), d_; call; \
+    d_ = ut_usec() - t0_; s_sect_us[T_RASTER] += d_; \
+    s_raster_us[which] += d_; s_raster_calls[which]++; } while (0)
 
 static void p_drawSprite(Renderer *r, int32_t tp, float x, float y, float ox,
                          float oy, float xs, float ys, float ang, uint32_t c,
                          float a)
 {
-    RASTER(s_raw.drawSprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a));
+    RASTER(R_SPRITE, s_raw.drawSprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a));
 }
 
 static void p_drawSpritePart(Renderer *r, int32_t tp, int32_t sx, int32_t sy,
@@ -106,20 +116,20 @@ static void p_drawSpritePart(Renderer *r, int32_t tp, int32_t sx, int32_t sy,
                              float xs, float ys, float ang, float px, float py,
                              uint32_t c, float a)
 {
-    RASTER(s_raw.drawSpritePart(r, tp, sx, sy, sw, sh, x, y, xs, ys, ang,
+    RASTER(R_PART, s_raw.drawSpritePart(r, tp, sx, sy, sw, sh, x, y, xs, ys, ang,
                                 px, py, c, a));
 }
 
 static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
                             float y2, uint32_t c, float a, bool outline)
 {
-    RASTER(s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
+    RASTER(R_RECT, s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
 }
 
 static void p_drawText(Renderer *r, const char *t, float x, float y, float xs,
                        float ys, float ang, float sep)
 {
-    RASTER(s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
+    RASTER(R_TEXT, s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
 }
 
 static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
@@ -127,7 +137,7 @@ static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
                             int32_t c2, int32_t c3, int32_t c4, float a,
                             float sep)
 {
-    RASTER(s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
+    RASTER(R_TEXT, s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
                                sep));
 }
 
@@ -135,7 +145,7 @@ static void p_drawSpriteTiled(Renderer *r, int32_t tp, float ox, float oy,
                               float x, float y, float xs, float ys, bool tx,
                               bool ty, float rw, float rh, uint32_t c, float a)
 {
-    RASTER(s_raw.drawSpriteTiled(r, tp, ox, oy, x, y, xs, ys, tx, ty, rw, rh,
+    RASTER(R_TILED, s_raw.drawSpriteTiled(r, tp, ox, oy, x, y, xs, ys, tx, ty, rw, rh,
                                  c, a));
 }
 
@@ -143,17 +153,17 @@ static void p_drawSurface(Renderer *r, int32_t id, int32_t sl, int32_t st,
                           int32_t sw, int32_t sh, float x, float y, float xs,
                           float ys, float ang, uint32_t c, float a)
 {
-    RASTER(s_raw.drawSurface(r, id, sl, st, sw, sh, x, y, xs, ys, ang, c, a));
+    RASTER(R_SURFACE, s_raw.drawSurface(r, id, sl, st, sw, sh, x, y, xs, ys, ang, c, a));
 }
 
 static void p_clearScreen(Renderer *r, uint32_t c, float a)
 {
-    RASTER(s_raw.clearScreen(r, c, a));
+    RASTER(R_CLEAR, s_raw.clearScreen(r, c, a));
 }
 
 static void p_endFrameEnd(Renderer *r)
 {
-    RASTER(s_raw.endFrameEnd(r));
+    RASTER(R_END, s_raw.endFrameEnd(r));
 }
 
 /* Times the renderer's pixel work by wrapping its heaviest entry points. */
@@ -218,7 +228,6 @@ static void ut_frame_stats(uint64_t frame_us, Renderer *renderer)
 {
     static uint64_t total_us, worst_us;
 
-    (void)renderer;
     total_us += frame_us;
     if (frame_us > worst_us)
         worst_us = frame_us;
@@ -240,16 +249,38 @@ static void ut_frame_stats(uint64_t frame_us, Renderer *renderer)
                (unsigned)(s_sect_us[T_RASTER] / 150u),
                (unsigned)(s_sect_us[T_PRESENT] / 150u),
                (unsigned)(s_sect_us[T_ROOM] / 150u));
-#ifdef SIMULATOR
+        {
+            char line[256] = "";
+            int len = 0;
+            int i;
+
+            for (i = 0; i < R_COUNT; i++)
+            {
+                if (s_raster_calls[i] == 0)
+                    continue;
+                len += snprintf(line + len, sizeof(line) - len,
+                                " %s %u (%u)", s_raster_names[i],
+                                (unsigned)(s_raster_us[i] / 150u),
+                                (unsigned)(s_raster_calls[i] / 150u));
+                if (len >= (int)sizeof(line))
+                    break;
+            }
+            ut_log("UNDERTALE: raster us/frame (calls):%s\n", line);
+            memset(s_raster_us, 0, sizeof(s_raster_us));
+            memset(s_raster_calls, 0, sizeof(s_raster_calls));
+        }
         {
             SWDrawStats st;
 
-            unsigned model10;
-
             SWRenderer_getDrawStats(renderer, &st);
-            model10 = sw_model_ms10(&st);
-            ut_log("UNDERTALE: model %u.%u ms raster on ARM926/216 MHz\n",
-                   model10 / 10u, model10 % 10u);
+#ifdef SIMULATOR
+            {
+                unsigned model10 = sw_model_ms10(&st);
+
+                ut_log("UNDERTALE: model %u.%u ms raster on ARM926/216 "
+                       "MHz\n", model10 / 10u, model10 % 10u);
+            }
+#endif
             ut_log("UNDERTALE: draws/frame axis-fast %u (%u px), axis-gen "
                    "%u (%u px), affine %u (%u px), tri %u (%u px)\n",
                    (unsigned)(st.axis_fast_calls / 150u),
@@ -276,7 +307,6 @@ static void ut_frame_stats(uint64_t frame_us, Renderer *renderer)
                    (unsigned)(st.clear_calls / 150u));
             SWRenderer_resetDrawStats(renderer);
         }
-#endif
         memset(s_sect_us, 0, sizeof(s_sect_us));
         total_us = 0;
         worst_us = 0;
@@ -597,7 +627,7 @@ int ut_engine_run(const char *dir)
         audio->vtable->update(audio, (float)(runner->deltaTime / 1000000.0));
         sect_end(T_AUDIO);
 
-        RASTER(SWRenderer_clearFrameBuffer(renderer, 0));
+        RASTER(R_FB, SWRenderer_clearFrameBuffer(renderer, 0));
 
         if (!runner->appSurfaceEnabled)
         {
@@ -652,7 +682,12 @@ int ut_engine_run(const char *dir)
             runner->pendingRoom = -1;
         else
 #endif
+        {
+            /* A room load can outlast the audio queue. */
+            if (runner->pendingRoom >= 0)
+                ut_audio_pump();
             Runner_handlePendingRoomChange(runner);
+        }
         sect_end(T_ROOM);
 
 #ifdef SIMULATOR

@@ -31,9 +31,8 @@ void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color);
 // The pointer is owned by the renderer and remains valid for its lifetime.
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight);
 
-#ifdef SIMULATOR
-/* Draw-path counters for the host cost model. Counts are accumulated until
- * the caller resets them; the engine prints and resets every 150 frames. */
+/* Draw-path counters. Counts accumulate until the caller resets them; the
+ * engine logs and resets them every 150 frames. */
 typedef struct {
     uint32_t axis_fast_calls, axis_fast_pixels;
     uint32_t axis_generic_calls, axis_generic_pixels;
@@ -49,6 +48,5 @@ typedef struct {
 
 void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out);
 void SWRenderer_resetDrawStats(Renderer* renderer);
-#endif
 
 #endif /* _BS_SW_RENDERER_H_ */

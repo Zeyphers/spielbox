@@ -40,6 +40,8 @@ uint64_t ut_now_us(void);
 /* Microsecond counter for profiling; wraps, so only differences mean
  * anything. Tick resolution in the simulator. */
 uint32_t ut_usec(void);
+/* Tops up the game's audio queue; call during work that can outlast it. */
+void ut_audio_pump(void);
 void ut_sleep_us(uint32_t us);
 void ut_yield(void);
 void ut_thread_exit(void) __attribute__((noreturn));

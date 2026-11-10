@@ -21,11 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Before the decoder's headers, which redefine the IRAM attributes. */
-#ifndef SIMULATOR
-#include "kernel.h"
-#endif
-
 #include "audio_system.h"
 #include "data_win.h"
 #include "file_system.h"
@@ -39,25 +34,14 @@
 
 #define UT_RATE             44100
 #define UT_BLOCK_FRAMES     1024
-#ifdef SIMULATOR
-#define UT_BLOCK_COUNT      16
-#else
 #define UT_BLOCK_COUNT      24
-#endif
 #define UT_VOICES           8
 #define UT_FIFO_FRAMES      2048
 #define UT_STREAM_SLOTS     8
 
-/* On the player the audio thread keeps the queue this far ahead, so a long
- * game frame cannot drain it. A looping track is buffered to UT_QUEUE_START
- * before the output starts; sounds triggered later share that latency. */
-#ifdef SIMULATOR
-#define UT_QUEUE_TARGET     (UT_RATE * 280 / 1000)
-#else
-#define UT_QUEUE_TARGET     (UT_RATE * 500 / 1000)
-#endif
-#define UT_QUEUE_START      (UT_RATE * 200 / 1000)
-#define UT_TOPUP_MAX        (4 * UT_BLOCK_FRAMES)
+/* The game thread keeps the queue this far ahead, after every frame and
+ * during long operations (ut_audio_pump), so a long frame cannot drain it. */
+#define UT_QUEUE_TARGET     (UT_RATE * 300 / 1000)
 #define UT_GAIN_ONE         65536
 #define UT_INSTANCE_BASE    0x40000000
 #define UT_STREAM_BASE      0x20000000
@@ -153,14 +137,6 @@ static int32_t s_fill_frames;
 static volatile uint32_t s_head;
 static volatile uint32_t s_tail;
 
-#ifndef SIMULATOR
-#define UT_AUDIO_STACK_BYTES (32 * 1024)
-static long long s_audio_stack[UT_AUDIO_STACK_BYTES / sizeof(long long)];
-static unsigned int s_audio_thread_id;
-static volatile bool s_audio_thread_stop;
-static volatile bool s_audio_busy;
-static volatile bool s_game_busy;
-#endif
 static bool s_output_open;
 static bool s_output_started;
 
@@ -960,19 +936,7 @@ static bool any_voice_active(void)
     return false;
 }
 
-#ifndef SIMULATOR
-static bool any_voice_loops(void)
-{
-    int i;
 
-    for (i = 0; i < UT_VOICES; i++)
-    {
-        if (s_voices[i].active && s_voices[i].loop)
-            return true;
-    }
-    return false;
-}
-#endif
 
 static void queue_reset(void)
 {
@@ -1009,13 +973,6 @@ static void queue_block(const int16_t *data, int frames)
 
     if (!s_output_started)
     {
-#ifndef SIMULATOR
-        /* A looping track is given a head start, so the first long frame
-         * cannot drain the queue before it has been filled. */
-        if (s_audio_thread_id != 0 && any_voice_loops() &&
-            (int)(s_head - s_tail) * UT_BLOCK_FRAMES < UT_QUEUE_START)
-            return;
-#endif
         /* Let the mixer fetch the first block through the callback. Passing
          * it as initial data races with a callback that can run before the
          * tail is advanced, which makes tail outrun head. */
@@ -1069,77 +1026,6 @@ static void output_stop(void)
     queue_reset();
 }
 
-#ifndef SIMULATOR
-/* The audio thread decodes and mixes while the game thread is busy. Rockbox
- * is cooperative, so s_audio_busy covers the file reads that yield inside a
- * service pass: the game thread waits for it before touching a voice. */
-static void audio_wait_idle(void)
-{
-    while (s_audio_busy)
-        yield();
-}
-
-static void audio_lock_game(void)
-{
-    audio_wait_idle();
-    s_game_busy = true;
-}
-
-static void audio_unlock_game(void)
-{
-    s_game_busy = false;
-}
-
-static void audio_service(void)
-{
-    int queued;
-
-    if (!s_output_open)
-    {
-        s_output_open = ut_audio_output_open();
-        if (!s_output_open)
-            return;
-    }
-
-    queued = (int)(s_head - s_tail) * UT_BLOCK_FRAMES + s_fill_frames;
-    /* Fill to the target in one turn: the game thread may not yield again
-     * for a whole frame. */
-    if (queued < UT_QUEUE_TARGET)
-        mix_queue(UT_QUEUE_TARGET - queued);
-}
-
-static void audio_thread(void)
-{
-    while (!s_audio_thread_stop)
-    {
-        if (s_game_busy || s_all_paused || !any_voice_active())
-        {
-            sleep(1);
-            continue;
-        }
-
-        s_audio_busy = true;
-        audio_service();
-        s_audio_busy = false;
-
-        if (!any_voice_active())
-        {
-            if (s_fill_frames > 0)
-            {
-                queue_capture(s_fill, s_fill_frames);
-                s_fill_frames = 0;
-            }
-            output_stop();
-        }
-        sleep(1);
-    }
-    thread_exit();
-}
-#else
-#define audio_wait_idle()   do { } while (0)
-#define audio_lock_game()   do { } while (0)
-#define audio_unlock_game() do { } while (0)
-#endif
 
 void ut_audio_set_capture(ut_audio_capture_fn fn, void *user)
 {
@@ -1222,7 +1108,6 @@ static int32_t play_sound(AudioSystem *base, int32_t sound_index,
 
     (void)base;
 
-    audio_wait_idle();
 
     if (sound_index >= UT_STREAM_BASE &&
         sound_index < UT_STREAM_BASE + UT_STREAM_SLOTS)
@@ -1332,34 +1217,12 @@ static void ut_audio_init(AudioSystem *base, DataWin *dw,
     ut_log("UNDERTALE: audio from %s, %u sounds\n", s_dir,
            (unsigned)dw->sond.count);
 
-#ifndef SIMULATOR
-    s_audio_thread_stop = false;
-    s_audio_busy = false;
-    s_game_busy = false;
-    s_audio_thread_id = create_thread(audio_thread, s_audio_stack,
-                                      sizeof(s_audio_stack), 0,
-                                      "undertale audio"
-                                      IF_PRIO(, PRIORITY_PLAYBACK)
-                                      IF_COP(, CPU));
-    if (!s_audio_thread_id)
-        ut_log("UNDERTALE: audio thread not started; mixing on the game "
-               "thread\n");
-#endif
 }
 
 static void ut_audio_destroy(AudioSystem *base)
 {
     struct ut_audio *a = (struct ut_audio *)base;
     int i;
-
-#ifndef SIMULATOR
-    if (s_audio_thread_id)
-    {
-        s_audio_thread_stop = true;
-        thread_wait(s_audio_thread_id);
-        s_audio_thread_id = 0;
-    }
-#endif
 
     for (i = 0; i < UT_VOICES; i++)
         voice_stop(&s_voices[i]);
@@ -1392,6 +1255,25 @@ static void ut_audio_destroy(AudioSystem *base)
     s_audio = NULL;
 }
 
+/* Tops the queue up to UT_QUEUE_TARGET. Called after every frame and from
+ * the game's long operations, which would otherwise drain the queue. */
+void ut_audio_pump(void)
+{
+    int queued;
+
+    if (s_all_paused || !s_output_started || !any_voice_active())
+        return;
+#ifdef SIMULATOR
+    /* A capture records the mix timeline, not the output timeline. Top-up
+     * depends on wall-clock drain and would move effects in the file. */
+    if (s_capture)
+        return;
+#endif
+    queued = (int)(s_head - s_tail) * UT_BLOCK_FRAMES + s_fill_frames;
+    if (queued < UT_QUEUE_TARGET)
+        mix_queue(UT_QUEUE_TARGET - queued);
+}
+
 static void ut_audio_update(AudioSystem *base, float delta_time)
 {
     int want;
@@ -1401,20 +1283,6 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
 
     if (s_all_paused)
         return;
-
-#ifndef SIMULATOR
-    if (s_audio_thread_id != 0)
-    {
-        int active = 0;
-        int vi;
-
-        for (vi = 0; vi < UT_VOICES; vi++)
-            active += s_voices[vi].active;
-        if (active > s_max_voices)
-            s_max_voices = active;
-        return;
-    }
-#endif
 
     if (!any_voice_active())
     {
@@ -1442,25 +1310,11 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
     if (want > UT_RATE)
         want = UT_RATE;
 
-    mix_queue(want);
-
-#ifdef SIMULATOR
-    /* A capture records the mix timeline, not the output timeline. Top-up
-     * depends on wall-clock drain and would move effects in the file. */
-    if (s_output_started && any_voice_active() && !s_capture)
-#else
-    if (s_output_started && any_voice_active())
-#endif
-    {
-        int queued = (int)(s_head - s_tail) * UT_BLOCK_FRAMES +
-                     s_fill_frames;
-        int extra = UT_QUEUE_TARGET - queued;
-
-        if (extra > UT_TOPUP_MAX)
-            extra = UT_TOPUP_MAX;
-        if (extra > 0)
-            mix_queue(extra);
-    }
+    /* Game time drives the mix only until the output starts, and for a
+     * capture; after that the queue tracks the output's wall clock. */
+    if (!s_output_started || s_capture)
+        mix_queue(want);
+    ut_audio_pump();
 
     if (!any_voice_active())
     {
@@ -1484,7 +1338,6 @@ static void ut_audio_stop_sound(AudioSystem *base, int32_t value)
     int i;
 
     (void)base;
-    audio_wait_idle();
     for (i = 0; i < UT_VOICES; i++)
     {
         if (!s_voices[i].active)
@@ -1502,7 +1355,6 @@ static void ut_audio_stop_all(AudioSystem *base)
     int i;
 
     (void)base;
-    audio_wait_idle();
     for (i = 0; i < UT_VOICES; i++)
         voice_stop(&s_voices[i]);
     output_stop();
@@ -1562,7 +1414,6 @@ static void ut_audio_resume_sound(AudioSystem *base, int32_t value)
 static void ut_audio_pause_all(AudioSystem *base)
 {
     (void)base;
-    audio_wait_idle();
     s_all_paused = true;
     ut_audio_output_pause(true);
 }
@@ -1570,7 +1421,6 @@ static void ut_audio_pause_all(AudioSystem *base)
 static void ut_audio_resume_all(AudioSystem *base)
 {
     (void)base;
-    audio_wait_idle();
     s_all_paused = false;
     ut_audio_output_pause(false);
 }
@@ -1716,7 +1566,6 @@ static void ut_audio_set_position(AudioSystem *base, int32_t value,
     (void)base;
     if (seconds < 0.0f)
         seconds = 0.0f;
-    audio_lock_game();
     for (i = 0; i < UT_VOICES; i++)
     {
         struct ut_voice *v = &s_voices[i];
@@ -1727,7 +1576,6 @@ static void ut_audio_set_position(AudioSystem *base, int32_t value,
             (!is_sound_index(value) && v->id == (uint32_t)value))
             voice_seek(v, (int64_t)(seconds * (float)v->src_rate));
     }
-    audio_unlock_game();
 }
 
 static float ut_audio_get_length(AudioSystem *base, int32_t value)
@@ -1810,7 +1658,6 @@ static bool ut_audio_destroy_stream(AudioSystem *base, int32_t stream)
     slot = stream - UT_STREAM_BASE;
     if (slot < 0 || slot >= UT_STREAM_SLOTS || !s_audio->streams[slot].used)
         return false;
-    audio_wait_idle();
     for (i = 0; i < UT_VOICES; i++)
     {
         if (s_voices[i].active && s_voices[i].sound_index == stream)

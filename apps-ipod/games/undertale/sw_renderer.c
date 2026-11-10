@@ -133,9 +133,7 @@ typedef struct SWRenderer {
 
     char cacheDir[SW_TXTR_CACHE_DIR_BYTES];
     bool cacheWriteFailed;
-#ifdef SIMULATOR
     SWDrawStats stats;
-#endif
 } SWRenderer;
 
 // ===[ Small helpers ]===
@@ -956,6 +954,8 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     }
     if (t->failed) return false;
 
+    // A page load can outlast the audio queue.
+    ut_audio_pump();
     if (swLoadCache(r, (uint32_t) pageId, t)) {
         *outTexture = t;
         return true;
@@ -1105,6 +1105,7 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
         sh = ny1 - ny0;
     }
 
+    ut_audio_pump();
     int32_t fw = 0, fh = 0;
     if (sw > 0 && sh > 0 && swCacheDims(r, (uint32_t) pageId, &fw, &fh) &&
         (size_t) fw * (size_t) fh >= 3u * 1024u * 1024u &&
@@ -1442,10 +1443,8 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
     if (iy1 > r->clipY1) iy1 = r->clipY1;
     if (ix1 <= ix0 || iy1 <= iy0) return;
 
-#ifdef SIMULATOR
     r->stats.axis_generic_calls++;
     r->stats.axis_generic_pixels += (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
-#endif
 
     float uStepF = (u1 - u0) / dx;
     float vStepF = (v1 - v0) / dy;
@@ -1461,7 +1460,6 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
     swColorStateInit(&cs, color, alpha);
     if (cs.alpha == 0) return;
 
-#ifdef SIMULATOR
     {
         uint32_t px = (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
 
@@ -1474,7 +1472,6 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
         if (uStep != 65536 || vStep != 65536)
             r->stats.axis_scaled_pixels += px;
     }
-#endif
 
     if (swFastWhiteNormal(r, &cs)) {
         swDrawTextureQuadAxisWhite(t, tex, ix0, ix1, iy0, iy1,
@@ -1551,10 +1548,8 @@ static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture*
     int32_t c3r = (int32_t) BGR_R(c3), c3g = (int32_t) BGR_G(c3), c3b = (int32_t) BGR_B(c3);
     int32_t c4r = (int32_t) BGR_R(c4), c4g = (int32_t) BGR_G(c4), c4b = (int32_t) BGR_B(c4);
 
-#ifdef SIMULATOR
     r->stats.affine_calls++;
     r->stats.affine_pixels += (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
-#endif
 
     SWColorState cs;
     swColorStateInit(&cs, c1, alpha);
@@ -1625,7 +1620,6 @@ static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
                  r->colorWriteB && r->colorWriteA &&
                  color == 0xFFFFFFu;
 
-#ifdef SIMULATOR
     {
         uint32_t px = (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
 
@@ -1638,7 +1632,6 @@ static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
         else
             r->stats.axis_color_pixels += px;
     }
-#endif
 
     if (white) {
         swDrawTextureQuadAxisWhite(t, tex, ix0, ix1, iy0, iy1,
@@ -1894,10 +1887,8 @@ static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
     int32_t du2 = (int32_t)(u2 - u0 + ((u2 - u0) >= 0.0f ? 0.5f : -0.5f));
     int32_t dv2 = (int32_t)(v2 - v0 + ((v2 - v0) >= 0.0f ? 0.5f : -0.5f));
 
-#ifdef SIMULATOR
     r->stats.triangle_calls++;
     r->stats.triangle_pixels += (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
-#endif
 
     SWColorState cs;
     swColorStateInit(&cs, 0xFFFFFFu, alpha);
@@ -1954,10 +1945,8 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     if (y0 < r->clipY0) y0 = r->clipY0;
     if (x1 > r->clipX1) x1 = r->clipX1;
     if (y1 > r->clipY1) y1 = r->clipY1;
-#ifdef SIMULATOR
     r->stats.fill_calls++;
     r->stats.fill_pixels += (uint32_t)(x1 - x0) * (uint32_t)(y1 - y0);
-#endif
 
     uint16_t src = swRGB565FromBGR(color);
     if (r->fogEnabled) src = r->fogRGB;
@@ -2565,9 +2554,7 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                                           p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                           cc1, cc2, cc3, cc4, alphaByte, needsLerp);
                         drew = true;
-#ifdef SIMULATOR
                         r->stats.glyph_calls++;
-#endif
                     }
                 }
 
@@ -2910,10 +2897,8 @@ static void swDrawSurface(Renderer* renderer, int32_t surfaceID,
     }
     if (srcWidth <= 0 || srcHeight <= 0) return;
 
-#ifdef SIMULATOR
     r->stats.surface_calls++;
     r->stats.surface_pixels += (uint32_t) srcWidth * (uint32_t) srcHeight;
-#endif
 
     float u0 = (float) srcLeft * s->target.sx;
     float v0 = (float) srcTop * s->target.sy;
@@ -3212,10 +3197,8 @@ static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
     SWTarget* t = swCurrentTarget(r);
     if (!t || !t->rgb) return;
 
-#ifdef SIMULATOR
     r->stats.clear_calls++;
     r->stats.clear_pixels += (uint32_t) t->w * (uint32_t) t->h;
-#endif
 
     uint16_t c = swRGB565FromBGR(color);
     uint8_t a = swAlphaByte(alpha);
@@ -3658,7 +3641,6 @@ void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
     if (r->host.alpha) memset(r->host.alpha, 255, count);
 }
 
-#ifdef SIMULATOR
 void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out) {
     if (!out) return;
     if (!renderer) {
@@ -3672,7 +3654,6 @@ void SWRenderer_resetDrawStats(Renderer* renderer) {
     if (!renderer) return;
     memset(&swRenderer(renderer)->stats, 0, sizeof(swRenderer(renderer)->stats));
 }
-#endif
 
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight) {
     SWRenderer* r = swRenderer(renderer);
