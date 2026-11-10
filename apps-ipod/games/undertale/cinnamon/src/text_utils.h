@@ -68,6 +68,17 @@ static inline uint16_t TextUtils_decodeUtf8(const char* str, int32_t len, int32_
 
 static inline int32_t TextUtils_utf8AdvanceCodepoints(const char* str, int32_t byteLen, int32_t codepointsToSkip) {
     int32_t pos = 0;
+    // Four ASCII codepoints occupy four bytes; skipping them as a group is
+    // exact and cuts the per-character prefix scan on plain text.
+    while (codepointsToSkip >= 4 && pos + 4 <= byteLen) {
+        uint8_t b0 = (uint8_t) str[pos];
+        uint8_t b1 = (uint8_t) str[pos + 1];
+        uint8_t b2 = (uint8_t) str[pos + 2];
+        uint8_t b3 = (uint8_t) str[pos + 3];
+        if (((b0 | b1 | b2 | b3) & 0x80) != 0) break;
+        pos += 4;
+        codepointsToSkip -= 4;
+    }
     while (pos < byteLen && codepointsToSkip > 0) {
         pos++;
         while (pos < byteLen && ((uint8_t)str[pos] & 0xC0) == 0x80) {

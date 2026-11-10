@@ -509,7 +509,7 @@ Instance* VM_findInstanceByTarget(VMContext* ctx, int32_t target) {
 // Inline read of a non-array, non-builtin variable from a simple scope.
 // Returns false when the instanceType isn't covered or the scope's instance pointer is unavailable, so the caller can fall through to the full resolveVariableRead.
 // Used by the OP_PUSH/PUSHLOC/PUSHGLB fast paths in executeLoop to skip the entire resolveVariableRead dispatch overhead.
-static inline bool tryFastVarRead(VMContext* ctx, int32_t instanceType, Variable* varDef, RValue* out) {
+static inline __attribute__((always_inline)) bool tryFastVarRead(VMContext* ctx, int32_t instanceType, Variable* varDef, RValue* out) {
     switch (instanceType) {
         case INSTANCE_SELF: {
             Instance* inst = (Instance*) ctx->currentInstance;
@@ -3066,6 +3066,17 @@ static RValue executeLoop(VMContext* ctx) {
                     // Inline fast path for the simple variable-assignment case: type1==VARIABLE, which is ~99.998% of all Pops in real workloads
                     RValue val = stackPop(ctx);
                     val = coerceIntStoreToReal(val, type2);
+                    // Self and global scalars are the whole of
+                    // resolveVariableWrite's fast path, so store them here.
+                    Variable* varDef = resolveVarDef(ctx, varRef);
+                    if (varDef->varID >= 0 && (instanceType == INSTANCE_SELF || instanceType == INSTANCE_GLOBAL)) {
+                        Instance* inst = instanceType == INSTANCE_GLOBAL ? ctx->globalScopeInstance : (Instance*) ctx->currentInstance;
+                        if (inst != nullptr) {
+                            Instance_setSelfVar(inst, varDef->varID, val);
+                            RValue_free(&val);
+                            break;
+                        }
+                    }
                     resolveVariableWrite(ctx, instanceType, varRef, val);
                 } else {
                     handlePop(ctx, type1, type2, varRef, varType, instanceType);
@@ -3290,6 +3301,19 @@ static RValue executeLoop(VMContext* ctx) {
                 } else {
                     handleCmp(ctx, instr);
                 }
+#ifndef ENABLE_VM_TRACING
+                // A comparison is almost always consumed by the branch right
+                // after it. Take the branch here so BF needs no dispatch.
+                if (codeEnd >= ip + 4) {
+                    uint32_t bfInstr = BinaryUtils_readUint32Aligned(bytecodeBase + ip);
+                    if (instrOpcode(bfInstr) == OP_BF && !instrHasExtraData(bfInstr)) {
+                        uint32_t bfAddr = ip;
+                        bool condition = stackPopInt32(ctx) != 0;
+                        ip = condition ? bfAddr + 4 : bfAddr + instrJumpOffset(bfInstr);
+                        break;
+                    }
+                }
+#endif
                 break;
             }
 

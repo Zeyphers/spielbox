@@ -1066,7 +1066,18 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
         case BUILTIN_VAR_CURRENT_SECOND:
         case BUILTIN_VAR_CURRENT_WEEKDAY:
         case BUILTIN_VAR_CURRENT_YEAR: {
+#ifdef SIMULATOR
+            // An unpaced host run must not read the wall calendar.
+            static int unpaced = -1;
+            if (unpaced < 0)
+            {
+                const char *unpacedEnv = getenv("UNDERTALE_UNPACED");
+                unpaced = unpacedEnv && *unpacedEnv && *unpacedEnv != '0';
+            }
+            time_t now = unpaced ? 0 : time(NULL);
+#else
             time_t now = time(NULL);
+#endif
             struct tm *t = localtime(&now);
             switch (builtinVarId) {
                 case BUILTIN_VAR_CURRENT_DAY:     return RValue_makeReal(t->tm_mday);
@@ -2473,18 +2484,29 @@ static RValue builtin_string_char_at(MAYBE_UNUSED VMContext* ctx, RValue* args, 
         str = converted;
     }
     int32_t pos = RValue_toInt32(args[1]) - 1; // 1-based
-    int32_t strLen = (int32_t) strlen(str);
-    if (0 > pos || pos >= strLen) {
+    if (0 > pos) {
         free(converted);
         return RValue_makeString("");
     }
-    int32_t byteStart = TextUtils_utf8AdvanceCodepoints(str, strLen, pos);
-    if (byteStart >= strLen) {
+    // Walk to the requested codepoint, stopping at NUL: no strlen pass is
+    // needed, and a position past the end still yields the empty string.
+    int32_t byteStart = 0;
+    for (int32_t i = 0; i < pos; i++) {
+        if (str[byteStart] == '\0') {
+            free(converted);
+            return RValue_makeString("");
+        }
+        byteStart++;
+        while (((uint8_t) str[byteStart] & 0xC0) == 0x80) byteStart++;
+    }
+    if (str[byteStart] == '\0') {
         free(converted);
         return RValue_makeString("");
     }
+    int32_t avail = 1;
+    while (avail < 4 && str[byteStart + avail] != '\0') avail++;
     int32_t byteNext = byteStart;
-    TextUtils_decodeUtf8(str, strLen, &byteNext);
+    TextUtils_decodeUtf8(str, byteStart + avail, &byteNext);
     int32_t nbytes = byteNext - byteStart;
     // Single-byte characters repeat for every glyph in a line, so hand back a
     // static string instead of allocating one per call. Non-owned strings are
@@ -3269,6 +3291,22 @@ static RValue builtin_choose(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t 
 
 static RValue builtin_randomize(VMContext* ctx, MAYBE_UNUSED RValue* args, MAYBE_UNUSED int32_t argCount) {
     if (ctx->hasFixedSeed) return RValue_makeUndefined();
+#ifdef SIMULATOR
+    // An unpaced host run must not seed from the wall clock.
+    {
+        static int unpaced = -1;
+        if (unpaced < 0)
+        {
+            const char *unpacedEnv = getenv("UNDERTALE_UNPACED");
+            unpaced = unpacedEnv && *unpacedEnv && *unpacedEnv != '0';
+        }
+        if (unpaced)
+        {
+            srand((unsigned int) (ctx->runner->frameCount * 2654435761u));
+            return RValue_makeUndefined();
+        }
+    }
+#endif
     srand((unsigned int) time(nullptr) + (ctx->runner->frameCount * 2654435761u)); // 2654435761u = Knuth's multiplier
     return RValue_makeUndefined();
 }
