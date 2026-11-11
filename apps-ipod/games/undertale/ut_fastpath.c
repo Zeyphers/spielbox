@@ -1,12 +1,16 @@
 /***************************************************************************
  * GNU General Public License (version 2+)
  *
- * Undertale on PodBox: native fast path for obj_base_writer's Draw event.
+ * Undertale on PodBox: native fast paths for two hot events.
  *
- * The interpreted event walks the visible part of the dialogue string once
+ * obj_base_writer's Draw walks the visible part of the dialogue string once
  * per frame, drawing one transformed glyph per character. This file handles
  * the plain English text case directly and returns "not handled" before any
  * side effect for every other case, leaving the interpreter to run.
+ *
+ * obj_vaporized_new's Draw is an enemy turning to dust: each frame it reads
+ * up to four rows of a run-length string and creates a particle per run.
+ * The native version makes the same builtin calls in the same order.
  ****************************************************************************/
 
 #include <stdlib.h>
@@ -20,6 +24,7 @@
 #include "ut_fastpath.h"
 #include "vm.h"
 #include "vm_builtins.h"
+#include "utils.h"
 
 #if UT_FASTPATH
 
@@ -632,6 +637,312 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
     return true;
 }
 
+/* ---- obj_vaporized_new Draw ---------------------------------------- */
+
+#define UT_VAP_SCRIPT "gml_Object_obj_vaporized_new_Draw_0"
+#define UT_VAP_SCRIPT_LENGTH 1304u
+#define UT_VAP_PARTICLE 192 /* obj_whtpxlgrav */
+
+static int32_t fp_find_code(VMContext *ctx, const char *name);
+
+/* The instance-scope variable of this name. A name used in several scopes
+ * has a VARI entry for each, and the VM's name map keeps the first. */
+static int32_t vap_var(VMContext *ctx, const char *name)
+{
+    uint32_t i;
+
+    for (i = 0; i < ctx->dataWin->vari.variableCount; i++)
+    {
+        const Variable *v = &ctx->dataWin->vari.variables[i];
+
+        if (v->instanceType == INSTANCE_SELF && v->varID >= 0 &&
+            v->name != NULL && strcmp(v->name, name) == 0)
+            return v->varID;
+    }
+    return fp_var(ctx, name);
+}
+
+static int32_t s_vap_code = -1;
+static int32_t s_vv_dn, s_vv_ht_a, s_vv_ht_b, s_vv_ht_c;
+static int32_t s_vv_finishedreading, s_vv_ww, s_vv_mychar, s_vv_myread;
+static int32_t s_vv_mydata, s_vv_i, s_vv_wd, s_vv_spec, s_vv_blk;
+static int32_t s_vv_line, s_vv_myvapor;
+static BuiltinFunc s_b_draw_part, s_b_create, s_b_event_user, s_b_destroy;
+
+static GMLReal vap_get(VMContext *ctx, Instance *self, int16_t id,
+                       const char *name)
+{
+    RValue v = VMBuiltins_getVariable(ctx, self, id, name, -1);
+    GMLReal r = RValue_toReal(v);
+
+    RValue_free(&v);
+    return r;
+}
+
+static GMLReal vap_self(Instance *self, int32_t var)
+{
+    return RValue_toReal(Instance_getSelfVar(self, var));
+}
+
+static RValue vap_call(VMContext *ctx, BuiltinFunc fn, RValue *args,
+                       int32_t count)
+{
+    RValue r = fn(ctx, args, count);
+    int32_t i;
+
+    for (i = 0; i < count; i++)
+        RValue_free(&args[i]);
+    return r;
+}
+
+static void vap_create(VMContext *ctx, GMLReal x, GMLReal y, RValue *out)
+{
+    RValue args[3];
+    RValue r;
+
+    args[0] = RValue_makeReal(x);
+    args[1] = RValue_makeReal(y);
+    args[2] = RValue_makeInt32(UT_VAP_PARTICLE);
+    r = vap_call(ctx, s_b_create, args, 3);
+    if (out != NULL)
+        *out = r;
+    else
+        RValue_free(&r);
+}
+
+/* The rows this frame reads, checked without side effects: ASCII, and
+ * each row ends ('}' or '~') before the string does. */
+static bool vap_rows_valid(const char *data, int32_t read)
+{
+    int32_t len = (int32_t) strlen(data);
+    int32_t row, p = read;
+
+    for (row = 0; row < 4; row++)
+    {
+        for (;;)
+        {
+            unsigned char c;
+
+            if (p < 0 || p >= len)
+                return false;
+            c = (unsigned char) data[p++];
+            if (c >= 0x80)
+                return false;
+            if (c == '~')
+                return true;
+            if (c == '}')
+                break;
+        }
+    }
+    return true;
+}
+
+static bool vap_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    Renderer *renderer;
+    RValue data;
+    const char *mydata;
+    GMLReal x, y, line, wd, spec, myread;
+    int32_t row;
+    char mychar = '0';
+
+    if (self == NULL || ctx->runner == NULL || ctx->runner->renderer == NULL)
+        return false;
+    renderer = ctx->runner->renderer;
+    data = Instance_getSelfVar(self, s_vv_mydata);
+    if (data.type != RVALUE_STRING || data.string == NULL)
+        return false;
+    if (!fp_is_number(Instance_getSelfVar(self, s_vv_line)) ||
+        !fp_is_number(Instance_getSelfVar(self, s_vv_wd)) ||
+        !fp_is_number(Instance_getSelfVar(self, s_vv_myread)) ||
+        !fp_is_number(Instance_getSelfVar(self, s_vv_finishedreading)))
+        return false;
+    mydata = data.string;
+    myread = vap_self(self, s_vv_myread);
+    if (vap_self(self, s_vv_finishedreading) == 0.0 &&
+        !vap_rows_valid(mydata, (int32_t) myread))
+        return false;
+
+    line = vap_self(self, s_vv_line);
+    wd = vap_self(self, s_vv_wd);
+    x = vap_get(ctx, self, BUILTIN_VAR_X, "x");
+    y = vap_get(ctx, self, BUILTIN_VAR_Y, "y");
+
+    Instance_setSelfVar(self, s_vv_dn, RValue_makeInt32(1));
+    {
+        GMLReal sh = vap_get(ctx, self, BUILTIN_VAR_SPRITE_HEIGHT,
+                             "sprite_height");
+        RValue args[12];
+
+        Instance_setSelfVar(self, s_vv_ht_a, RValue_makeReal(sh - line * 2));
+        Instance_setSelfVar(self, s_vv_ht_b, RValue_makeReal(y + line * 2));
+        Instance_setSelfVar(self, s_vv_ht_c, RValue_makeReal(line * 2));
+        args[0] = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPRITE_INDEX,
+                                         "sprite_index", -1);
+        args[1] = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_INDEX,
+                                         "image_index", -1);
+        args[2] = RValue_makeInt32(0);
+        args[3] = RValue_makeReal(line * 2);
+        args[4] = RValue_makeReal(wd);
+        args[5] = RValue_makeReal(sh - line * 2);
+        args[6] = RValue_makeReal(x);
+        args[7] = RValue_makeReal(y + line * 2);
+        args[8] = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE,
+                                         "image_xscale", -1);
+        args[9] = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE,
+                                         "image_yscale", -1);
+        args[10] = RValue_makeInt32(16777215);
+        args[11] = RValue_makeInt32(1);
+        {
+            RValue r = vap_call(ctx, s_b_draw_part, args, 12);
+            RValue_free(&r);
+        }
+    }
+
+    *result = RValue_makeReal(0.0);
+    if (vap_self(self, s_vv_finishedreading) != 0.0)
+        return true;
+
+    spec = vap_self(self, s_vv_spec);
+    for (row = 0; row < 4; row++)
+    {
+        GMLReal ww = 0.0;
+        char buf[2];
+
+        mychar = '0';
+        while (mychar != '}' && mychar != '~')
+        {
+            int32_t c;
+
+            mychar = mydata[(int32_t) myread];
+            c = (unsigned char) mychar;
+            renderer->drawColor = 0;
+            if (c >= 84 && c <= 121)
+            {
+                int32_t i;
+
+                for (i = 0; i < c - 85; i++)
+                    ww += 2;
+                Instance_setSelfVar(self, s_vv_i, RValue_makeReal(
+                    c - 85 > 0 ? c - 85 : 0));
+            }
+            renderer->drawColor = 0xFFFFFF;
+            if (c >= 39 && c <= 82)
+            {
+                if (wd > 120 && spec == 0)
+                {
+                    RValue blk;
+                    Instance *b;
+
+                    vap_create(ctx, x + ww, y + line * 2, &blk);
+                    Instance_setSelfVar(self, s_vv_blk, blk);
+                    b = VM_findInstanceByTarget(ctx, RValue_toInt32(blk));
+                    if (b != NULL && b->active)
+                    {
+                        Instance *saved = ctx->currentInstance;
+                        Instance *saved_other = ctx->otherInstance;
+                        RValue arg = RValue_makeInt32(0);
+                        RValue r;
+
+                        VMBuiltins_setVariable(ctx, b,
+                                               BUILTIN_VAR_IMAGE_XSCALE,
+                                               "image_xscale",
+                                               RValue_makeReal(c - 40), -1);
+                        buf[0] = mychar;
+                        buf[1] = '\0';
+                        Instance_setSelfVar(self, s_vv_ww,
+                                            RValue_makeReal(ww));
+                        Instance_setSelfVar(self, s_vv_myread,
+                                            RValue_makeReal(myread));
+                        Instance_setSelfVar(self, s_vv_mychar,
+                            RValue_makeOwnedString(safeStrdup(buf)));
+                        ctx->otherInstance = saved;
+                        Instance_syncSpeed(b);
+                        ctx->currentInstance = b;
+                        r = vap_call(ctx, s_b_event_user, &arg, 1);
+                        RValue_free(&r);
+                        ctx->currentInstance = saved;
+                        ctx->otherInstance = saved_other;
+                    }
+                    ww += (GMLReal) (c - 40) * 2;
+                }
+                else
+                {
+                    int32_t i;
+
+                    for (i = 0; i < c - 40; i++)
+                    {
+                        vap_create(ctx, x + ww, y + line * 2 + 2, NULL);
+                        ww += 2;
+                    }
+                    Instance_setSelfVar(self, s_vv_i, RValue_makeReal(
+                        c - 40 > 0 ? c - 40 : 0));
+                }
+            }
+            myread += 1;
+        }
+        buf[0] = mychar;
+        buf[1] = '\0';
+        Instance_setSelfVar(self, s_vv_mychar,
+                            RValue_makeOwnedString(safeStrdup(buf)));
+        Instance_setSelfVar(self, s_vv_myread, RValue_makeReal(myread));
+        Instance_setSelfVar(self, s_vv_ww, RValue_makeInt32(0));
+        line += 1;
+        Instance_setSelfVar(self, s_vv_line, RValue_makeReal(line));
+        if (mychar == '~')
+        {
+            RValue r;
+
+            Instance_setSelfVar(self, s_vv_finishedreading,
+                                RValue_makeInt32(1));
+            r = vap_call(ctx, s_b_destroy, NULL, 0);
+            RValue_free(&r);
+            return true;
+        }
+        VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_ALARM, "alarm",
+            RValue_makeReal(1 + vap_self(self, s_vv_myvapor)), 0);
+    }
+    return true;
+}
+
+static void vap_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_VAP_SCRIPT);
+
+    s_vap_code = -1;
+    if (code < 0 ||
+        ctx->dataWin->code.entries[code].length != UT_VAP_SCRIPT_LENGTH ||
+        ctx->dataWin->objt.count <= UT_VAP_PARTICLE ||
+        ctx->dataWin->objt.objects[UT_VAP_PARTICLE].name == NULL ||
+        strcmp(ctx->dataWin->objt.objects[UT_VAP_PARTICLE].name,
+               "obj_whtpxlgrav") != 0)
+        return;
+    s_b_draw_part = VM_findBuiltin(ctx, "draw_sprite_part_ext");
+    s_b_create = VM_findBuiltin(ctx, "instance_create");
+    s_b_event_user = VM_findBuiltin(ctx, "event_user");
+    s_b_destroy = VM_findBuiltin(ctx, "instance_destroy");
+    if (!s_b_draw_part || !s_b_create || !s_b_event_user || !s_b_destroy)
+        return;
+    s_vv_dn = vap_var(ctx, "dn");
+    s_vv_ht_a = vap_var(ctx, "ht_a");
+    s_vv_ht_b = vap_var(ctx, "ht_b");
+    s_vv_ht_c = vap_var(ctx, "ht_c");
+    s_vv_finishedreading = vap_var(ctx, "finishedreading");
+    s_vv_ww = vap_var(ctx, "ww");
+    s_vv_mychar = vap_var(ctx, "mychar");
+    s_vv_myread = vap_var(ctx, "myread");
+    s_vv_mydata = vap_var(ctx, "mydata");
+    s_vv_i = vap_var(ctx, "i");
+    s_vv_wd = vap_var(ctx, "wd");
+    s_vv_spec = vap_var(ctx, "spec");
+    s_vv_blk = vap_var(ctx, "blk");
+    s_vv_line = vap_var(ctx, "line");
+    s_vv_myvapor = vap_var(ctx, "myvapor");
+    s_vap_code = code;
+    ut_log("UNDERTALE: fastpath %s (native)\n", UT_VAP_SCRIPT);
+}
+
 #ifdef SIMULATOR
 bool ut_fastpath_capture_active(void)
 {
@@ -1007,6 +1318,7 @@ void ut_fastpath_init(VMContext *ctx)
         return;
     if (ctx->dataWin->gen8.wadVersion != 16)
         return;
+    vap_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -1070,6 +1382,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
     if (s_disabled)
         return false;
 #endif
+    if (code_index == s_vap_code && s_vap_code >= 0)
+        return vap_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
