@@ -62,6 +62,7 @@
 #include "games/ps1/ps1.h"
 #include "games/games_menu.h"
 #include "screens/video/video.h"
+#include "screens/video/video_test.h"
 #include "screens/browse/featured_artists.h"
 #include "screens/browse/browser_flat.h"
 #include "speech/language.h"
@@ -1706,6 +1707,9 @@ static void ignore_back_button_stub(bool ignore)
 static int root_menu_setup_screens(void)
 {
     int new_screen = next_screen;
+    /* Simulator harness: straight into the Video screen, no menu first. */
+    if (video_test_autoboot())
+        return GO_TO_VIDEO;
 #ifdef SIMULATOR
     if (getenv("ROCKBOX_AUTO_N64"))
         new_screen = GO_TO_N64;

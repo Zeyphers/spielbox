@@ -31,6 +31,7 @@
 #include "events.h"
 #include "system/appevents.h"
 #include "screens/video/video.h"
+#include "screens/video/video_test.h"
 
 #define VIDEO_MAX       128
 #define VIDEO_FILTER_LEN 32
@@ -135,17 +136,30 @@ static const char *video_name(int item, void *data, char *buf, size_t len)
     return base_name(videos[shown[item]].file);
 }
 
-/* Split the UI viewport: a square info pane on the right (120x120, leaving
- * enough room on the left for long file names), and the list in the rest. */
+/* Split the UI viewport: a square info pane on the right, and the list in
+ * what is left. The square is what the four lines under it leave, so the
+ * runtime and resolution rows are never cut off the bottom. */
 static void layout(void)
 {
     struct viewport ui;
+    int fh = font_get(FONT_UI)->height;
 
     gui_synclist_set_viewport_defaults(&ui, SCREEN_MAIN);
-    info_side = MIN(ui.height - 2 * INFO_PAD, 120);
+    info_side = MIN(ui.width / 2 - 2 * INFO_PAD,
+                    ui.height - 2 * INFO_PAD - 4 * fh);
+    info_side = MAX(info_side, 32);
     info_vp = ui;
-    info_vp.width = info_side + 2 * INFO_PAD;
+    /* Wider than the square: file names are what the lines below it say,
+     * and a name has to have somewhere to go. */
+    info_vp.width = MIN(MAX(info_side + 2 * INFO_PAD, 144), ui.width - 150);
     info_vp.x = ui.x + ui.width - info_vp.width;
+    /* Both fields come from the skin's viewport, and either can make the
+     * pane draw nothing visible: DRMODE_SOLID because the rectangle around
+     * the thumbnail draws with the viewport's own drawmode, and the default
+     * flags because VP_FLAG_OWNER_UPDATE makes lcd_update_viewport() transfer
+     * nothing. */
+    info_vp.drawmode = DRMODE_SOLID;
+    info_vp.flags = VP_DEFAULT_FLAGS;
 
     FOR_NB_SCREENS(i)
         gui_synclist_set_viewport_defaults(&list_vp[i], i);
@@ -259,10 +273,37 @@ static void prompt_filter(void)
     char buf[VIDEO_FILTER_LEN];
 
     strlcpy(buf, video_filter, sizeof(buf));
-    if (kbd_input(buf, sizeof(buf), NULL) < 0)
+    /* The harness answers from its script; otherwise ask on the keyboard. */
+    if (!video_test_filter(buf, sizeof(buf))
+        && kbd_input(buf, sizeof(buf), NULL) < 0)
         return;
     strlcpy(video_filter, buf, sizeof(video_filter));
     rebuild_shown();
+}
+
+static struct gui_synclist *active_lists = NULL;
+
+/* The theme repaints the screen on the same event and flushes it before
+ * this runs, so the pane is drawn last and stays where it is put. */
+static void info_actionupdate_cb(unsigned short id, void *event_data,
+                                 void *user_data)
+{
+    (void)id;
+    (void)event_data;
+    (void)user_data;
+    if (active_lists)
+        draw_info(gui_synclist_get_sel_pos(active_lists));
+}
+
+static void info_theme_changed_cb(unsigned short id, void *event_data,
+                                  void *user_data)
+{
+    (void)id;
+    (void)event_data;
+    (void)user_data;
+    layout();
+    if (active_lists)
+        draw_info(gui_synclist_get_sel_pos(active_lists));
 }
 
 /* Shows the list until a file is picked, and returns its shown[] index: -1
@@ -284,8 +325,16 @@ static int choose(int selection)
     gui_synclist_init(&lists, video_name, NULL, false, 1, list_vp);
     gui_synclist_set_title(&lists, title, Icon_NOICON);
     gui_synclist_set_nb_items(&lists, shown_count);
+
+    /* The status bar and the theme repaint the screen without the list
+     * asking, and the info pane is not theirs to restore. Registered
+     * before the first draw, which a repaint can already be waiting on. */
+    active_lists = &lists;
+    add_event_ex(GUI_EVENT_ACTIONUPDATE, false, info_actionupdate_cb, NULL);
+    add_event_ex(GUI_EVENT_THEME_CHANGED, false, info_theme_changed_cb, NULL);
+
     gui_synclist_select_item(&lists, selection);
-    gui_synclist_draw(&lists);
+    gui_synclist_draw_settled(&lists);
     draw_info(gui_synclist_get_sel_pos(&lists));
 
     while (1)
@@ -338,6 +387,10 @@ static int choose(int selection)
         }
     }
 
+    remove_event_ex(GUI_EVENT_ACTIONUPDATE, info_actionupdate_cb, NULL);
+    remove_event_ex(GUI_EVENT_THEME_CHANGED, info_theme_changed_cb, NULL);
+    active_lists = NULL;
+
     gui_synclist_scroll_stop(&lists);
     FOR_NB_SCREENS(i)
     {
@@ -352,6 +405,7 @@ int video_screen(void)
     int sel = 0;
     int ret = GO_TO_PREVIOUS;
 
+    video_test_open();
     mkdir(VIDEO_DIR);
     video_filter[0] = '\0';
     scan();
