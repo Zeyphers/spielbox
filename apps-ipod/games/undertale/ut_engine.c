@@ -138,8 +138,23 @@ static void p_drawSpritePart(Renderer *r, int32_t tp, int32_t sx, int32_t sy,
                              float xs, float ys, float ang, float px, float py,
                              uint32_t c, float a)
 {
+#ifdef SIMULATOR
+    uint32_t t0 = ut_usec();
+#endif
+
     DRAW(R_PART, s_raw.drawSpritePart(r, tp, sx, sy, sw, sh, x, y, xs, ys, ang,
                                 px, py, c, a));
+#ifdef SIMULATOR
+    {
+        uint32_t d = ut_usec() - t0;
+
+        if (d > 500)
+            ut_log("UNDERTALE: part slow %u us tpag %d src %d,%d %dx%d dst "
+                   "%d,%d scale %.2f,%.2f ang %.1f alpha %.2f\n",
+                   (unsigned) d, tp, sx, sy, sw, sh, (int) x, (int) y,
+                   xs, ys, ang, a);
+    }
+#endif
 }
 
 static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
@@ -247,6 +262,8 @@ static unsigned sw_model_ms10(const SWDrawStats *st)
 
 /* Logs the game's own work per frame, sleep excluded, every 150 frames.
  * Section times are per game frame, skipped draws included. */
+static int s_stats_every = 150;
+
 static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 {
     static uint64_t total_us, worst_us;
@@ -257,24 +274,25 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
         worst_us = frame_us;
     if (drawn)
         drawn_count++;
-    if (ut_frames % 150 == 0)
+    if (ut_frames % s_stats_every == 0)
     {
         size_t used, peak, limit;
 
         ut_heap_stats(&used, &peak, &limit);
-        ut_log("UNDERTALE: frame %d, drawn %u/150, work mean %u ms worst %u "
+        ut_log("UNDERTALE: frame %d, drawn %u/%d, work mean %u ms worst %u "
                "ms, heap %u/%u MB (peak %u)\n", ut_frames, drawn_count,
-               (unsigned)(total_us / 150000u), (unsigned)(worst_us / 1000u),
+               s_stats_every,
+               (unsigned)(total_us / (1000u * (unsigned) s_stats_every)), (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
                (unsigned)(peak >> 20));
         ut_log("UNDERTALE: us/frame step %u, audio %u, draw %u (raster %u), "
                "present %u, room %u\n",
-               (unsigned)(s_sect_us[T_STEP] / 150u),
-               (unsigned)(s_sect_us[T_AUDIO] / 150u),
-               (unsigned)(s_sect_us[T_DRAW] / 150u),
-               (unsigned)(s_sect_us[T_RASTER] / 150u),
-               (unsigned)(s_sect_us[T_PRESENT] / 150u),
-               (unsigned)(s_sect_us[T_ROOM] / 150u));
+               (unsigned)(s_sect_us[T_STEP] / (unsigned) s_stats_every),
+               (unsigned)(s_sect_us[T_AUDIO] / (unsigned) s_stats_every),
+               (unsigned)(s_sect_us[T_DRAW] / (unsigned) s_stats_every),
+               (unsigned)(s_sect_us[T_RASTER] / (unsigned) s_stats_every),
+               (unsigned)(s_sect_us[T_PRESENT] / (unsigned) s_stats_every),
+               (unsigned)(s_sect_us[T_ROOM] / (unsigned) s_stats_every));
         {
             char line[256] = "";
             int len = 0;
@@ -286,8 +304,8 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                     continue;
                 len += snprintf(line + len, sizeof(line) - len,
                                 " %s %u (%u)", s_raster_names[i],
-                                (unsigned)(s_raster_us[i] / 150u),
-                                (unsigned)(s_raster_calls[i] / 150u));
+                                (unsigned)(s_raster_us[i] / (unsigned) s_stats_every),
+                                (unsigned)(s_raster_calls[i] / (unsigned) s_stats_every));
                 if (len >= (int)sizeof(line))
                     break;
             }
@@ -309,28 +327,28 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 #endif
             ut_log("UNDERTALE: draws/frame axis-fast %u (%u px), axis-gen "
                    "%u (%u px), affine %u (%u px), tri %u (%u px)\n",
-                   (unsigned)(st.axis_fast_calls / 150u),
-                   (unsigned)(st.axis_fast_pixels / 150u),
-                   (unsigned)(st.axis_generic_calls / 150u),
-                   (unsigned)(st.axis_generic_pixels / 150u),
-                   (unsigned)(st.affine_calls / 150u),
-                   (unsigned)(st.affine_pixels / 150u),
-                   (unsigned)(st.triangle_calls / 150u),
-                   (unsigned)(st.triangle_pixels / 150u));
+                   (unsigned)(st.axis_fast_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.axis_fast_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.axis_generic_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.axis_generic_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.affine_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.affine_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.triangle_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.triangle_pixels / (unsigned) s_stats_every));
             ut_log("UNDERTALE: axis px/frame opaque %u, alpha %u, color "
                    "%u, scaled %u\n",
-                   (unsigned)(st.axis_opaque_pixels / 150u),
-                   (unsigned)(st.axis_alpha_pixels / 150u),
-                   (unsigned)(st.axis_color_pixels / 150u),
-                   (unsigned)(st.axis_scaled_pixels / 150u));
+                   (unsigned)(st.axis_opaque_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.axis_alpha_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.axis_color_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.axis_scaled_pixels / (unsigned) s_stats_every));
             ut_log("UNDERTALE: draws/frame fill %u (%u px), glyph %u, "
                    "surface %u (%u px), clear %u\n",
-                   (unsigned)(st.fill_calls / 150u),
-                   (unsigned)(st.fill_pixels / 150u),
-                   (unsigned)(st.glyph_calls / 150u),
-                   (unsigned)(st.surface_calls / 150u),
-                   (unsigned)(st.surface_pixels / 150u),
-                   (unsigned)(st.clear_calls / 150u));
+                   (unsigned)(st.fill_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.fill_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.glyph_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.surface_calls / (unsigned) s_stats_every),
+                   (unsigned)(st.surface_pixels / (unsigned) s_stats_every),
+                   (unsigned)(st.clear_calls / (unsigned) s_stats_every));
             SWRenderer_resetDrawStats(renderer);
         }
         memset(s_sect_us, 0, sizeof(s_sect_us));
@@ -372,6 +390,136 @@ static const struct
 
 #ifdef SIMULATOR
 static bool s_bench_freeze_room;
+
+#ifdef SIMULATOR
+/* Bench-only: create an object at a frame so one effect can be timed without
+ * playing up to it. Coordinates default to the middle of the room. */
+#define UT_SPAWN_MAX 4
+static struct
+{
+    int frame;
+    int32_t object;
+    float x, y;
+} s_spawn[UT_SPAWN_MAX];
+static int s_spawn_count;
+/* Sprite donor for a spawned effect: the object whose first instance lends
+ * its sprite, scale, angle and alpha. */
+static int32_t s_spawn_from = -1;
+static int32_t s_spawn_sprite = -1;
+
+static void ut_parse_spawns(DataWin *data_win)
+{
+    const char *spec = getenv("UNDERTALE_SPAWN");
+    char *copy;
+    char *save = NULL;
+    char *tok;
+
+    if (!spec || !*spec)
+        return;
+    copy = strdup(spec);
+    if (!copy)
+        return;
+    for (tok = strtok_r(copy, ",", &save);
+         tok && s_spawn_count < UT_SPAWN_MAX;
+         tok = strtok_r(NULL, ",", &save))
+    {
+        char *fields[4];
+        char *p = tok;
+        int n = 1;
+        int32_t object = -1;
+        uint32_t i;
+
+        fields[0] = p;
+        while (n < 4 && (p = strchr(p, ':')) != NULL)
+        {
+            *p++ = '\0';
+            fields[n++] = p;
+        }
+        if (n < 2)
+        {
+            ut_log("UNDERTALE: SPAWN needs frame:object\n");
+            continue;
+        }
+        for (i = 0; i < data_win->objt.count; i++)
+        {
+            if (strcmp(data_win->objt.objects[i].name, fields[1]) == 0)
+            {
+                object = (int32_t)i;
+                break;
+            }
+        }
+        if (object < 0)
+        {
+            ut_log("UNDERTALE: no object named %s for SPAWN\n", fields[1]);
+            continue;
+        }
+        s_spawn[s_spawn_count].frame = atoi(fields[0]);
+        s_spawn[s_spawn_count].object = object;
+        s_spawn[s_spawn_count].x = n > 2 ? (float)atoi(fields[2]) : 160.0f;
+        s_spawn[s_spawn_count].y = n > 3 ? (float)atoi(fields[3]) : 120.0f;
+        ut_log("UNDERTALE: spawn %s at frame %d (%d,%d)\n", fields[1],
+               s_spawn[s_spawn_count].frame,
+               (int)s_spawn[s_spawn_count].x,
+               (int)s_spawn[s_spawn_count].y);
+        s_spawn_count++;
+    }
+    free(copy);
+}
+
+static void ut_run_spawns(Runner *runner)
+{
+    int i;
+
+    for (i = 0; i < s_spawn_count; i++)
+    {
+        Instance *inst;
+
+        if (s_spawn[i].frame != ut_frames)
+            continue;
+        inst = Runner_createInstance(runner, s_spawn[i].x, s_spawn[i].y,
+                                     s_spawn[i].object);
+        if (!inst)
+        {
+            ut_log("UNDERTALE: could not spawn %s\n",
+                   runner->dataWin->objt.objects[s_spawn[i].object].name);
+            continue;
+        }
+        if (s_spawn_sprite >= 0)
+        {
+            inst->spriteIndex = s_spawn_sprite;
+            inst->imageIndex = 0;
+            inst->imageXscale = 1.0f;
+            inst->imageYscale = 1.0f;
+            inst->imageAngle = 0.0f;
+            inst->imageAlpha = 1.0f;
+        }
+        else if (s_spawn_from >= 0)
+        {
+            size_t n = arrlenu(runner->instances);
+            size_t j;
+
+            for (j = 0; j < n; j++)
+            {
+                Instance *src = runner->instances[j];
+
+                if (src == inst || src->destroyed ||
+                    src->objectIndex != s_spawn_from)
+                    continue;
+                inst->spriteIndex = src->spriteIndex;
+                inst->imageIndex = src->imageIndex;
+                inst->imageXscale = src->imageXscale;
+                inst->imageYscale = src->imageYscale;
+                inst->imageAngle = src->imageAngle;
+                inst->imageAlpha = src->imageAlpha;
+                break;
+            }
+        }
+        ut_log("UNDERTALE: spawned %s at frame %d sprite %d\n",
+               runner->dataWin->objt.objects[s_spawn[i].object].name,
+               ut_frames, inst->spriteIndex);
+    }
+}
+#endif
 
 /* Room jumps scripted at a frame, through the same transition a door or an
  * encounter uses. Up to four; names are resolved once. */
@@ -681,6 +829,47 @@ int ut_engine_run(const char *dir)
             free(copy);
         }
     }
+    ut_parse_spawns(data_win);
+    {
+        const char *from = getenv("UNDERTALE_SPAWN_FROM");
+
+        if (from && *from)
+        {
+            uint32_t i;
+
+            for (i = 0; i < data_win->objt.count; i++)
+            {
+                if (strcmp(data_win->objt.objects[i].name, from) == 0)
+                {
+                    s_spawn_from = (int32_t)i;
+                    break;
+                }
+            }
+            if (s_spawn_from < 0)
+                ut_log("UNDERTALE: no object named %s for SPAWN_FROM\n",
+                       from);
+        }
+    }
+    {
+        const char *name = getenv("UNDERTALE_SPAWN_SPRITE");
+
+        if (name && *name)
+        {
+            uint32_t i;
+
+            for (i = 0; i < data_win->sprt.count; i++)
+            {
+                if (strcmp(data_win->sprt.sprites[i].name, name) == 0)
+                {
+                    s_spawn_sprite = (int32_t)i;
+                    break;
+                }
+            }
+            if (s_spawn_sprite < 0)
+                ut_log("UNDERTALE: no sprite named %s for SPAWN_SPRITE\n",
+                       name);
+        }
+    }
 #endif
     ut_log_heap("after first room");
 
@@ -693,8 +882,11 @@ int ut_engine_run(const char *dir)
 #ifdef SIMULATOR
     {
         const char *every = getenv("UNDERTALE_DRAW_EVERY");
+        const char *stats = getenv("UNDERTALE_STATS_EVERY");
 
         draw_every = every ? atoi(every) : 0;
+        if (stats && atoi(stats) > 0)
+            s_stats_every = atoi(stats);
     }
 #endif
 
@@ -710,6 +902,9 @@ int ut_engine_run(const char *dir)
         RunnerGamepad_beginFrame(runner->gamepads);
         RunnerMouse_beginFrame(runner->mouse);
         input_frame(runner);
+#ifdef SIMULATOR
+        ut_run_spawns(runner);
+#endif
         sect_start();
 
         speed = (runner->currentRoom && runner->currentRoom->speed > 0)
