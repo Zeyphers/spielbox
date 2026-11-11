@@ -48,10 +48,19 @@ typedef struct {
     int32_t w, h;
     int32_t cropX, cropY;
     bool loaded;
-    bool failed;
     uint32_t lastUse;
     size_t bytes;
 } SWTexture;
+
+/* A page keeps a few independently loaded regions. A draw whose rect is
+ * outside the current crop takes its own slot instead of evicting the region
+ * other draws are using. */
+#define SW_PAGE_CROPS 8
+
+typedef struct {
+    SWTexture crop[SW_PAGE_CROPS];
+    bool failed;
+} SWTexturePage;
 
 typedef struct {
     uint16_t* rgb;
@@ -141,7 +150,7 @@ typedef struct SWRenderer {
     SWSurface* surfaces;
     uint32_t surfaceCount;
 
-    SWTexture* textures;
+    SWTexturePage* textures;
     uint32_t textureCount;
     size_t textureBytes;
     uint32_t useCounter;
@@ -188,6 +197,7 @@ typedef struct SWRenderer {
     SWTileCache tileCache;
     bool tileCacheViewDone;
     bool tileCacheBuildTried;
+    bool tileCacheBusy;
     bool tileCacheOverride;
     SWTarget tileCacheTarget;
 
@@ -511,8 +521,8 @@ static void swDropAllTextureBlobs(SWRenderer* r) {
     }
 }
 
-static void swEvictTexture(SWRenderer* r, uint32_t idx) {
-    SWTexture* t = &r->textures[idx];
+static void swEvictCrop(SWRenderer* r, uint32_t idx, SWTexture* t,
+                        const char* why) {
     if (!t->loaded) return;
     free(t->rgb);
     free(t->alpha);
@@ -528,23 +538,58 @@ static void swEvictTexture(SWRenderer* r, uint32_t idx) {
     } else {
         r->textureBytes = 0;
     }
+    logInfo("SW: Evicted TXTR page %u crop %d,%d (%u KB, %s), cache %.1f MB\n",
+            (unsigned) idx, t->cropX, t->cropY, (unsigned) (bytes >> 10), why,
+            (double) r->textureBytes / (1024.0 * 1024.0));
 }
 
-static bool swEvictOldest(SWRenderer* r, uint32_t keepId) {
-    uint32_t oldest = UINT32_MAX;
+static void swEvictPage(SWRenderer* r, uint32_t idx, const char* why) {
+    for (int32_t i = 0; SW_PAGE_CROPS > i; i++)
+        swEvictCrop(r, idx, &r->textures[idx].crop[i], why);
+}
+
+// Chooses a slot for a new region: a free one, else the page's least
+// recently used crop.
+static SWTexture* swPageSlot(SWRenderer* r, uint32_t pageId) {
+    SWTexturePage* p = &r->textures[pageId];
+    SWTexture* oldest = &p->crop[0];
+    int32_t i;
+
+    for (i = 0; SW_PAGE_CROPS > i; i++) {
+        if (!p->crop[i].loaded) return &p->crop[i];
+    }
+    for (i = 1; SW_PAGE_CROPS > i; i++) {
+        if (p->crop[i].lastUse < oldest->lastUse) oldest = &p->crop[i];
+    }
+    swEvictCrop(r, pageId, oldest, "crop reuse");
+    return oldest;
+}
+
+static bool swEvictOldestExcept(SWRenderer* r, uint32_t keepId,
+                                const SWTexture* keepCrop, const char* why) {
+    uint32_t oldestPage = 0;
     uint32_t oldestUse = UINT32_MAX;
+    SWTexture* oldest = nullptr;
+
     for (uint32_t i = 0; i < r->textureCount; i++) {
         if (i == keepId) continue;
-        SWTexture* t = &r->textures[i];
-        if (!t->loaded) continue;
-        if (t->lastUse < oldestUse) {
-            oldestUse = t->lastUse;
-            oldest = i;
+        for (int32_t j = 0; SW_PAGE_CROPS > j; j++) {
+            SWTexture* t = &r->textures[i].crop[j];
+            if (!t->loaded || t == keepCrop) continue;
+            if (t->lastUse < oldestUse) {
+                oldestUse = t->lastUse;
+                oldest = t;
+                oldestPage = i;
+            }
         }
     }
-    if (oldest == UINT32_MAX) return false;
-    swEvictTexture(r, oldest);
+    if (!oldest) return false;
+    swEvictCrop(r, oldestPage, oldest, why);
     return true;
+}
+
+static bool swEvictOldest(SWRenderer* r, uint32_t keepId, const char* why) {
+    return swEvictOldestExcept(r, keepId, nullptr, why);
 }
 
 static SWRenderer* s_cacheOwner;
@@ -552,6 +597,12 @@ static SWRenderer* s_cacheOwner;
 // Cache allocations run their own eviction, so the heap's release hook must
 // not run inside them and evict the page they are loading.
 static int s_cacheAllocDepth;
+
+// Defined with the tile cache below: a cache is rebuilt from the room, so the
+// heap reclaims it before any texture page.
+static void swTileCacheFreeBuffers(SWTileCache* c);
+static bool swTileCacheHasBuffers(const SWTileCache* c);
+static size_t swTileCacheBufferBytes(const SWTileCache* c);
 
 static void* swCacheMalloc(size_t size)
 {
@@ -563,23 +614,35 @@ static void* swCacheMalloc(size_t size)
     return p;
 }
 
-// The heap calls this when an allocation cannot be met: free the least
-// recently used page and let the caller retry.
+// The heap calls this when an allocation cannot be met. A tile cache costs a
+// rebuild from the room's tiles; a texture page costs a disk read and a
+// decode, so the caches go first and a page only when none is left.
 static bool swReleaseCachePage(void)
 {
     SWRenderer* r = s_cacheOwner;
 
     if (r == nullptr || s_cacheAllocDepth > 0) return false;
-    // The newest page may be the one a draw call is reading right now.
-    uint32_t newest = UINT32_MAX;
+    if (!r->tileCacheBusy && swTileCacheHasBuffers(&r->tileCache)) {
+        size_t bytes = swTileCacheBufferBytes(&r->tileCache);
+
+        swTileCacheFreeBuffers(&r->tileCache);
+        logInfo("SW: Dropped tile cache under memory pressure (%u KB)\n",
+                (unsigned) (bytes >> 10));
+        return true;
+    }
+    // The newest crop may be the one a draw call is reading right now.
+    const SWTexture* newest = nullptr;
     uint32_t newestUse = 0;
     for (uint32_t i = 0; i < r->textureCount; i++) {
-        if (r->textures[i].loaded && r->textures[i].lastUse >= newestUse) {
-            newestUse = r->textures[i].lastUse;
-            newest = i;
+        for (int32_t j = 0; SW_PAGE_CROPS > j; j++) {
+            const SWTexture* t = &r->textures[i].crop[j];
+            if (t->loaded && t->lastUse >= newestUse) {
+                newestUse = t->lastUse;
+                newest = t;
+            }
         }
     }
-    return swEvictOldest(r, newest);
+    return swEvictOldestExcept(r, UINT32_MAX, newest, "allocation failed");
 }
 
 // The cache gets the heap minus a reserve for the parsed data file, the VM and
@@ -596,7 +659,7 @@ static size_t swTextureBudget(void) {
 static void swEvictFor(SWRenderer* r, size_t need, uint32_t keepId) {
     size_t budget = swTextureBudget();
     while (r->textureBytes + need > budget) {
-        if (!swEvictOldest(r, keepId)) break;
+        if (!swEvictOldest(r, keepId, "texture budget")) break;
     }
 }
 
@@ -604,11 +667,25 @@ static void swEvictFor(SWRenderer* r, size_t need, uint32_t keepId) {
 // need free heap. Charging them to the budget empties the cache on every
 // 1024x2048 page.
 static void swEvictForTemp(SWRenderer* r, size_t need, uint32_t keepId) {
+    size_t used = 0, limit = 0;
+
+    ut_heap_stats(&used, NULL, &limit);
+    if (used + need + SW_HEAP_HEADROOM <= limit) return;
+
+    /* The tile cache is rebuilt from the room; a texture page evicted here
+     * costs a disk read and a decode. */
+    if (!r->tileCacheBusy && swTileCacheHasBuffers(&r->tileCache)) {
+        size_t bytes = swTileCacheBufferBytes(&r->tileCache);
+
+        swTileCacheFreeBuffers(&r->tileCache);
+        logInfo("SW: Dropped tile cache for heap (%u KB)\n",
+                (unsigned) (bytes >> 10));
+    }
+
     for (;;) {
-        size_t used = 0, limit = 0;
         ut_heap_stats(&used, NULL, &limit);
         if (used + need + SW_HEAP_HEADROOM <= limit) break;
-        if (!swEvictOldest(r, keepId)) break;
+        if (!swEvictOldest(r, keepId, "heap pressure")) break;
     }
 }
 
@@ -729,7 +806,7 @@ static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
         rgb = nullptr;
         plane = nullptr;
         for (;;) {
-            if (!swEvictOldest(r, pageId)) break;
+            if (!swEvictOldest(r, pageId, "cache read retry")) break;
             rgb = (uint16_t*) swCacheMalloc(rgbBytes);
             plane = (uint8_t*) swCacheMalloc(planeBytes);
             if (rgb && plane) break;
@@ -871,7 +948,7 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
         rgb = nullptr;
         plane = nullptr;
         for (;;) {
-            if (!swEvictOldest(r, pageId)) break;
+            if (!swEvictOldest(r, pageId, "rect read retry")) break;
             rgb = (uint16_t*) swCacheMalloc(rgbBytes);
             plane = (uint8_t*) swCacheMalloc(planeBytes);
             if (rgb && plane) break;
@@ -1003,17 +1080,18 @@ static void swSaveCache(SWRenderer* r, uint32_t pageId, const SWTexture* t) {
     }
 }
 
-static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTexture) {
+static bool swEnsureTextureInto(SWRenderer* r, int32_t pageId, SWTexture* t,
+                                SWTexture** outTexture) {
     *outTexture = nullptr;
     if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
 
-    SWTexture* t = &r->textures[pageId];
+    SWTexturePage* p = &r->textures[pageId];
     if (t->loaded) {
         t->lastUse = ++r->useCounter;
         *outTexture = t;
         return true;
     }
-    if (t->failed) return false;
+    if (p->failed) return false;
 
     // A page load can outlast the audio queue.
     ut_audio_pump();
@@ -1045,14 +1123,15 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     bool gm2022_5 = DataWin_isVersionAtLeast(dw, 2022, 5, 0, 0);
     uint8_t* pixels = ImageDecoder_decodeToRgba(txtr->blobData, (size_t) txtr->blobSize, gm2022_5, &w, &h);
     // Free heap can be too fragmented for the decoder; an empty cache is not.
-    if (pixels == nullptr && swEvictOldest(r, (uint32_t) pageId)) {
-        while (swEvictOldest(r, (uint32_t) pageId)) {}
+    if (pixels == nullptr && swEvictOldest(r, (uint32_t) pageId,
+                                          "decode retry")) {
+        while (swEvictOldest(r, (uint32_t) pageId, "decode retry")) {}
         pixels = ImageDecoder_decodeToRgba(txtr->blobData, (size_t) txtr->blobSize, gm2022_5, &w, &h);
         if (pixels != nullptr) ut_heap_clear_oom();
     }
     if (pixels == nullptr || w <= 0 || h <= 0) {
         free(pixels);
-        t->failed = true;
+        p->failed = true;
         logWarn("SW: Failed to decode TXTR page %u\n", (uint32_t) pageId);
         return false;
     }
@@ -1080,7 +1159,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
         free(rgb);
         free(mask);
         free(pixels);
-        t->failed = true;
+        p->failed = true;
         logWarn("SW: Out of memory decoding TXTR page %u\n", (uint32_t) pageId);
         return false;
     }
@@ -1104,7 +1183,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
         if (!alpha) {
             free(rgb);
             free(pixels);
-            t->failed = true;
+            p->failed = true;
             logWarn("SW: Out of memory decoding TXTR page %u alpha\n", (uint32_t) pageId);
             return false;
         }
@@ -1137,7 +1216,19 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
             (unsigned) (heapUsed >> 20), (unsigned) (heapPeak >> 20));
 
     *outTexture = t;
+    r->stats.crop_loads++;
     return true;
+}
+
+// Loads a whole page into a fresh slot. Used for pages too small to crop and
+// for the cache prebuild.
+static bool swEnsureTexture(SWRenderer* r, int32_t pageId,
+                            SWTexture** outTexture) {
+    SWTexture* t;
+
+    if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
+    t = swPageSlot(r, (uint32_t) pageId);
+    return swEnsureTextureInto(r, pageId, t, outTexture);
 }
 
 static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
@@ -1147,24 +1238,20 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
     *outTexture = nullptr;
     if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
 
-    SWTexture* t = &r->textures[pageId];
-    if (t->loaded) {
+    SWTexturePage* p = &r->textures[pageId];
+
+    for (int32_t i = 0; SW_PAGE_CROPS > i; i++) {
+        SWTexture* t = &p->crop[i];
+        if (!t->loaded) continue;
         if (sx >= t->cropX && sy >= t->cropY &&
             sx + sw <= t->cropX + t->w && sy + sh <= t->cropY + t->h) {
             t->lastUse = ++r->useCounter;
             *outTexture = t;
             return true;
         }
-        int32_t nx0 = sx < t->cropX ? sx : t->cropX;
-        int32_t ny0 = sy < t->cropY ? sy : t->cropY;
-        int32_t nx1 = sx + sw > t->cropX + t->w ? sx + sw : t->cropX + t->w;
-        int32_t ny1 = sy + sh > t->cropY + t->h ? sy + sh : t->cropY + t->h;
-        swEvictTexture(r, (uint32_t) pageId);
-        sx = nx0;
-        sy = ny0;
-        sw = nx1 - nx0;
-        sh = ny1 - ny0;
     }
+
+    SWTexture* t = swPageSlot(r, (uint32_t) pageId);
 
     ut_audio_pump();
     int32_t fw = 0, fh = 0;
@@ -1172,11 +1259,12 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
         (size_t) fw * (size_t) fh >= 3u * 1024u * 1024u &&
         (size_t) sw * (size_t) sh <= (size_t) fw * (size_t) fh / 2u) {
         if (swLoadCacheRect(r, (uint32_t) pageId, sx, sy, sw, sh, t)) {
+            r->stats.crop_loads++;
             *outTexture = t;
             return true;
         }
     }
-    return swEnsureTexture(r, pageId, outTexture);
+    return swEnsureTextureInto(r, pageId, t, outTexture);
 }
 
 static bool swResolveTexture(SWRenderer* r, int32_t tpagIndex, TexturePageItem** outTpag, SWTexture** outTex) {
@@ -1717,6 +1805,77 @@ static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
     return true;
 }
 
+/* Axis-aligned sprites drawn at an integer scale: the source rect is an
+ * integer multiple or divisor of the destination (2x, 3x, 1/2). The sampling
+ * setup is the generic axis path's, so the pixels are identical; only the
+ * fourth corner transform and the axis test are skipped. */
+static bool swDrawTextureQuadAxisFastInt(SWRenderer* r, const SWTexture* tex,
+                                         float u0, float v0, float u1,
+                                         float v1, float x0, float y0,
+                                         float x1, float y3, uint32_t color,
+                                         uint8_t alpha)
+{
+    SWTarget* t = swCurrentTarget(r);
+    float p0x, p0y, p1x, p1y, p3x, p3y;
+    float dx, dy, du, dv, ratio;
+    float minX, maxX, minY, maxY;
+    float uStepF, vStepF, uStartF, vStartF;
+    int32_t k;
+    int32_t ix0, iy0, ix1, iy1;
+    int32_t ix0c, iy0c, ix1c, iy1c;
+    int32_t uStep, vStep, uStart, vStart;
+
+    if (!t || !t->rgb) return false;
+    du = u1 - u0;
+    dv = v1 - v0;
+    if (du == 0.0f || dv == 0.0f) return false;
+
+    Matrix4f_transformPoint(&r->drawTransform, x0, y0, &p0x, &p0y);
+    Matrix4f_transformPoint(&r->drawTransform, x1, y0, &p1x, &p1y);
+    Matrix4f_transformPoint(&r->drawTransform, x0, y3, &p3x, &p3y);
+    dx = p1x - p0x;
+    dy = p3y - p0y;
+    if (dx == 0.0f || dy == 0.0f) return false;
+
+    ratio = dx / du;
+    if (!swFloatNearInt(ratio, &k) &&
+        !(ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k)))
+        return false;
+    ratio = dy / dv;
+    if (!swFloatNearInt(ratio, &k) &&
+        !(ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k)))
+        return false;
+
+    minX = p0x < p1x ? p0x : p1x;
+    maxX = p0x > p1x ? p0x : p1x;
+    minY = p0y < p3y ? p0y : p3y;
+    maxY = p0y > p3y ? p0y : p3y;
+
+    ix0 = (int32_t) ceilf(minX - 0.5f);
+    ix1 = (int32_t) ceilf(maxX - 0.5f);
+    iy0 = (int32_t) ceilf(minY - 0.5f);
+    iy1 = (int32_t) ceilf(maxY - 0.5f);
+
+    ix0c = ix0 < r->clipX0 ? r->clipX0 : ix0;
+    iy0c = iy0 < r->clipY0 ? r->clipY0 : iy0;
+    ix1c = ix1 > r->clipX1 ? r->clipX1 : ix1;
+    iy1c = iy1 > r->clipY1 ? r->clipY1 : iy1;
+    if (ix1c <= ix0c || iy1c <= iy0c) return true;
+
+    uStepF = du / dx;
+    vStepF = dv / dy;
+    uStartF = u0 + ((float) ix0c + 0.5f - p0x) * uStepF;
+    vStartF = v0 + ((float) iy0c + 0.5f - p0y) * vStepF;
+    uStep = (int32_t)(uStepF * 65536.0f + (uStepF >= 0.0f ? 0.5f : -0.5f));
+    vStep = (int32_t)(vStepF * 65536.0f + (vStepF >= 0.0f ? 0.5f : -0.5f));
+    uStart = (int32_t)(uStartF * 65536.0f + (uStartF >= 0.0f ? 0.5f : -0.5f));
+    vStart = (int32_t)(vStartF * 65536.0f + (vStartF >= 0.0f ? 0.5f : -0.5f));
+
+    return swDrawTextureQuadAxisFastBlit(r, t, tex, ix0c, ix1c, iy0c, iy1c,
+                                          uStart, uStep, vStart, vStep,
+                                          color, alpha);
+}
+
 static bool swDrawTextureQuadAxisFastUnit(SWRenderer* r, SWTarget* t,
                                            const SWTexture* tex,
                                            int32_t iu0, int32_t iv0,
@@ -1735,8 +1894,12 @@ static bool swDrawTextureQuadAxisFastUnit(SWRenderer* r, SWTarget* t,
     int32_t uStep, vStep, uStart, vStart;
 
     if (dx == 0 || dy == 0) return false;
-    if (dx != du && dx != -du) return false;
-    if (dy != dv && dy != -dv) return false;
+    if ((dx != du && dx != -du) || (dy != dv && dy != -dv))
+        return swDrawTextureQuadAxisFastInt(r, tex, (float) iu0,
+                                            (float) iv0, (float) iu1,
+                                            (float) iv1, (float) ix0,
+                                            (float) iy0, (float) ix1,
+                                            (float) iy1, color, alpha);
 
     minX = ix0 < ix1 ? ix0 : ix1;
     maxX = ix0 > ix1 ? ix0 : ix1;
@@ -1843,7 +2006,16 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
     if (!swFloatIsInt(u0, &iu0) || !swFloatIsInt(v0, &iv0) ||
         !swFloatIsInt(u1, &iu1) || !swFloatIsInt(v1, &iv1)) return false;
     if (!swFloatIsInt(x0, &ix0) || !swFloatIsInt(y0, &iy0) ||
-        !swFloatIsInt(x1, &ix1) || !swFloatIsInt(y3, &iy1)) return false;
+        !swFloatIsInt(x1, &ix1) || !swFloatIsInt(y3, &iy1))
+    {
+        /* A fractional position still has an integer scale. */
+        return swDrawTextureQuadAxisFastInt(r, tex,
+                                            u0 - (float) tex->cropX,
+                                            v0 - (float) tex->cropY,
+                                            u1 - (float) tex->cropX,
+                                            v1 - (float) tex->cropY,
+                                            x0, y0, x1, y3, color, alpha);
+    }
 
     iu0 -= tex->cropX;
     iu1 -= tex->cropX;
@@ -1851,9 +2023,15 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
     iv1 -= tex->cropY;
 
     if (r->axisFastScaled)
-        return swDrawTextureQuadAxisFastScaled(r, t, tex, iu0, iv0, iu1, iv1,
-                                                ix0, iy0, ix1, iy1,
-                                                color, alpha);
+    {
+        if (swDrawTextureQuadAxisFastScaled(r, t, tex, iu0, iv0, iu1, iv1,
+                                             ix0, iy0, ix1, iy1,
+                                             color, alpha))
+            return true;
+        return swDrawTextureQuadAxisFastInt(r, tex, (float) iu0, (float) iv0,
+                                            (float) iu1, (float) iv1,
+                                            x0, y0, x1, y3, color, alpha);
+    }
     return swDrawTextureQuadAxisFastUnit(r, t, tex, iu0, iv0, iu1, iv1,
                                          ix0, iy0, ix1, iy1, color, alpha);
 }
@@ -2381,6 +2559,27 @@ static void swTileCacheFreeBuffers(SWTileCache* c) {
     }
     c->pixelsUsed = 0;
     c->built = false;
+    /* A cache dropped for memory is rebuilt when the heap has room again. */
+    c->contentTried = false;
+}
+
+static bool swTileCacheHasBuffers(const SWTileCache* c) {
+    for (int32_t i = 0; c->runCount > i; i++) {
+        if (c->runs[i].rgb != nullptr) return true;
+    }
+    return false;
+}
+
+static size_t swTileCacheBufferBytes(const SWTileCache* c) {
+    size_t bytes = 0;
+
+    for (int32_t i = 0; c->runCount > i; i++) {
+        if (c->runs[i].rgb != nullptr)
+            bytes += (size_t) c->runs[i].w * (size_t) c->runs[i].h *
+                     sizeof(uint16_t);
+        bytes += (size_t) c->runs[i].spanCount * sizeof(SWTileSpan);
+    }
+    return bytes;
 }
 
 static void swTileCacheReset(SWTileCache* c) {
@@ -2893,6 +3092,16 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
     }
 
     size_t pixels = (size_t) w * (size_t) h;
+    size_t heapUsed = 0, heapLimit = 0;
+
+    /* Composing a cache must not cost a texture page: a build that would
+     * leave the heap short is abandoned and the per-tile path draws. */
+    ut_heap_stats(&heapUsed, NULL, &heapLimit);
+    if (heapUsed + pixels * 3u + 128u * 1024u > heapLimit) {
+        swTileCacheReject(c, room, "not enough free heap to compose it");
+        return false;
+    }
+
     uint16_t* rgb = (uint16_t*) malloc(pixels * sizeof(uint16_t));
     uint8_t* alpha = (uint8_t*) calloc(pixels, 1);
     if (rgb == nullptr || alpha == nullptr) {
@@ -3106,9 +3315,11 @@ static void swTileCacheBuildAll(SWRenderer* r, Renderer* renderer) {
         return;
     }
 
+    r->tileCacheBusy = true;
     for (int32_t i = 0; c->runCount > i; i++) {
         if (swTileCacheBuildRun(r, renderer, room, &c->runs[i])) built++;
     }
+    r->tileCacheBusy = false;
     if (built == 0) {
         swTileCacheReject(c, room, "no run could be composed");
         return;
@@ -4454,7 +4665,8 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
     }
 
     r->textureCount = dataWin->txtr.count;
-    r->textures = (SWTexture*) calloc(r->textureCount ? r->textureCount : 1u, sizeof(SWTexture));
+    r->textures = (SWTexturePage*) calloc(
+        r->textureCount ? r->textureCount : 1u, sizeof(SWTexturePage));
     r->textureBytes = 0;
     r->useCounter = 0;
     if (r->textures) {
@@ -4496,7 +4708,8 @@ static void swDestroy(Renderer* renderer) {
         s_cacheOwner = nullptr;
     }
     if (r->textures) {
-        for (uint32_t i = 0; i < r->textureCount; i++) swEvictTexture(r, i);
+        for (uint32_t i = 0; i < r->textureCount; i++)
+            swEvictPage(r, i, "renderer destroyed");
         free(r->textures);
     }
     if (r->surfaces) {
@@ -4626,7 +4839,7 @@ int SWRenderer_prebuildCache(Renderer* renderer) {
         if (swEnsureTexture(r, (int32_t) i, &t)) pages++;
         /* The file is on disk, so a resident page only fragments the heap the
          * next decode needs. */
-        while (swEvictOldest(r, UINT32_MAX)) {}
+        while (swEvictOldest(r, UINT32_MAX, "cache prebuild")) {}
     }
     return pages;
 }

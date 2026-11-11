@@ -9,6 +9,12 @@
 
 #include "math_compat.h"
 
+#ifdef SIMULATOR
+#define VM_BBOX_SOFT(r, f) ((r)->vmContext ? (r)->vmContext->softStats.f++ : 0)
+#else
+#define VM_BBOX_SOFT(r, f) ((void)0)
+#endif
+
 // Checks if an instance matches a collision target.
 // target >= INSTANCE_ID_BASE: instance ID (match specific instance)
 // target == INSTANCE_ALL (-3): match any instance
@@ -40,6 +46,7 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
         return ret;
     }
 
+    VM_BBOX_SOFT(runner, bbox_calls);
     GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
     GMLReal marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
     GMLReal marginT = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginTop;
@@ -49,6 +56,7 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
 
     GMLReal left, right, top, bottom;
     if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
+        VM_BBOX_SOFT(runner, bbox_rotated);
         // Compute rotated AABB: transform the 4 corners of the unrotated bbox
         GMLReal rad = inst->imageAngle * M_PI / 180.0;
         GMLReal cs = GMLReal_cos(rad);
@@ -80,15 +88,58 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
         top    = inst->y + minY;
         bottom = inst->y + maxY;
     } else {
-        // No rotation fast path
-        left   = inst->x + inst->imageXscale * (marginL - originX);
-        right  = inst->x + inst->imageXscale * (marginR - originX);
-        top    = inst->y + inst->imageYscale * (marginT - originY);
-        bottom = inst->y + inst->imageYscale * (marginB - originY);
+        int32_t xi, yi, xsi, ysi;
+        bool done = false;
 
-        // Normalize if negative scale
-        if (left > right) { GMLReal tmp = left; left = right; right = tmp; }
-        if (top > bottom) { GMLReal tmp = top; top = bottom; bottom = tmp; }
+        /* A float holds every integer below 2^24 exactly. Keeping each
+         * product and then each sum below 2^24 makes the multiply and the
+         * add exact too, so the two-rounding float expression equals the
+         * integer result converted once. */
+        if (VM_realToInt32(inst->x, &xi) && VM_realToInt32(inst->y, &yi) &&
+            VM_realToInt32(inst->imageXscale, &xsi) &&
+            VM_realToInt32(inst->imageYscale, &ysi)) {
+            int32_t ox = spr->originX, oy = spr->originY;
+            int32_t l0 = (spr->bboxMode == 1) ? 0 : spr->marginLeft;
+            int32_t r0 = (spr->bboxMode == 1) ? spr->width :
+                         (spr->marginRight + 1);
+            int32_t t0 = (spr->bboxMode == 1) ? 0 : spr->marginTop;
+            int32_t b0 = (spr->bboxMode == 1) ? spr->height :
+                         (spr->marginBottom + 1);
+            int64_t pl = (int64_t) xsi * (l0 - ox);
+            int64_t pr = (int64_t) xsi * (r0 - ox);
+            int64_t pt = (int64_t) ysi * (t0 - oy);
+            int64_t pb = (int64_t) ysi * (b0 - oy);
+            int64_t l = (int64_t) xi + pl;
+            int64_t r = (int64_t) xi + pr;
+            int64_t t = (int64_t) yi + pt;
+            int64_t b = (int64_t) yi + pb;
+            const int64_t lim = (int64_t) 1 << 24;
+
+            if (pl > -lim && pl < lim && pr > -lim && pr < lim &&
+                pt > -lim && pt < lim && pb > -lim && pb < lim &&
+                l > -lim && l < lim && r > -lim && r < lim &&
+                t > -lim && t < lim && b > -lim && b < lim) {
+                if (l > r) { int64_t tmp = l; l = r; r = tmp; }
+                if (t > b) { int64_t tmp = t; t = b; b = tmp; }
+                left = (GMLReal) l;
+                right = (GMLReal) r;
+                top = (GMLReal) t;
+                bottom = (GMLReal) b;
+                VM_BBOX_SOFT(runner, bbox_int);
+                done = true;
+            }
+        }
+        if (!done) {
+            // No rotation fast path
+            left   = inst->x + inst->imageXscale * (marginL - originX);
+            right  = inst->x + inst->imageXscale * (marginR - originX);
+            top    = inst->y + inst->imageYscale * (marginT - originY);
+            bottom = inst->y + inst->imageYscale * (marginB - originY);
+
+            // Normalize if negative scale
+            if (left > right) { GMLReal tmp = left; left = right; right = tmp; }
+            if (top > bottom) { GMLReal tmp = top; top = bottom; bottom = tmp; }
+        }
     }
 
     if (runner->collisionCompatibilityMode) {

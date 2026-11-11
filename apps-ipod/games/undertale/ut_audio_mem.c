@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "ut_audio_mem.h"
+#include "ut_engine.h"
 
 struct ut_audio_hdr
 {
@@ -35,6 +36,11 @@ void *ut_audio_mem_alloc(size_t size)
     if (size == 0)
         size = 1;
     h = malloc(sizeof(*h) + size);
+#ifdef SIMULATOR
+    if (size >= 262144)
+        ut_log("UNDERTALE: audio malloc %u at frame %d\n", (unsigned)size,
+               ut_frames);
+#endif
     if (!h)
         return NULL;
     h->size = size;
