@@ -13,15 +13,11 @@
 #include <stdlib.h>
 #include "string_compat.h"
 
-/* The integer paths rely on signed int32 wraparound and float-to-int
- * conversions the player toolchain need not provide. Player builds leave
- * them out; the simulator can also switch them off at run time. */
+/* The integer paths are compiled into every build; -DUT_INT_FAST_PATHS=0
+ * leaves them out, and the simulator can also switch them off at run time
+ * with UNDERTALE_NO_INT_FAST. */
 #ifndef UT_INT_FAST_PATHS
-#ifdef SIMULATOR
 #define UT_INT_FAST_PATHS 1
-#else
-#define UT_INT_FAST_PATHS 0
-#endif
 #endif
 
 #ifdef SIMULATOR
