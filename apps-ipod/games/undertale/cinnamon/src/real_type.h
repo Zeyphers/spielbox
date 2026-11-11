@@ -74,6 +74,26 @@ typedef double GMLReal;
 // Round-half-to-even (banker's rounding).
 // While the original runner uses "llrint(double)", we use our own banker's rounding implementation to avoid quirks in specific platforms (like the PlayStation 2) having different llrint rounding implementations.
 static inline GMLReal GMLReal_bankersRound(GMLReal v) {
+#ifdef USE_FLOAT_REALS
+    /* Below 2^22 the floor, the fraction and f + 1 are exact in float, so
+     * integer arithmetic gives the same result without libm's floorf or
+     * double compares, which are slow in software floating point. */
+    if (v == 0.0f) return v;
+    if (v > -4194304.0f && v < 4194304.0f) {
+        int32_t i = (int32_t) v;
+        float f = (float) i;
+        float frac;
+
+        if (f > v) {
+            i--;
+            f = (float) i;
+        }
+        frac = v - f;
+        if (frac < 0.5f) return f;
+        if (frac > 0.5f) return f + 1.0f;
+        return (i & 1) == 0 ? f : f + 1.0f;
+    }
+#endif
     if (isnan(v) || isinf(v)) return v;
     GMLReal f = GMLReal_floor(v);
     GMLReal frac = v - f;

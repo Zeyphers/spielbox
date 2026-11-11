@@ -294,6 +294,20 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 {
     static uint64_t total_us, worst_us;
     static unsigned drawn_count;
+    static uint32_t prev[T_COUNT];
+
+    /* A frame over 150 ms (a room change, a load) gets its own line. */
+    if (frame_us > 150000)
+        ut_log("UNDERTALE: slow frame %d: %u ms: step %u, audio %u, draw %u "
+               "(raster %u), present %u, room %u\n", ut_frames,
+               (unsigned)(frame_us / 1000u),
+               (unsigned)((s_sect_us[T_STEP] - prev[T_STEP]) / 1000u),
+               (unsigned)((s_sect_us[T_AUDIO] - prev[T_AUDIO]) / 1000u),
+               (unsigned)((s_sect_us[T_DRAW] - prev[T_DRAW]) / 1000u),
+               (unsigned)((s_sect_us[T_RASTER] - prev[T_RASTER]) / 1000u),
+               (unsigned)((s_sect_us[T_PRESENT] - prev[T_PRESENT]) / 1000u),
+               (unsigned)((s_sect_us[T_ROOM] - prev[T_ROOM]) / 1000u));
+    memcpy(prev, s_sect_us, sizeof(prev));
 
     total_us += frame_us;
     if (frame_us > worst_us)
@@ -417,6 +431,7 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
             SWRenderer_resetDrawStats(renderer);
         }
         memset(s_sect_us, 0, sizeof(s_sect_us));
+        memset(prev, 0, sizeof(prev));
         total_us = 0;
         worst_us = 0;
         drawn_count = 0;
