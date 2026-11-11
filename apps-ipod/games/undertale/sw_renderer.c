@@ -170,6 +170,8 @@ typedef struct SWRenderer {
     bool axisFastScaled;
     /* No rotation or skew, whatever the scale and offset. */
     bool axisAligned;
+    bool hostClearPending;
+    uint16_t hostClearColor;
     int32_t axisFastX, axisFastY;
     int32_t axisScaleXFix, axisScaleYFix;
     int32_t axisScaleTxFix, axisScaleTyFix;
@@ -341,12 +343,34 @@ static SWRenderer* swRenderer(Renderer* renderer) {
     return (SWRenderer*) renderer;
 }
 
-static SWTarget* swCurrentTarget(SWRenderer* r) {
+/* The host clear is deferred: a full-screen blit of the application surface
+ * overwrites every host pixel, so the clear is only done if something else
+ * reaches the host first. */
+static void swHostSettle(SWRenderer* r) {
+    size_t count = (size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT;
+
+    if (!r->hostClearPending) return;
+    r->hostClearPending = false;
+    swFillRGB565Row(r->host.rgb, count, r->hostClearColor);
+    if (r->host.alpha) memset(r->host.alpha, 255, count);
+}
+
+/* The current target for its size and scale only: the pixels may still owe
+ * a deferred clear. */
+static SWTarget* swCurrentTargetInfo(SWRenderer* r) {
     if (r->tileCacheOverride) return &r->tileCacheTarget;
     if (0 > r->targetSurface) return &r->host;
     if ((uint32_t) r->targetSurface >= r->surfaceCount) return &r->host;
     if (!r->surfaces[r->targetSurface].used) return &r->host;
     return &r->surfaces[r->targetSurface].target;
+}
+
+/* The current target for drawing into. */
+static SWTarget* swCurrentTarget(SWRenderer* r) {
+    SWTarget* t = swCurrentTargetInfo(r);
+
+    if (t == &r->host) swHostSettle(r);
+    return t;
 }
 
 static inline bool swFastWhiteNormal(const SWRenderer* r, const SWColorState* cs) {
@@ -380,7 +404,7 @@ static void swSetClipToPort(SWRenderer* r, SWTarget* t) {
 static void swRecomputeTransform(SWRenderer* r) {
     if (!r->wvpValid) return;
 
-    SWTarget* t = swCurrentTarget(r);
+    SWTarget* t = swCurrentTargetInfo(r);
     if (!t || t->w <= 0 || t->h <= 0) return;
     if (r->base.CPortW <= 0 || r->base.CPortH <= 0) return;
 
@@ -4397,11 +4421,18 @@ static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
     if (s->target.w == effW) {
         size_t rowBytes = (size_t) effW * sizeof(uint16_t);
         if (s->target.h == effH && startX == 0 && startY == 0 &&
-            r->host.w == effW) {
+            r->host.w == effW && r->host.h == effH) {
+            /* Every host pixel and alpha byte is written here, so a pending
+             * clear has nothing left to do. */
+            if (r->hostClearPending) {
+                r->hostClearPending = false;
+                r->stats.host_clears_skipped++;
+            }
             memcpy(r->host.rgb, s->target.rgb, rowBytes * (size_t) effH);
             if (r->host.alpha) memset(r->host.alpha, 255, (size_t) effW * (size_t) effH);
             return;
         }
+        swHostSettle(r);
         for (int32_t y = 0; y < effH; y++) {
             int32_t sy = y * s->target.h / effH;
             if (sy >= s->target.h) sy = s->target.h - 1;
@@ -4413,6 +4444,7 @@ static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
         return;
     }
 
+    swHostSettle(r);
     for (int32_t y = 0; y < effH; y++) {
         int32_t sy = y * s->target.h / effH;
         if (sy >= s->target.h) sy = s->target.h - 1;
@@ -4455,12 +4487,12 @@ static void swBeginView(Renderer* renderer, MAYBE_UNUSED int32_t viewX, MAYBE_UN
     renderer->cameraCurrent = view->cameraId;
     GMLCamera* camera = Runner_getCameraById(renderer->runner, renderer->cameraCurrent);
     if (camera) swApplyProjection((Renderer*) r, &camera->viewMatrix, &camera->projectionMatrix);
-    swSetClipToPort(r, swCurrentTarget(r));
+    swSetClipToPort(r, swCurrentTargetInfo(r));
 }
 
 static void swEndView(Renderer* renderer) {
     SWRenderer* r = swRenderer(renderer);
-    swSetClipFull(r, swCurrentTarget(r));
+    swSetClipFull(r, swCurrentTargetInfo(r));
 }
 
 static void swBeginGUI(Renderer* renderer, int32_t guiW, int32_t guiH,
@@ -4480,7 +4512,7 @@ static void swBeginGUI(Renderer* renderer, int32_t guiW, int32_t guiH,
     r->base.CPortW = portW;
     r->base.CPortH = portH;
     swSetGuiProjectionInternal(r, guiW, guiH);
-    swSetClipToPort(r, swCurrentTarget(r));
+    swSetClipToPort(r, swCurrentTargetInfo(r));
 }
 
 static void swSetGuiProjection(Renderer* renderer, int32_t guiW, int32_t guiH,
@@ -4494,7 +4526,7 @@ static void swSetGuiProjection(Renderer* renderer, int32_t guiW, int32_t guiH,
 
 static void swEndGUI(Renderer* renderer) {
     SWRenderer* r = swRenderer(renderer);
-    swSetClipFull(r, swCurrentTarget(r));
+    swSetClipFull(r, swCurrentTargetInfo(r));
 }
 
 static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
@@ -4943,10 +4975,8 @@ int SWRenderer_prebuildCache(Renderer* renderer) {
 void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
     SWRenderer* r = swRenderer(renderer);
     if (!r || !r->host.rgb) return;
-    uint16_t c = swRGB565FromBGR(color);
-    size_t count = (size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT;
-    swFillRGB565Row(r->host.rgb, count, c);
-    if (r->host.alpha) memset(r->host.alpha, 255, count);
+    r->hostClearColor = swRGB565FromBGR(color);
+    r->hostClearPending = true;
 }
 
 void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out) {
@@ -4966,6 +4996,7 @@ void SWRenderer_resetDrawStats(Renderer* renderer) {
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight) {
     SWRenderer* r = swRenderer(renderer);
     if (!r || !r->host.rgb) return nullptr;
+    swHostSettle(r);
     if (outWidth) *outWidth = SW_RENDERER_WIDTH;
     if (outHeight) *outHeight = SW_RENDERER_HEIGHT;
     return r->host.rgb;

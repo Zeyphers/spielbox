@@ -48,6 +48,7 @@ typedef struct {
     uint32_t glyph_calls;
     uint32_t surface_calls, surface_pixels;
     uint32_t crop_loads;
+    uint32_t host_clears_skipped;
     /* Why an axis-aligned sprite missed the fast paths, by SW_FAST_MISS_*. */
     uint32_t fast_miss[5];
 } SWDrawStats;

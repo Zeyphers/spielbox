@@ -388,8 +388,9 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                    (unsigned)(st.axis_alpha_pixels / div),
                    (unsigned)(st.axis_color_pixels / div),
                    (unsigned)(st.axis_scaled_pixels / div));
-            ut_log("UNDERTALE: crop loads %u\n",
-                   (unsigned)(st.crop_loads / div));
+            ut_log("UNDERTALE: crop loads %u, host clears skipped %u\n",
+                   (unsigned)(st.crop_loads / div),
+                   (unsigned)st.host_clears_skipped);
             ut_log("UNDERTALE: fast-path misses (total) color %u, "
                    "transform %u, uv %u, scale %u, target %u\n",
                    (unsigned)st.fast_miss[SW_FAST_MISS_COLOR],
