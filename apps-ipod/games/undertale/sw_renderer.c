@@ -779,13 +779,18 @@ static uint32_t swGetU32LE(const uint8_t* p) {
            ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
 }
 
+/* Reads in 64 KB pieces and tops up the audio queue between them: a whole
+ * texture page is several MB, about a second from the iPod's disk, which
+ * would otherwise drain the queue and break the music. */
 static bool swReadFull(FILE* f, void* buf, size_t size) {
     uint8_t* p = (uint8_t*) buf;
     while (size > 0) {
-        size_t n = fread(p, 1, size, f);
+        size_t piece = size < 65536u ? size : 65536u;
+        size_t n = fread(p, 1, piece, f);
         if (n == 0) return false;
         p += n;
         size -= n;
+        ut_audio_pump();
     }
     return true;
 }
@@ -1466,6 +1471,147 @@ static void swDrawTextureQuadAffine(SWRenderer* r, SWTarget* t, const SWTexture*
                                     uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
                                     uint8_t alpha, bool multiColor);
 
+/* The source rect of the quad being drawn, in texel coordinates of its
+ * crop, so a sampler can stay inside the sprite. */
+static struct {
+    bool valid;
+    int32_t x0, y0, x1, y1;
+} s_srcRect;
+static bool s_drawingText;
+
+/* Small sprites drawn smaller than their source, as on the 640x480 battle
+ * screen or a moth shrunk mid-flap: point sampling keeps one texel per
+ * pixel, so a thin, dithered or shrunk bullet can lose most of them. A
+ * pixel whose sampled texel shows is drawn as before; one whose texel is
+ * clear averages the area it covers instead (at most a 4x4 grid of it):
+ * alpha is the mean coverage and the colour the alpha-weighted mean. Text
+ * keeps point sampling. */
+#define SW_COVER_MAX_AREA 4096
+
+static bool swCoverage(void) {
+#ifdef SIMULATOR
+    static int off = -1;
+
+    if (off < 0) {
+        const char* e = getenv("UNDERTALE_POINT_HALF");
+
+        off = e != NULL && *e != '\0' && *e != '0';
+    }
+    return !off;
+#else
+    return true;
+#endif
+}
+
+/* The texels a pixel at fixed-point coordinate c with step st covers,
+ * clamped to [lo, hi]: up to four, evenly spaced. */
+static int32_t swCoverTexels(int32_t c, int32_t st, int32_t lo, int32_t hi,
+                             int32_t out[4]) {
+    int32_t half = (st < 0 ? -st : st) / 2;
+    int32_t first = (c - half) >> 16;
+    int32_t last = (c + half - 1) >> 16;
+    int32_t n, span;
+
+    if (first < lo) first = lo;
+    if (last > hi) last = hi;
+    if (last < first) return 0;
+    span = last - first;
+    n = span < 3 ? span + 1 : 4;
+    for (int32_t i = 0; i < n; i++)
+        out[i] = n == 1 ? first : first + (span * i) / (n - 1);
+    return n;
+}
+
+static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
+                           int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
+                           int32_t uStart, int32_t uStep, int32_t v,
+                           int32_t vStep, uint8_t drawA) {
+    const int32_t texW = tex->w;
+    const int32_t texH = tex->h;
+    const int32_t dstW = t->w;
+    uint16_t* dstRgb = t->rgb;
+    uint8_t* dstAlpha = t->alpha;
+    int32_t bx0 = s_srcRect.x0 < 0 ? 0 : s_srcRect.x0;
+    int32_t bx1 = s_srcRect.x1 >= texW ? texW - 1 : s_srcRect.x1;
+    int32_t by0 = s_srcRect.y0 < 0 ? 0 : s_srcRect.y0;
+    int32_t by1 = s_srcRect.y1 >= texH ? texH - 1 : s_srcRect.y1;
+
+    for (int32_t y = iy0; y < iy1; y++, v += vStep) {
+        int32_t rows[4];
+        int32_t nrows = swCoverTexels(v, vStep, by0, by1, rows);
+        int32_t u = uStart;
+
+        if (nrows == 0) continue;
+        int32_t ty = v >> 16;
+
+        if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+        for (int32_t x = ix0; x < ix1; x++, u += uStep) {
+            int32_t cols[4];
+            int32_t ncols;
+            uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0, n = 0;
+            int32_t tx = u >> 16;
+
+            if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+            {
+                int32_t idx = ty * texW + tx;
+                uint32_t ta = swTextureAlpha(tex, idx);
+
+                if (ta != 0) {
+                    sumA = ta;
+                    n = 1;
+                    {
+                        uint16_t c = tex->rgb[idx];
+                        sumR = ((c >> 11) & 31) * ta;
+                        sumG = ((c >> 5) & 63) * ta;
+                        sumB = (c & 31) * ta;
+                    }
+                    goto blend;
+                }
+            }
+            ncols = swCoverTexels(u, uStep, bx0, bx1, cols);
+            for (int32_t j = 0; j < nrows; j++) {
+                for (int32_t i = 0; i < ncols; i++) {
+                    int32_t idx = rows[j] * texW + cols[i];
+                    uint32_t ta = swTextureAlpha(tex, idx);
+                    uint16_t c = tex->rgb[idx];
+
+                    n++;
+                    sumA += ta;
+                    sumR += ((c >> 11) & 31) * ta;
+                    sumG += ((c >> 5) & 63) * ta;
+                    sumB += (c & 31) * ta;
+                }
+            }
+            if (n == 0 || sumA == 0) continue;
+blend:;
+            uint32_t cover = (sumA + n / 2) / n;
+            uint16_t s = swPack((int32_t) ((sumR + sumA / 2) / sumA),
+                                (int32_t) ((sumG + sumA / 2) / sumA),
+                                (int32_t) ((sumB + sumA / 2) / sumA));
+            uint32_t a = drawA == 255 ? cover : swDiv255(cover * drawA);
+            if (a == 0) continue;
+            int32_t dstIdx = y * dstW + x;
+
+            if (a == 255) {
+                dstRgb[dstIdx] = s;
+                if (dstAlpha) dstAlpha[dstIdx] = 255;
+                continue;
+            }
+            uint16_t d = dstRgb[dstIdx];
+            uint32_t invA = 255u - a;
+            int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
+            int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
+            int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
+            dstRgb[dstIdx] = swPack(or_, og, ob);
+            if (dstAlpha) {
+                int32_t da = dstAlpha[dstIdx];
+                int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
+                dstAlpha[dstIdx] = (uint8_t) (oa > 255 ? 255 : oa);
+            }
+        }
+    }
+}
+
 static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                        int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
                                        int32_t uStart, int32_t uStep, int32_t v, int32_t vStep,
@@ -1476,6 +1622,15 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
     uint16_t* dstRgb = t->rgb;
     uint8_t* dstAlpha = t->alpha;
     const uint16_t* srcRgb = tex->rgb;
+
+    if (s_srcRect.valid && (tex->alpha || tex->mask) &&
+        (uStep >= 98304 || uStep <= -98304 ||
+         vStep >= 98304 || vStep <= -98304) &&
+        (ix1 - ix0) * (iy1 - iy0) <= SW_COVER_MAX_AREA && swCoverage()) {
+        swDrawCoverage(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v, vStep,
+                       drawA);
+        return;
+    }
 
     /* One texel stretched over the whole rect, as a room-change fade is:
      * every pixel blends the same source, so each channel's result depends
@@ -2290,9 +2445,18 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                               uint8_t alpha, bool multiColor) {
     if (!tex || !tex->rgb || !r->wvpValid) return;
 
+    s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
+    s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
+    s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
+    s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
+    s_srcRect.valid = !s_drawingText && s_srcRect.x1 >= s_srcRect.x0 &&
+                      s_srcRect.y1 >= s_srcRect.y0;
     if (swDrawTextureQuadAxisFast(r, tex, u0, v0, u1, v1,
                                   x0, y0, x1, y3,
-                                  c1, alpha, multiColor)) return;
+                                  c1, alpha, multiColor)) {
+        s_srcRect.valid = false;
+        return;
+    }
 
     u0 -= (float) tex->cropX;
     v0 -= (float) tex->cropY;
@@ -2300,7 +2464,10 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
     v1 -= (float) tex->cropY;
 
     SWTarget* t = swCurrentTarget(r);
-    if (!t || !t->rgb) return;
+    if (!t || !t->rgb) {
+        s_srcRect.valid = false;
+        return;
+    }
 
     float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
     Matrix4f_transformPoint(&r->drawTransform, x0, y0, &p0x, &p0y);
@@ -2316,6 +2483,7 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                                 p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                 c1, c2, c3, c4, alpha, multiColor);
     }
+    s_srcRect.valid = false;
 }
 
 static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
@@ -4236,9 +4404,11 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                             swTransformLocal(&transform, localX1, localY1, &p2x, &p2y);
                             swTransformLocal(&transform, localX0, localY1, &p3x, &p3y);
                         }
+                        s_drawingText = true;
                         swDrawTextureQuad(r, tex, u0, v0, u1, v1,
                                           p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                           cc1, cc2, cc3, cc4, alphaByte, needsLerp);
+                        s_drawingText = false;
                         drew = true;
                         r->stats.glyph_calls++;
                     }
