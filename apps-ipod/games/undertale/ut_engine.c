@@ -296,8 +296,9 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
     static unsigned drawn_count;
     static uint32_t prev[T_COUNT];
 
-    /* A frame over 150 ms (a room change, a load) gets its own line. */
+    /* A frame over 150 ms (a room change, a load) gets its own lines. */
     if (frame_us > 150000)
+    {
         ut_log("UNDERTALE: slow frame %d: %u ms: step %u, audio %u, draw %u "
                "(raster %u), present %u, room %u\n", ut_frames,
                (unsigned)(frame_us / 1000u),
@@ -307,7 +308,8 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                (unsigned)((s_sect_us[T_RASTER] - prev[T_RASTER]) / 1000u),
                (unsigned)((s_sect_us[T_PRESENT] - prev[T_PRESENT]) / 1000u),
                (unsigned)((s_sect_us[T_ROOM] - prev[T_ROOM]) / 1000u));
-    Runner_logLastStepPhases();
+        Runner_logLastStepPhases();
+    }
     memcpy(prev, s_sect_us, sizeof(prev));
 
     total_us += frame_us;
