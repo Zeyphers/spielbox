@@ -52,10 +52,11 @@ typedef struct {
     size_t bytes;
 } SWTexture;
 
-/* A page keeps a few independently loaded regions. A draw whose rect is
- * outside the current crop takes its own slot instead of evicting the region
- * other draws are using. */
-#define SW_PAGE_CROPS 8
+/* A page keeps independently loaded regions. A draw whose rect is outside
+ * the current crop takes its own slot instead of evicting the region other
+ * draws are using. A battle with an enemy turning to dust uses more than 8
+ * regions of one page, and each reload is a read from the cache file. */
+#define SW_PAGE_CROPS 32
 
 typedef struct {
     SWTexture crop[SW_PAGE_CROPS];
@@ -3228,6 +3229,13 @@ static bool swTileSpanAdd(SWTileSpan** spans, int32_t* count, int32_t* capacity,
     return true;
 }
 
+/* A tile image already found free of partial alpha. */
+typedef struct {
+    const SWTexture* tex;
+    int32_t cropX, cropY;
+    int32_t x, y, w, h;
+} SWAlphaMemo;
+
 static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
                                 SWTileCacheRun* run) {
     SWTileCache* c = &r->tileCache;
@@ -3244,6 +3252,8 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         return false;
     }
 
+    SWAlphaMemo alphaMemo[64];
+    memset(alphaMemo, 0, sizeof(alphaMemo));
     for (int32_t k = 0; run->tileCount > k; k++) {
         RoomTile* tile = &room->tiles[c->indices[run->firstTile + k]];
         SWTileDraw d;
@@ -3273,11 +3283,31 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
             swTileCacheReject(c, room, "tile texture page unavailable");
             return false;
         }
-        if (!swTextureRectBinaryAlpha(tex, tpag->sourceX + d.atlasX,
-                                      tpag->sourceY + d.atlasY, d.srcW,
-                                      d.srcH)) {
-            swTileCacheReject(c, room, "tile texture has partial alpha");
-            return false;
+        {
+            /* A room repeats a few dozen tile images hundreds of times;
+             * each passing image is checked once per run. */
+            int32_t ax = tpag->sourceX + d.atlasX;
+            int32_t ay = tpag->sourceY + d.atlasY;
+            uint32_t slot = ((uint32_t) ax * 31u + (uint32_t) ay * 17u +
+                             (uint32_t) d.srcW * 7u + (uint32_t) d.srcH) & 63u;
+            SWAlphaMemo* m = &alphaMemo[slot];
+
+            if (!(m->tex == tex && m->cropX == tex->cropX &&
+                  m->cropY == tex->cropY && m->x == ax && m->y == ay &&
+                  m->w == d.srcW && m->h == d.srcH)) {
+                if (!swTextureRectBinaryAlpha(tex, ax, ay, d.srcW, d.srcH)) {
+                    swTileCacheReject(c, room,
+                                      "tile texture has partial alpha");
+                    return false;
+                }
+                m->tex = tex;
+                m->cropX = tex->cropX;
+                m->cropY = tex->cropY;
+                m->x = ax;
+                m->y = ay;
+                m->w = d.srcW;
+                m->h = d.srcH;
+            }
         }
 
         int32_t px0, py0, px1, py1;
@@ -3386,11 +3416,21 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
     /* Only alpha 0 or 255 may remain: anything between means a texel was
      * blended against the empty buffer instead of the screen. */
     if (composed) {
-        for (size_t i = 0; pixels > i; i++) {
-            if (alpha[i] != 0 && alpha[i] != 255) {
-                composed = false;
-                break;
+        /* A word of all-0 or all-255 bytes needs no byte test; calloc's
+         * buffer is word aligned. */
+        const uint32_t* words = (const uint32_t*) alpha;
+        size_t nwords = pixels / 4u;
+
+        for (size_t i = 0; composed && nwords > i; i++) {
+            uint32_t v = words[i];
+
+            if (v == 0u || v == 0xFFFFFFFFu) continue;
+            for (size_t b = i * 4u; i * 4u + 4u > b; b++) {
+                if (alpha[b] != 0 && alpha[b] != 255) composed = false;
             }
+        }
+        for (size_t i = nwords * 4u; composed && pixels > i; i++) {
+            if (alpha[i] != 0 && alpha[i] != 255) composed = false;
         }
     }
 
@@ -3434,10 +3474,22 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         while (w > x) {
             int32_t x0;
 
-            while (w > x && row[x] == 0) x++;
+            while (w > x && row[x] == 0) {
+                if (((uintptr_t) (row + x) & 3u) == 0 && w >= x + 4 &&
+                    *(const uint32_t*) (row + x) == 0u)
+                    x += 4;
+                else
+                    x++;
+            }
             if (w <= x) break;
             x0 = x;
-            while (w > x && row[x] != 0) x++;
+            while (w > x && row[x] != 0) {
+                if (((uintptr_t) (row + x) & 3u) == 0 && w >= x + 4 &&
+                    *(const uint32_t*) (row + x) == 0xFFFFFFFFu)
+                    x += 4;
+                else
+                    x++;
+            }
             if (!swTileSpanAdd(&spans, &spanCount, &capacity, y, x0, x))
                 spansOk = false;
         }
@@ -3527,6 +3579,7 @@ static void swTileCacheBuildAll(SWRenderer* r, Renderer* renderer) {
     }
 
     r->tileCacheBusy = true;
+    uint32_t buildStart = ut_usec();
     for (int32_t i = 0; c->runCount > i; i++) {
         if (swTileCacheBuildRun(r, renderer, room, &c->runs[i])) built++;
     }
@@ -3542,10 +3595,11 @@ static void swTileCacheBuildAll(SWRenderer* r, Renderer* renderer) {
     c->uStep = us;
     c->vStep = vs;
     c->built = true;
-    logInfo("SW: Tile cache %s: %d tiles in %d/%d runs, %u KB\n",
+    logInfo("SW: Tile cache %s: %d tiles in %d/%d runs, %u KB, %u ms\n",
             room->name != nullptr ? room->name : "?", (int) c->count,
             (int) built, (int) c->runCount,
-            (unsigned) ((c->pixelsUsed * 3u) >> 10));
+            (unsigned) ((c->pixelsUsed * 3u) >> 10),
+            (unsigned) ((ut_usec() - buildStart) / 1000u));
 }
 
 static bool swTileCacheCanBlit(SWRenderer* r) {

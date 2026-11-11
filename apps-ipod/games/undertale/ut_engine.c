@@ -393,8 +393,8 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                    (unsigned)(st.axis_alpha_pixels / div),
                    (unsigned)(st.axis_color_pixels / div),
                    (unsigned)(st.axis_scaled_pixels / div));
-            ut_log("UNDERTALE: crop loads %u, host clears skipped %u\n",
-                   (unsigned)(st.crop_loads / div),
+            ut_log("UNDERTALE: crop loads (total) %u, host clears "
+                   "skipped %u\n", (unsigned)st.crop_loads,
                    (unsigned)st.host_clears_skipped);
             ut_log("UNDERTALE: fast-path misses (total) color %u, "
                    "transform %u, uv %u, scale %u, target %u\n",
@@ -1179,11 +1179,17 @@ int ut_engine_run(const char *dir)
                 /* A room load can outlast the audio queue. */
                 bool loading = runner->pendingRoom >= 0;
 
+                uint32_t load_start = ut_usec();
+
                 if (loading)
                     ut_audio_pump();
                 Runner_handlePendingRoomChange(runner);
                 if (loading)
+                {
                     ut_audio_pump();
+                    ut_log("UNDERTALE: room load %u ms\n",
+                           (unsigned)((ut_usec() - load_start) / 1000u));
+                }
             }
         }
         sect_end(T_ROOM);
