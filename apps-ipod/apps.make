@@ -65,7 +65,7 @@ UT_VENDOR_SOURCES := $(wildcard $(UT_CIN)/vendor/bzip2/*.c) \
     $(UT_CIN)/vendor/md5/md5.c \
     $(UT_CIN)/vendor/sha1/sha1.c
 UT_POD_SOURCES := $(addprefix $(UT_DIR)/, sw_renderer.c ut_engine.c \
-    ut_file_system.c ut_stdio.c ut_heap.c ut_compat.c ut_math.c \
+    ut_fastpath.c ut_file_system.c ut_stdio.c ut_heap.c ut_compat.c ut_math.c \
     ut_cover.c ut_stb_impl.c ut_audio.c ut_audio_mem.c ut_audio_rockbox.c \
     ut_ogg_alloc.c)
 
@@ -95,6 +95,8 @@ UT_DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
     -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H
 ifneq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
 UT_DEFS += -DNO_ISNAN -DNO_ISINF
+else
+UT_DEFS += -DENABLE_VM_GML_PROFILER
 endif
 UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
     -I$(ROOTDIR)/lib/tlsf/src -I$(UT_SRC)/image -I$(UT_CIN)/vendor/stb/image \

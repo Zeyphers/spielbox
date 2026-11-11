@@ -1,6 +1,10 @@
 #ifndef _BS_VM_BUILTINS_H_
 #define _BS_VM_BUILTINS_H_
 
+#include <stdint.h>
+
+extern uint32_t VMBuiltins_randCalls;
+
 #include "common.h"
 #include "vm.h"
 

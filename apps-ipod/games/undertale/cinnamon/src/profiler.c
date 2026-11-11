@@ -9,6 +9,22 @@
 #include "string_builder.h"
 #include "gettime.h"
 
+#ifdef SIMULATOR
+#include <time.h>
+
+/* The game clock freezes under UNDERTALE_UNPACED, but profiling measures
+ * host work, so it keeps a real monotonic clock here. */
+static uint64_t profilerNowNanos(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+}
+#else
+#define profilerNowNanos() nowNanos()
+#endif
+
 Profiler* Profiler_create(void) {
     Profiler* p = (Profiler *)safeMalloc(sizeof(Profiler));
     p->entries = nullptr;
@@ -38,7 +54,7 @@ void Profiler_enter(Profiler* p, const char* name) {
     if (p == nullptr) return;
     if (p->frameDepth >= PROFILER_MAX_DEPTH) return;
     ProfilerFrame* f = &p->frameStack[p->frameDepth];
-    f->startNanos = nowNanos();
+    f->startNanos = profilerNowNanos();
     f->childNanos = 0;
     f->startOps = p->instructionCount;
     f->childOps = 0;
@@ -51,7 +67,7 @@ void Profiler_exit(Profiler* p) {
     if (0 >= p->frameDepth) return;
     p->frameDepth--;
     ProfilerFrame* f = &p->frameStack[p->frameDepth];
-    uint64_t elapsed = nowNanos() - f->startNanos;
+    uint64_t elapsed = profilerNowNanos() - f->startNanos;
     uint64_t selfNanos = elapsed > f->childNanos ? elapsed - f->childNanos : 0;
     uint64_t totalOps = p->instructionCount - f->startOps;
     uint64_t selfOps = totalOps > f->childOps ? totalOps - f->childOps : 0;

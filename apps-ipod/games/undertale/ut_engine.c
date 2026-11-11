@@ -31,6 +31,7 @@
 
 #include "ut_audio.h"
 #include "ut_engine.h"
+#include "ut_fastpath.h"
 #include "ut_input.h"
 #ifdef SIMULATOR
 #include "ut_harness.h"
@@ -130,6 +131,14 @@ static void p_drawSprite(Renderer *r, int32_t tp, float x, float y, float ox,
                          float oy, float xs, float ys, float ang, uint32_t c,
                          float a)
 {
+#ifdef SIMULATOR
+    if (ut_fastpath_capture_active())
+    {
+        ut_fastpath_record_sprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a);
+        if (ut_fastpath_capture_swallow())
+            return;
+    }
+#endif
     DRAW(R_SPRITE, s_raw.drawSprite(r, tp, x, y, ox, oy, xs, ys, ang, c, a));
 }
 
@@ -151,6 +160,14 @@ static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
 static void p_drawText(Renderer *r, const char *t, float x, float y, float xs,
                        float ys, float ang, float sep)
 {
+#ifdef SIMULATOR
+    if (ut_fastpath_capture_active())
+    {
+        ut_fastpath_record_text(r, t, x, y, xs, ys, ang, sep);
+        if (ut_fastpath_capture_swallow())
+            return;
+    }
+#endif
     DRAW(R_TEXT, s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
 }
 
@@ -159,6 +176,15 @@ static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
                             int32_t c2, int32_t c3, int32_t c4, float a,
                             float sep)
 {
+#ifdef SIMULATOR
+    if (ut_fastpath_capture_active())
+    {
+        ut_fastpath_record_text_color(r, t, x, y, xs, ys, ang, c1, c2, c3,
+                                      c4, a, sep);
+        if (ut_fastpath_capture_swallow())
+            return;
+    }
+#endif
     DRAW(R_TEXT, s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
                                sep));
 }
@@ -559,6 +585,32 @@ int ut_engine_run(const char *dir)
     ut_log_heap("after parse");
 
     vm = VM_create(data_win);
+    ut_fastpath_init(vm);
+#ifdef SIMULATOR
+    {
+        const char *dump = getenv("UNDERTALE_DUMP_CODE");
+
+        if (dump && *dump)
+        {
+            for (uint32_t i = 0; i < data_win->code.count; i++)
+            {
+                if (strcmp(data_win->code.entries[i].name, dump) == 0)
+                {
+                    VM_disassemble(vm, (int32_t)i);
+                    break;
+                }
+            }
+        }
+    }
+#endif
+#ifdef ENABLE_VM_GML_PROFILER
+    {
+        const char *profile = getenv("UNDERTALE_PROFILE");
+
+        if (profile && *profile && *profile != '0')
+            Profiler_setEnabled(&vm->profiler, true);
+    }
+#endif
     renderer = SWRenderer_create();
     if (renderer)
         SWRenderer_setGameDir(renderer, dir);
@@ -778,6 +830,9 @@ int ut_engine_run(const char *dir)
 #endif
     }
 
+#ifdef SIMULATOR
+    ut_fastpath_report();
+#endif
     ut_log("UNDERTALE: quit at frame %d\n", ut_frames);
 #ifdef SIMULATOR
     ut_log("UNDERTALE: sim parse %llu us, frame mean %llu us, worst %llu us "
@@ -790,6 +845,19 @@ int ut_engine_run(const char *dir)
     result = UT_OK;
 
 cleanup:
+#ifdef ENABLE_VM_GML_PROFILER
+    if (vm && vm->profiler)
+    {
+        char *report = Profiler_createReport(vm->profiler, 40,
+                                             ut_frames > 0 ? ut_frames : 1);
+
+        if (report)
+        {
+            ut_log("UNDERTALE: GML profile\n%s\n", report);
+            free(report);
+        }
+    }
+#endif
     s_abort_ready = 0;
     if (runner)
     {

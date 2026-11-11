@@ -7,6 +7,7 @@
 #include "wad_versions.h"
 #include "profiler.h"
 #include "string_builder.h"
+#include "ut_fastpath.h"
 
 #include "stdio_compat.h"
 #include <stdlib.h>
@@ -3791,13 +3792,18 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     int32_t savedSavearefBalance = ctx->savearefBalance;
     ctx->savearefBalance = 0;
 
+    RValue result = RValue_makeUndefined();
+    if (!ut_fastpath_try_execute(ctx, codeIndex, &result))
+    {
 #ifdef ENABLE_VM_GML_PROFILER
-    Profiler_enter(ctx->profiler, code->name);
+        Profiler_enter(ctx->profiler, code->name);
 #endif
-    RValue result = executeLoop(ctx);
+        result = executeLoop(ctx);
 #ifdef ENABLE_VM_GML_PROFILER
-    Profiler_exit(ctx->profiler);
+        Profiler_exit(ctx->profiler);
 #endif
+        ut_fastpath_after_execute(ctx, codeIndex, result);
+    }
 
     requireMessage(ctx->savearefBalance == 0, "SAVEAREF/RESTOREAREF imbalance at end of VM_executeCode (unpaired SAVEAREF)");
     ctx->savearefBalance = savedSavearefBalance;
