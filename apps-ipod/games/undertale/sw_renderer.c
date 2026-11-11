@@ -168,6 +168,8 @@ typedef struct SWRenderer {
      * requires a power-of-two scale so its fixed-point steps are exact. */
     bool axisFastValid;
     bool axisFastScaled;
+    /* No rotation or skew, whatever the scale and offset. */
+    bool axisAligned;
     int32_t axisFastX, axisFastY;
     int32_t axisScaleXFix, axisScaleYFix;
     int32_t axisScaleTxFix, axisScaleTyFix;
@@ -405,7 +407,22 @@ static void swRecomputeTransform(SWRenderer* r) {
 
     r->axisFastValid = false;
     r->axisFastScaled = false;
-    if (swFloatNearZero(m->m[1]) && swFloatNearZero(m->m[4])) {
+    r->axisAligned = swFloatNearZero(m->m[1]) && swFloatNearZero(m->m[4]);
+#ifdef SIMULATOR
+    /* UNDERTALE_AXIS_ALIGNED_ONLY=1 sends every axis-aligned draw through
+     * the integer-scale path, to check it against the reference frames. */
+    {
+        static int alignedOnly = -1;
+
+        if (alignedOnly < 0) {
+            const char* s = getenv("UNDERTALE_AXIS_ALIGNED_ONLY");
+
+            alignedOnly = s && *s && *s != '0';
+        }
+        if (alignedOnly) return;
+    }
+#endif
+    if (r->axisAligned) {
         int32_t tx, ty;
 
         if (swFloatNearOne(m->m[0]) && swFloatNearOne(m->m[5]) &&
@@ -2006,6 +2023,29 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
         return false;
     }
     if (!r->axisFastValid) {
+        /* An axis-aligned transform with a fractional offset or an inexact
+         * scale still has an integer source-to-screen ratio per sprite. */
+#ifdef SIMULATOR
+        static int noRoute = -1;
+
+        if (noRoute < 0) {
+            const char* s = getenv("UNDERTALE_NO_ALIGNED_ROUTE");
+
+            noRoute = s && *s && *s != '0';
+        }
+        if (noRoute) {
+            r->stats.fast_miss[SW_FAST_MISS_TRANSFORM]++;
+            return false;
+        }
+#endif
+        if (r->axisAligned &&
+            swDrawTextureQuadAxisFastInt(r, tex,
+                                         u0 - (float) tex->cropX,
+                                         v0 - (float) tex->cropY,
+                                         u1 - (float) tex->cropX,
+                                         v1 - (float) tex->cropY,
+                                         x0, y0, x1, y3, color, alpha))
+            return true;
         r->stats.fast_miss[SW_FAST_MISS_TRANSFORM]++;
         return false;
     }

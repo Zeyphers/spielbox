@@ -80,16 +80,15 @@ UT_TREMOR_OBJS := $(patsubst $(UT_TREMOR_DIR)/%.c,\
     $(UT_OBJ_DIR)/tremor/%.o,$(UT_TREMOR_SOURCES)) \
     $(UT_OBJ_DIR)/tremor/mdct.o $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o \
     $(UT_OBJ_DIR)/tremor/mdct_lookup.o
-# The decoder rules record no header dependencies; the shims they force in
-# must at least rebuild them.
-$(UT_TREMOR_OBJS) $(UT_OBJ_DIR)/pod/ut_audio.o: \
-    $(wildcard $(UT_DIR)/tremor_shim/*.h)
-
 UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
 UT_CIN_OBJS := $(patsubst $(UT_CIN)/%.c,$(UT_OBJ_DIR)/cin/%.o,$(UT_CIN_SOURCES) $(UT_VENDOR_SOURCES))
 UT_TLSF_SRC := $(ROOTDIR)/lib/tlsf/src/tlsf.c
 UT_TLSF_OBJ := $(UT_OBJ_DIR)/tlsf/tlsf.o
 UT_ALL_OBJS := $(UT_CIN_OBJS) $(UT_POD_OBJS) $(UT_TREMOR_OBJS) $(UT_TLSF_OBJ)
+
+# Every game object records the headers it includes, so a header change
+# (a compile-time switch, a struct layout) rebuilds everything that uses it.
+-include $(UT_ALL_OBJS:.o=.d)
 
 UT_DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
     -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H
@@ -103,13 +102,13 @@ UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
     -I$(UT_CIN)/vendor/stb/ds -I$(UT_CIN)/vendor/bzip2 \
     -I$(UT_CIN)/vendor/base64 -I$(UT_CIN)/vendor/md5 \
     -I$(UT_CIN)/vendor/sha1
-UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
+UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) -MMD -MP \
     -include $(UT_DIR)/ut_cinnamon_compat.h
 
 # The decoder is imported and builds with warnings off. config.h supplies
 # CPU_ARM on the players so its ARM assembly is used, and the compat guard stops
 # the forced include above from declaring FILE as void there.
-UT_TREMOR_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) \
+UT_TREMOR_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) -MMD -MP \
     -DUT_CINNAMON_COMPAT_H -include config.h -include stdbool.h \
     -include $(UT_DIR)/tremor_shim/no_iram.h \
     -I$(UT_DIR)/tremor_shim -I$(UT_TREMOR_DIR) -I$(UT_CODECLIB_DIR) -w -O2
