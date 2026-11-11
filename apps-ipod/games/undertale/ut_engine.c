@@ -307,6 +307,7 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                (unsigned)((s_sect_us[T_RASTER] - prev[T_RASTER]) / 1000u),
                (unsigned)((s_sect_us[T_PRESENT] - prev[T_PRESENT]) / 1000u),
                (unsigned)((s_sect_us[T_ROOM] - prev[T_ROOM]) / 1000u));
+    Runner_logLastStepPhases();
     memcpy(prev, s_sect_us, sizeof(prev));
 
     total_us += frame_us;

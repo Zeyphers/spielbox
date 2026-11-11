@@ -656,6 +656,8 @@ void Runner_startRoomForBench(Runner* runner, int32_t roomIndex);
 void Runner_step(Runner* runner);
 /* Logs Runner_step's time per phase as microseconds per frame, then resets. */
 void Runner_logStepPhases(uint32_t frames);
+/* Logs the phase times of the most recent Runner_step. */
+void Runner_logLastStepPhases(void);
 void Runner_handlePendingRoomChange(Runner* runner);
 void Runner_executeEvent(Runner* runner, Instance* instance, int32_t eventType, int32_t eventSubtype);
 void Runner_executeEventFromObject(Runner* runner, Instance* instance, int32_t startObjectIndex, int32_t eventType, int32_t eventSubtype);

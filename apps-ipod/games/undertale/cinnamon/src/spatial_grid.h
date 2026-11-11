@@ -83,6 +83,7 @@ void SpatialGrid_free(SpatialGrid* grid);
 
 void SpatialGrid_syncGrid(Runner* runner, SpatialGrid* grid);
 void SpatialGrid_markInstanceAsDirty(SpatialGrid* grid, Instance* instance);
+void SpatialGrid_removeDestroyedInstances(SpatialGrid* grid);
 
 typedef struct {
     SpatialGridRange range;

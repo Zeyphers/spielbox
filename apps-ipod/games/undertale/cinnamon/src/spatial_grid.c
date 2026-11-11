@@ -94,6 +94,21 @@ void SpatialGrid_syncGrid(Runner* runner, SpatialGrid* grid) {
     arrsetlen(grid->dirtyInstances, 0);
 }
 
+// Drops every destroyed instance from the cells in one pass, keeping the
+// order of the survivors.
+void SpatialGrid_removeDestroyedInstances(SpatialGrid* grid) {
+    int32_t totalCells = (int32_t)grid->gridWidth * (int32_t)grid->gridHeight;
+    repeat(totalCells, c) {
+        Instance** cell = grid->grid[c];
+        int32_t count = (int32_t) arrlen(cell);
+        int32_t writeIdx = 0;
+        repeat(count, i) {
+            if (!cell[i]->destroyed) cell[writeIdx++] = cell[i];
+        }
+        arrsetlen(cell, writeIdx);
+    }
+}
+
 void SpatialGrid_markInstanceAsDirty(SpatialGrid* grid, Instance* dirtyInstance) {
     // Structs should NOT be included in the spatial grid!
     if (dirtyInstance->objectIndex == STRUCT_OBJECT_INDEX)

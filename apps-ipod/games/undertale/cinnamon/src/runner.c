@@ -2588,17 +2588,65 @@ static void Runner_sweepDeadStructs(Runner* runner) {
     }
 }
 
+// Drops every destroyed instance from a per-object bucket in one pass,
+// keeping creation order.
+static void removeDestroyedFromList(Instance*** listPtr) {
+    Instance** list = *listPtr;
+    int32_t count = (int32_t) arrlen(list);
+    int32_t writeIdx = 0;
+    repeat(count, i) {
+        if (!list[i]->destroyed) list[writeIdx++] = list[i];
+    }
+    arrsetlen(*listPtr, writeIdx);
+}
+
+// One pass per layer instead of a scan of every layer per destroyed instance.
+static void removeDestroyedFromLayers(Runner* runner) {
+    size_t layerCount = arrlenu(runner->runtimeLayers);
+    repeat(layerCount, i) {
+        RuntimeLayer* layer = &runner->runtimeLayers[i];
+        size_t elementCount = arrlenu(layer->elements);
+        size_t writeIdx = 0;
+        repeat(elementCount, j) {
+            RuntimeLayerElement* element = &layer->elements[j];
+            if (element->type == RuntimeLayerElementType_Instance) {
+                Instance* inst = hmget(runner->instancesById, element->instanceId);
+                if (inst != nullptr && inst->destroyed) continue;
+            }
+            if (writeIdx != j) layer->elements[writeIdx] = *element;
+            writeIdx++;
+        }
+        arrsetlen(layer->elements, writeIdx);
+    }
+}
+
 void Runner_cleanupDestroyedInstances(Runner* runner) {
     int32_t count = (int32_t) arrlen(runner->instances);
+    bool anyDestroyed = false;
+    repeat(count, i) {
+        if (runner->instances[i]->destroyed) {
+            anyDestroyed = true;
+            break;
+        }
+    }
+    if (!anyDestroyed) return;
+
+    // A dust cloud can destroy hundreds of instances in one frame; each list
+    // is swept once instead of searched once per instance.
+    uint32_t objectCount = runner->dataWin->objt.count;
+    repeat(objectCount, i) {
+        removeDestroyedFromList(&runner->instancesByObject[i]);
+        removeDestroyedFromList(&runner->instancesByExactObject[i]);
+    }
+    removeDestroyedFromLayers(runner);
+    SpatialGrid_removeDestroyedInstances(runner->spatialGrid);
+
     int32_t writeIdx = 0;
     repeat(count, i) {
         Instance* inst = runner->instances[i];
         if (!inst->destroyed) {
             runner->instances[writeIdx++] = inst;
         } else {
-            Runner_removeInstanceFromObjectLists(runner, inst);
-            SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
-            Runner_removeInstanceLayerElement(runner, inst->instanceId);
             hmdel(runner->instancesById, inst->instanceId);
             Instance_free(inst);
             // Cached drawables hold raw Instance* that we just freed; force a rebuild before the next draw.
@@ -3756,18 +3804,21 @@ static void tickTimelines(Runner* runner) {
 /* Time per phase of Runner_step, logged and reset with the frame stats. */
 enum { STEP_PH_PRE, STEP_PH_BEGIN, STEP_PH_ALARM, STEP_PH_NORMAL,
        STEP_PH_MOTION, STEP_PH_ASYNC, STEP_PH_COLLIDE, STEP_PH_END,
-       STEP_PH_POST, STEP_PH_COUNT };
+       STEP_PH_VIEW, STEP_PH_CLEANUP, STEP_PH_COUNT };
 static uint32_t s_stepPhaseUs[STEP_PH_COUNT];
+static uint32_t s_lastStepPhaseUs[STEP_PH_COUNT];
 static uint32_t s_stepPhaseMark;
 
 #define STEP_PHASE(ph) do { uint32_t now_ = ut_usec(); \
-    s_stepPhaseUs[ph] += now_ - s_stepPhaseMark; \
+    uint32_t delta_ = now_ - s_stepPhaseMark; \
+    s_stepPhaseUs[ph] += delta_; \
+    s_lastStepPhaseUs[ph] = delta_; \
     s_stepPhaseMark = now_; } while (0)
 
 void Runner_logStepPhases(uint32_t frames) {
     if (frames == 0) return;
     ut_log("UNDERTALE: step us/frame: pre %u, begin %u, alarm %u, normal %u, "
-           "motion %u, async %u, collide %u, end %u, post %u\n",
+           "motion %u, async %u, collide %u, end %u, view %u, cleanup %u\n",
            (unsigned) (s_stepPhaseUs[STEP_PH_PRE] / frames),
            (unsigned) (s_stepPhaseUs[STEP_PH_BEGIN] / frames),
            (unsigned) (s_stepPhaseUs[STEP_PH_ALARM] / frames),
@@ -3776,8 +3827,25 @@ void Runner_logStepPhases(uint32_t frames) {
            (unsigned) (s_stepPhaseUs[STEP_PH_ASYNC] / frames),
            (unsigned) (s_stepPhaseUs[STEP_PH_COLLIDE] / frames),
            (unsigned) (s_stepPhaseUs[STEP_PH_END] / frames),
-           (unsigned) (s_stepPhaseUs[STEP_PH_POST] / frames));
+           (unsigned) (s_stepPhaseUs[STEP_PH_VIEW] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_CLEANUP] / frames));
     memset(s_stepPhaseUs, 0, sizeof(s_stepPhaseUs));
+}
+
+void Runner_logLastStepPhases(void) {
+    ut_log("UNDERTALE:   step phases us: pre %u, begin %u, alarm %u, "
+           "normal %u, motion %u, async %u, collide %u, end %u, view %u, "
+           "cleanup %u\n",
+           (unsigned) s_lastStepPhaseUs[STEP_PH_PRE],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_BEGIN],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_ALARM],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_NORMAL],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_MOTION],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_ASYNC],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_COLLIDE],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_END],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_VIEW],
+           (unsigned) s_lastStepPhaseUs[STEP_PH_CLEANUP]);
 }
 
 void Runner_step(Runner* runner) {
@@ -4148,12 +4216,13 @@ void Runner_step(Runner* runner) {
 
     // Update view following
     updateViews(runner);
+    STEP_PHASE(STEP_PH_VIEW);
 
     Runner_cleanupDestroyedInstances(runner);
     Runner_sweepDeadStructs(runner);
 
     runner->frameCount++;
-    STEP_PHASE(STEP_PH_POST);
+    STEP_PHASE(STEP_PH_CLEANUP);
 }
 
 // ===[ Surface Stack ]===
