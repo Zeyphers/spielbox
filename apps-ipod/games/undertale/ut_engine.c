@@ -390,6 +390,13 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                    (unsigned)(st.axis_scaled_pixels / div));
             ut_log("UNDERTALE: crop loads %u\n",
                    (unsigned)(st.crop_loads / div));
+            ut_log("UNDERTALE: fast-path misses (total) color %u, "
+                   "transform %u, uv %u, scale %u, target %u\n",
+                   (unsigned)st.fast_miss[SW_FAST_MISS_COLOR],
+                   (unsigned)st.fast_miss[SW_FAST_MISS_TRANSFORM],
+                   (unsigned)st.fast_miss[SW_FAST_MISS_UV],
+                   (unsigned)st.fast_miss[SW_FAST_MISS_SCALE],
+                   (unsigned)st.fast_miss[SW_FAST_MISS_TARGET]);
             ut_log("UNDERTALE: draws/frame fill %u (%u px), glyph %u, "
                    "surface %u (%u px), clear %u\n",
                    (unsigned)(st.fill_calls / div),

@@ -2000,21 +2000,38 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
     int32_t ix0, iy0, ix1, iy1;
     SWTarget* t;
 
-    if (multiColor || alpha == 0 || !r->axisFastValid) return false;
+    if (alpha == 0) return false;
+    if (multiColor) {
+        r->stats.fast_miss[SW_FAST_MISS_COLOR]++;
+        return false;
+    }
+    if (!r->axisFastValid) {
+        r->stats.fast_miss[SW_FAST_MISS_TRANSFORM]++;
+        return false;
+    }
     t = swCurrentTarget(r);
-    if (!t || !t->rgb) return false;
+    if (!t || !t->rgb) {
+        r->stats.fast_miss[SW_FAST_MISS_TARGET]++;
+        return false;
+    }
     if (!swFloatIsInt(u0, &iu0) || !swFloatIsInt(v0, &iv0) ||
-        !swFloatIsInt(u1, &iu1) || !swFloatIsInt(v1, &iv1)) return false;
+        !swFloatIsInt(u1, &iu1) || !swFloatIsInt(v1, &iv1)) {
+        r->stats.fast_miss[SW_FAST_MISS_UV]++;
+        return false;
+    }
     if (!swFloatIsInt(x0, &ix0) || !swFloatIsInt(y0, &iy0) ||
         !swFloatIsInt(x1, &ix1) || !swFloatIsInt(y3, &iy1))
     {
         /* A fractional position still has an integer scale. */
-        return swDrawTextureQuadAxisFastInt(r, tex,
-                                            u0 - (float) tex->cropX,
-                                            v0 - (float) tex->cropY,
-                                            u1 - (float) tex->cropX,
-                                            v1 - (float) tex->cropY,
-                                            x0, y0, x1, y3, color, alpha);
+        if (swDrawTextureQuadAxisFastInt(r, tex,
+                                         u0 - (float) tex->cropX,
+                                         v0 - (float) tex->cropY,
+                                         u1 - (float) tex->cropX,
+                                         v1 - (float) tex->cropY,
+                                         x0, y0, x1, y3, color, alpha))
+            return true;
+        r->stats.fast_miss[SW_FAST_MISS_SCALE]++;
+        return false;
     }
 
     iu0 -= tex->cropX;
@@ -2028,9 +2045,12 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
                                              ix0, iy0, ix1, iy1,
                                              color, alpha))
             return true;
-        return swDrawTextureQuadAxisFastInt(r, tex, (float) iu0, (float) iv0,
-                                            (float) iu1, (float) iv1,
-                                            x0, y0, x1, y3, color, alpha);
+        if (swDrawTextureQuadAxisFastInt(r, tex, (float) iu0, (float) iv0,
+                                         (float) iu1, (float) iv1,
+                                         x0, y0, x1, y3, color, alpha))
+            return true;
+        r->stats.fast_miss[SW_FAST_MISS_SCALE]++;
+        return false;
     }
     return swDrawTextureQuadAxisFastUnit(r, t, tex, iu0, iv0, iu1, iv1,
                                          ix0, iy0, ix1, iy1, color, alpha);
