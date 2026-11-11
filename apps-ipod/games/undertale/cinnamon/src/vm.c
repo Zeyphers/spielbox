@@ -8,6 +8,7 @@
 #include "profiler.h"
 #include "string_builder.h"
 #include "ut_fastpath.h"
+#include "ut_engine.h"
 
 #include "stdio_compat.h"
 #include <stdlib.h>
@@ -3979,6 +3980,19 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     }
 
     unsigned int execSlot = s_execRingNext;
+    bool profileEvent = ctx->execDepth == 0;
+    uint32_t profileStart = 0;
+
+    if (profileEvent) {
+        if (ctx->eventUs == nullptr) {
+            ctx->eventUs = (uint32_t *)safeCalloc(ctx->dataWin->code.count,
+                                                  sizeof(uint32_t));
+            ctx->eventCalls = (uint32_t *)safeCalloc(
+                ctx->dataWin->code.count, sizeof(uint32_t));
+        }
+        profileStart = ut_usec();
+    }
+    ctx->execDepth++;
 
     s_execCtx = ctx;
     s_execRing[execSlot].name = code->name;
@@ -4062,7 +4076,52 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     ut_require_code = savedRequireCode;
     ut_require_ip = savedRequireIp;
 
+    ctx->execDepth--;
+    if (profileEvent) {
+        ctx->eventUs[codeIndex] += ut_usec() - profileStart;
+        ctx->eventCalls[codeIndex]++;
+    }
+
     return result;
+}
+
+/* Logs the costliest events since the last call, as microseconds and calls
+ * per game frame, then resets the counts. */
+void VM_logEventProfile(VMContext* ctx, uint32_t frames) {
+    enum { TOP = 6 };
+    int32_t top[TOP];
+    char line[400];
+    int len;
+
+    if (ctx == nullptr || ctx->eventUs == nullptr || frames == 0) return;
+    for (int32_t k = 0; TOP > k; k++) top[k] = -1;
+    for (int32_t i = 0; (int32_t) ctx->dataWin->code.count > i; i++) {
+        uint32_t us = ctx->eventUs[i];
+
+        if (us == 0) continue;
+        for (int32_t k = 0; TOP > k; k++) {
+            if (top[k] < 0 || us > ctx->eventUs[top[k]]) {
+                for (int32_t j = TOP - 1; j > k; j--) top[j] = top[j - 1];
+                top[k] = i;
+                break;
+            }
+        }
+    }
+    len = snprintf(line, sizeof(line), "UNDERTALE: events us/frame:");
+    for (int32_t k = 0; TOP > k && top[k] >= 0; k++) {
+        const char* name = ctx->dataWin->code.entries[top[k]].name;
+
+        if (name != nullptr && strncmp(name, "gml_Object_", 11) == 0)
+            name += 11;
+        len += snprintf(line + len, sizeof(line) - (size_t) len,
+                        " %s %u (%u)", name != nullptr ? name : "?",
+                        (unsigned) (ctx->eventUs[top[k]] / frames),
+                        (unsigned) (ctx->eventCalls[top[k]] / frames));
+        if (len >= (int) sizeof(line)) break;
+    }
+    ut_log("%s\n", line);
+    memset(ctx->eventUs, 0, ctx->dataWin->code.count * sizeof(uint32_t));
+    memset(ctx->eventCalls, 0, ctx->dataWin->code.count * sizeof(uint32_t));
 }
 
 
@@ -4769,6 +4828,10 @@ void VM_free(VMContext* ctx) {
     // Free profiler (no-op if never enabled)
     Profiler_destroy(ctx->profiler);
     ctx->profiler = nullptr;
+    free(ctx->eventUs);
+    free(ctx->eventCalls);
+    ctx->eventUs = nullptr;
+    ctx->eventCalls = nullptr;
 
 #ifdef ENABLE_VM_OPCODE_PROFILER
     free(ctx->opcodeVariantCounts);

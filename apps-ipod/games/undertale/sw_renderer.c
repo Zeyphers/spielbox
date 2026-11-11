@@ -1442,6 +1442,40 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
 
     if (tex->alpha) {
         const uint8_t* srcAlpha = tex->alpha;
+        /* u is linear along a row, so when its first and last samples lie
+         * inside the texture every sample does and the clamp can go. */
+        int32_t uLast = uStart + (ix1 - ix0 - 1) * uStep;
+        bool uInside = (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
+                       (uLast >> 16) >= 0 && (uLast >> 16) < texW;
+
+        if (uInside && drawA == 255 && !dstAlpha) {
+            for (int32_t y = iy0; y < iy1; y++) {
+                int32_t ty = v >> 16;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                const uint16_t* srcRow = srcRgb + (size_t) ty * (size_t) texW;
+                const uint8_t* alphaRow = srcAlpha + (size_t) ty * (size_t) texW;
+                uint16_t* dst = dstRgb + y * dstW + ix0;
+                int32_t u = uStart;
+                for (int32_t x = ix0; x < ix1; x++, dst++, u += uStep) {
+                    int32_t tx = u >> 16;
+                    uint32_t a = alphaRow[tx];
+                    if (a == 0) continue;
+                    uint16_t s = srcRow[tx];
+                    if (a == 255) {
+                        *dst = s;
+                        continue;
+                    }
+                    uint16_t d = *dst;
+                    uint32_t invA = 255u - a;
+                    int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
+                    int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
+                    int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
+                    *dst = swPack(or_, og, ob);
+                }
+                v += vStep;
+            }
+            return;
+        }
         for (int32_t y = iy0; y < iy1; y++) {
             int32_t ty = v >> 16;
             if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;

@@ -397,6 +397,8 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                    (unsigned)st.fast_miss[SW_FAST_MISS_UV],
                    (unsigned)st.fast_miss[SW_FAST_MISS_SCALE],
                    (unsigned)st.fast_miss[SW_FAST_MISS_TARGET]);
+            if (s_runner)
+                VM_logEventProfile(s_runner->vmContext, div);
             ut_log("UNDERTALE: draws/frame fill %u (%u px), glyph %u, "
                    "surface %u (%u px), clear %u\n",
                    (unsigned)(st.fill_calls / div),

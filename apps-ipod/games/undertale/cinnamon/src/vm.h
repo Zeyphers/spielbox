@@ -328,6 +328,11 @@ struct VMContext {
         uint64_t bbox_calls, bbox_int, bbox_rotated;
     } softStats;
     bool intFastDisabled;
+    /* Event profile: inclusive microseconds and calls per code entry for
+     * top-level executions, logged and reset with the frame stats. */
+    uint32_t* eventUs;
+    uint32_t* eventCalls;
+    int32_t execDepth;
     // Stack at the end because it is a big chunky boi (we don't want it pushing fields around)
     VMStack stack;
 };
@@ -337,6 +342,7 @@ Instance* VM_findInstanceByTarget(VMContext* ctx, int32_t target);
 VMContext* VM_create(DataWin* dataWin);
 void VM_reset(VMContext* ctx);
 RValue VM_executeCode(VMContext* ctx, int32_t codeIndex);
+void VM_logEventProfile(VMContext* ctx, uint32_t frames);
 RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t argCount);
 void VM_free(VMContext* ctx);
 bool VM_isObjectOrDescendant(DataWin* dataWin, int32_t objectIndex, int32_t targetObjectIndex);
