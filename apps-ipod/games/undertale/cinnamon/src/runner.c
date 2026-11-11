@@ -217,15 +217,6 @@ static void executeCode(Runner* runner, Instance* instance, int32_t codeId) {
     uint32_t savedLocalVarCount = vm->localVarCount;
     IntIntHashMap* savedCodeLocalsSlotMap = vm->currentCodeLocalsSlotMap;
     int32_t savedCodeIndex = vm->currentCodeIndex;
-    int32_t savedStackTop = vm->stack.top;
-
-    // Save stack values (VM_executeCode resets stack.top to 0, which would let
-    // the nested execution overwrite the caller's stack slot values)
-    RValue* savedStackValues = nullptr;
-    if (savedStackTop > 0) {
-        savedStackValues = (RValue *)safeMalloc((uint32_t) savedStackTop * sizeof(RValue));
-        memcpy(savedStackValues, vm->stack.slots, (uint32_t) savedStackTop * sizeof(RValue));
-    }
 
     // Set instance context
     setVMInstanceContext(vm, instance);
@@ -246,13 +237,6 @@ static void executeCode(Runner* runner, Instance* instance, int32_t codeId) {
     vm->localVarCount = savedLocalVarCount;
     vm->currentCodeLocalsSlotMap = savedCodeLocalsSlotMap;
     vm->currentCodeIndex = savedCodeIndex;
-    vm->stack.top = savedStackTop;
-
-    // Restore stack values
-    if (savedStackTop > 0) {
-        memcpy(vm->stack.slots, savedStackValues, (uint32_t) savedStackTop * sizeof(RValue));
-        free(savedStackValues);
-    }
 }
 
 const char* Runner_getEventName(int32_t eventType, int32_t eventSubtype) {

@@ -3968,6 +3968,20 @@ void ut_vm_exec_ring_dump(void) {
 RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     require(codeIndex >= 0 && ctx->dataWin->code.count > (uint32_t) codeIndex);
     CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];
+    const char* savedRequireCode = ut_require_code;
+    unsigned int savedRequireIp = ut_require_ip;
+    int32_t callerStackTop = ctx->stack.top;
+    RValue* callerStackValues = NULL;
+
+    /* This is the layer that resets the stack, so it owns the caller's
+     * values across the reset. */
+    if (callerStackTop > 0) {
+        callerStackValues = (RValue *)safeMalloc(
+            (uint32_t) callerStackTop * sizeof(RValue));
+        memcpy(callerStackValues, ctx->stack.slots,
+               (uint32_t) callerStackTop * sizeof(RValue));
+    }
+
     unsigned int execSlot = s_execRingNext;
 
     s_execCtx = ctx;
@@ -4042,7 +4056,15 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     // Keep in mind that recent GameMaker versions do seem to emit Pop/Popz when exiting loops (example: when using a repeat + return) but older versions DO need it
     unwindVMStack(ctx, 0);
 
-    ctx->stack.top = 0;
+    if (callerStackValues != NULL) {
+        memcpy(ctx->stack.slots, callerStackValues,
+               (uint32_t) callerStackTop * sizeof(RValue));
+        free(callerStackValues);
+    }
+    ctx->stack.top = callerStackTop;
+
+    ut_require_code = savedRequireCode;
+    ut_require_ip = savedRequireIp;
 
     return result;
 }
@@ -4051,6 +4073,8 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
 RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t argCount) {
     require(codeIndex >= 0 && ctx->dataWin->code.count > (uint32_t) codeIndex);
     CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];
+    const char* savedRequireCode = ut_require_code;
+    unsigned int savedRequireIp = ut_require_ip;
 
     // Save current frame
     CallFrame frame = {0};
@@ -4146,7 +4170,8 @@ RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t
     ctx->scriptArgCount = saved->savedScriptArgCount;
     ctx->currentCodeName = saved->savedCodeName;
     ctx->currentCodeIndex = saved->savedCurrentCodeIndex;
-    ut_require_code = ctx->currentCodeName;
+    ut_require_code = savedRequireCode;
+    ut_require_ip = savedRequireIp;
     ctx->savearefBalance = saved->savedSavearefBalance;
     ctx->callStack = saved->parent;
     ctx->callDepth--;

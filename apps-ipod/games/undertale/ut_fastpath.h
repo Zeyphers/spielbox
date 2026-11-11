@@ -5,14 +5,10 @@
 
 #include "vm.h"
 
-/* Player builds interpret the dialogue event; simulator builds run the
- * native path unless a build overrides the switch. */
+/* The native dialogue path runs on every build unless a build forces it
+ * off. */
 #ifndef UT_FASTPATH
-#ifdef SIMULATOR
 #define UT_FASTPATH 1
-#else
-#define UT_FASTPATH 0
-#endif
 #endif
 
 struct Renderer;
