@@ -172,6 +172,12 @@ void *malloc(size_t size)
     }
 
     need = size + sizeof(*h);
+#ifdef SIMULATOR
+    if (size >= 262144)
+        ut_log("UNDERTALE: malloc %u at frame %d, %u of %u KB in use\n",
+               (unsigned)size, ut_frames, (unsigned)(s_used >> 10),
+               (unsigned)(s_limit >> 10));
+#endif
     h = malloc_ex(need, s_pool);
     while (!h && ut_release_one())
     {
@@ -246,6 +252,12 @@ void *realloc(void *ptr, size_t size)
     }
 
     need = size + sizeof(*n);
+#ifdef SIMULATOR
+    if (size >= 262144)
+        ut_log("UNDERTALE: realloc %u at frame %d, %u of %u KB in use\n",
+               (unsigned)size, ut_frames, (unsigned)(s_used >> 10),
+               (unsigned)(s_limit >> 10));
+#endif
     n = realloc_ex(h, need, s_pool);
     while (!n && ut_release_one())
     {

@@ -372,6 +372,16 @@ static const struct
 
 #ifdef SIMULATOR
 static bool s_bench_freeze_room;
+
+/* Room jumps scripted at a frame, through the same transition a door or an
+ * encounter uses. Up to four; names are resolved once. */
+#define UT_ROOM_AT_MAX 4
+static struct
+{
+    int frame;
+    int32_t room;
+} s_room_at[UT_ROOM_AT_MAX];
+static int s_room_at_count;
 #endif
 
 static uint32_t s_prev_bits;
@@ -615,15 +625,60 @@ int ut_engine_run(const char *dir)
             }
             if (index >= 0 && index != runner->currentRoomIndex)
             {
+                const char *allow = getenv("UNDERTALE_ALLOW_ROOMS");
+
                 Runner_startRoomForBench(runner, index);
-                s_bench_freeze_room = true;
-                ut_log("UNDERTALE: start room %s (room %d), room changes frozen\n",
-                       start_room, index);
+                s_bench_freeze_room = !(allow && *allow && *allow != '0');
+                ut_log("UNDERTALE: start room %s (room %d), room changes %s\n",
+                       start_room, index,
+                       s_bench_freeze_room ? "frozen" : "allowed");
             }
             else if (index < 0)
             {
                 ut_log("UNDERTALE: no room named %s\n", start_room);
             }
+        }
+    }
+
+    {
+        const char *at = getenv("UNDERTALE_ROOM_AT");
+
+        if (at && *at)
+        {
+            char *copy = strdup(at);
+            char *save = NULL;
+            char *tok;
+
+            for (tok = strtok_r(copy, ",", &save);
+                 tok && s_room_at_count < UT_ROOM_AT_MAX;
+                 tok = strtok_r(NULL, ",", &save))
+            {
+                char *sep = strchr(tok, ':');
+                int32_t room = -1;
+
+                if (!sep)
+                    continue;
+                *sep++ = '\0';
+                for (uint32_t i = 0; i < data_win->room.count; i++)
+                {
+                    if (strcmp(data_win->room.rooms[i].name, sep) == 0)
+                    {
+                        room = (int32_t)i;
+                        break;
+                    }
+                }
+                if (room < 0)
+                {
+                    ut_log("UNDERTALE: no room named %s for ROOM_AT\n", sep);
+                    continue;
+                }
+                s_room_at[s_room_at_count].frame = atoi(tok);
+                s_room_at[s_room_at_count].room = room;
+                s_room_at_count++;
+                ut_log("UNDERTALE: room %s at frame %d\n", sep,
+                       s_room_at[s_room_at_count - 1].frame);
+            }
+            free(copy);
         }
     }
 #endif
@@ -736,16 +791,32 @@ int ut_engine_run(const char *dir)
         ut_frames++;
 
         sect_start();
-#ifdef SIMULATOR
-        if (s_bench_freeze_room)
-            runner->pendingRoom = -1;
-        else
-#endif
         {
-            /* A room load can outlast the audio queue. */
-            if (runner->pendingRoom >= 0)
-                ut_audio_pump();
-            Runner_handlePendingRoomChange(runner);
+            bool room_change = true;
+
+#ifdef SIMULATOR
+            bool jump = false;
+            int32_t i;
+
+            for (i = 0; i < s_room_at_count; i++)
+            {
+                if (ut_frames == s_room_at[i].frame)
+                {
+                    runner->pendingRoom = s_room_at[i].room;
+                    jump = true;
+                }
+            }
+            if (s_bench_freeze_room && !jump)
+                runner->pendingRoom = -1;
+            room_change = jump || !s_bench_freeze_room;
+#endif
+            if (room_change)
+            {
+                /* A room load can outlast the audio queue. */
+                if (runner->pendingRoom >= 0)
+                    ut_audio_pump();
+                Runner_handlePendingRoomChange(runner);
+            }
         }
         sect_end(T_ROOM);
 
