@@ -125,6 +125,7 @@ screens/bookmark.c
 screens/browse/browser.c
 screens/browse/browser_disk.c
 screens/browse/browser_flat.c
+screens/video/video.c
 screens/context_menu.c
 screens/system/about.c
 screens/system/art_health.c

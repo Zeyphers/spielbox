@@ -66,7 +66,8 @@ enum current_activity {
     ACTIVITY_PODCRAFT,
     ACTIVITY_N64,
     ACTIVITY_PS1,
-    ACTIVITY_GAMES
+    ACTIVITY_GAMES,
+    ACTIVITY_VIDEO
 };
 
 /* custom string representation of activity */

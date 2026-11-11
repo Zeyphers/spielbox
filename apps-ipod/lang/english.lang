@@ -22813,3 +22813,17 @@
     *: "Games"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_VIDEO
+  desc: main menu item listing the video files in /Video
+  user: core
+  <source>
+    *: "Video"
+  </source>
+  <dest>
+    *: "Video"
+  </dest>
+  <voice>
+    *: "Video"
+  </voice>
+</phrase>

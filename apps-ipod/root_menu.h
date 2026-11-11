@@ -128,6 +128,8 @@ enum {
     GO_TO_PS1,
     /* Games section (games/games_menu.c). */
     GO_TO_GAMES,
+    /* Video (screens/video/). */
+    GO_TO_VIDEO,
 };
 extern struct menu_item_ex root_menu_;
 

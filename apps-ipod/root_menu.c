@@ -61,6 +61,7 @@
 #include "games/n64/n64.h"
 #include "games/ps1/ps1.h"
 #include "games/games_menu.h"
+#include "screens/video/video.h"
 #include "screens/browse/featured_artists.h"
 #include "screens/browse/browser_flat.h"
 #include "speech/language.h"
@@ -799,6 +800,12 @@ static int games_scrn(void* param)
     return games_screen();
 }
 
+static int video_scrn(void* param)
+{
+    (void)param;
+    return video_screen();
+}
+
 static int music_quiz_scrn(void* param)
 {
     (void)param;
@@ -868,6 +875,7 @@ static const struct root_items items[] = {
     [GO_TO_N64] = { n64_scrn, NULL, NULL },
     [GO_TO_PS1] = { ps1_scrn, NULL, NULL },
     [GO_TO_GAMES] = { games_scrn, NULL, NULL },
+    [GO_TO_VIDEO] = { video_scrn, NULL, NULL },
     [GO_TO_ALBUM_COVERS_TRACKS] = { browser, (void*)GO_TO_ALBUM_COVERS_TRACKS, &tagcache_menu },
 /* One reserved slot per tagnavi.config root-menu tag-browse row (see
  * GO_TO_TAGNAVI_FIRST in root_menu.h); all share the same dispatch function
@@ -949,6 +957,8 @@ MENUITEM_RETURNVALUE(images_item, ID2P(LANG_IMAGES), GO_TO_IMAGES,
 MENUITEM_RETURNVALUE(spun_item, ID2P(LANG_SPUN), GO_TO_SPUN,
                         NULL, Icon_Audio);
 MENUITEM_RETURNVALUE(games_item, ID2P(LANG_GAMES), GO_TO_GAMES,
+                        NULL, Icon_Plugin);
+MENUITEM_RETURNVALUE(video_item, ID2P(LANG_VIDEO), GO_TO_VIDEO,
                         NULL, Icon_Plugin);
 
 /* Dynamic-text menu items for the reserved GO_TO_TAGNAVI_FIRST.. slots: the
@@ -1059,6 +1069,7 @@ static struct menu_table menu_table[] = {
     { "search", &db_search_item },
     { "docs", &documents_item },
     { "images", &images_item },
+    { "video", &video_item },
     { "spun", &spun_item },
     { "games", &games_item },
     { "playlists", &playlists },
@@ -1111,7 +1122,7 @@ static void root_menu_apply_canonical_order(void)
     };
     static const struct menu_item_ex * const after_tagnavi[] = {
         &current_playlist, &playlists,
-        &documents_item, &images_item, &spun_item, &games_item,
+        &documents_item, &images_item, &video_item, &spun_item, &games_item,
         &file_browser, &shortcut_menu,
         &menu_, &system_menu_,
     };
@@ -1720,10 +1731,10 @@ static int root_menu_setup_screens(void)
     else if (new_screen == GO_TO_MUSIC_QUIZ)
         new_screen = GO_TO_DBBROWSER;
 #ifdef SIMULATOR
-    else if (!getenv("ROCKBOX_AUTO_DOOM") && !getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && !getenv("ROCKBOX_AUTO_UNDERTALE") && !getenv("ROCKBOX_WIKI") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES))
+    else if (!getenv("ROCKBOX_AUTO_DOOM") && !getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && !getenv("ROCKBOX_AUTO_UNDERTALE") && !getenv("ROCKBOX_WIKI") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO))
         new_screen = GO_TO_ROOT;
 #else
-    else if (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES)
+    else if (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO)
         new_screen = GO_TO_ROOT;
 #endif
     else if (new_screen == GO_TO_PLUGIN)
