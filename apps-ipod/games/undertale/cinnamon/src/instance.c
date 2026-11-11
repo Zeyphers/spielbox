@@ -43,6 +43,7 @@ Instance* Instance_create(uint32_t instanceId, int32_t objectIndex, GMLReal x, G
     inst->layer = -1;
     inst->speed = 0.0f;
     inst->direction = 0.0f;
+    inst->speedStale = false;
     inst->hspeed = 0.0f;
     inst->vspeed = 0.0f;
     inst->friction = 0.0f;
@@ -123,6 +124,7 @@ void Instance_copyFields(Instance* source, Instance* destination) {
     destination->layer = source->layer;
     destination->speed = source->speed;
     destination->direction = source->direction;
+    destination->speedStale = source->speedStale;
     destination->hspeed = source->hspeed;
     destination->vspeed = source->vspeed;
     destination->friction = source->friction;
@@ -160,6 +162,7 @@ void Instance_copyFields(Instance* source, Instance* destination) {
 
 // Compute speed and direction from hspeed/vspeed (HTML5: Compute_Speed1)
 void Instance_computeSpeedFromComponents(Instance* inst) {
+    inst->speedStale = false;
     // Direction
     if (inst->hspeed == 0.0f) {
         if (inst->vspeed > 0.0f) {

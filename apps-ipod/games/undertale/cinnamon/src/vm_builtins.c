@@ -839,9 +839,11 @@ RValue VMBuiltins_getVariable(VMContext* ctx, Instance* inst, int16_t builtinVar
             return RValue_makeBool(inst->solid);
         case BUILTIN_VAR_SPEED:
             if (inst == nullptr) break;
+            Instance_syncSpeed(inst);
             return RValue_makeReal(inst->speed);
         case BUILTIN_VAR_DIRECTION:
             if (inst == nullptr) break;
+            Instance_syncSpeed(inst);
             return RValue_makeReal(inst->direction);
         case BUILTIN_VAR_HSPEED:
             if (inst == nullptr) break;
@@ -1488,6 +1490,7 @@ void VMBuiltins_setVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId
         }
         case BUILTIN_VAR_SPEED:
             if (inst == nullptr) break;
+            Instance_syncSpeed(inst);
             inst->speed = (float) RValue_toReal(val);
             Instance_computeComponentsFromSpeed(inst);
             return;
@@ -1495,17 +1498,20 @@ void VMBuiltins_setVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId
             if (inst == nullptr) break;
             GMLReal d = GMLReal_fmod(RValue_toReal(val), 360.0);
             if (d < 0.0) d += 360.0;
+            Instance_syncSpeed(inst);
             inst->direction = (float) d;
             Instance_computeComponentsFromSpeed(inst);
             return;
         }
         case BUILTIN_VAR_HSPEED:
             if (inst == nullptr) break;
+            Instance_syncSpeed(inst);
             inst->hspeed = (float) RValue_toReal(val);
             Instance_computeSpeedFromComponents(inst);
             return;
         case BUILTIN_VAR_VSPEED:
             if (inst == nullptr) break;
+            Instance_syncSpeed(inst);
             inst->vspeed = (float) RValue_toReal(val);
             Instance_computeSpeedFromComponents(inst);
             return;
@@ -4358,7 +4364,10 @@ static RValue builtin_script_execute(VMContext* ctx, RValue* args, int32_t argCo
     if (args[0].type == RVALUE_METHOD && args[0].method->boundInstanceId >= 0) {
         Runner* runner = ctx->runner;
         Instance* bound = hmget(runner->instancesById, args[0].method->boundInstanceId);
-        if (bound != nullptr) ctx->currentInstance = bound;
+        if (bound != nullptr) {
+            Instance_syncSpeed(bound);
+            ctx->currentInstance = bound;
+        }
     }
 #endif
 

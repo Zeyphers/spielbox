@@ -191,6 +191,7 @@ int32_t Runner_pushInstancesForTarget(Runner* runner, int32_t target) {
 // ===[ Event Execution ]===
 
 static void setVMInstanceContext(VMContext* vm, Instance* instance) {
+    if (instance != nullptr) Instance_syncSpeed(instance);
     vm->currentInstance = instance;
 }
 
@@ -357,6 +358,7 @@ static void Runner_executeCallLaterCallback(VMContext* ctx, RValue callback) {
         if (targetInstance == nullptr) {
             targetInstance = ctx->globalScopeInstance;
         }
+        Instance_syncSpeed(targetInstance);
         ctx->currentInstance = targetInstance;
 
         if (method->codeIndex >= 0 && (uint32_t) method->codeIndex < ctx->dataWin->code.count) {
@@ -2756,6 +2758,7 @@ static bool adaptPath(Runner* runner, Instance* inst) {
     GamePath* path = &dataWin->path.paths[inst->pathIndex];
     if (0.0 >= path->length) return false;
 
+    Instance_syncSpeed(inst);
     bool atPathEnd = false;
 
     GMLReal orient = inst->pathOrientation * M_PI / 180.0;
@@ -3981,6 +3984,7 @@ void Runner_step(Runner* runner) {
 
         // Friction: reduce speed toward zero (HTML5: AdaptSpeed)
         if (inst->friction != 0.0f) {
+            Instance_syncSpeed(inst);
             float ns = (inst->speed > 0.0f) ? inst->speed - inst->friction : inst->speed + inst->friction;
             if ((inst->speed > 0.0f && ns < 0.0f) || (inst->speed < 0.0f && ns > 0.0f)) {
                 inst->speed = 0.0f;
@@ -3992,10 +3996,30 @@ void Runner_step(Runner* runner) {
 
         // Gravity: add velocity in gravity_direction (HTML5: AddTo_Speed)
         if (inst->gravity != 0.0f) {
-            GMLReal gravDirRad = inst->gravityDirection * (M_PI / 180.0);
-            inst->hspeed += (float) (inst->gravity * clampFloat(GMLReal_cos(gravDirRad)));
-            inst->vspeed -= (float) (inst->gravity * clampFloat(GMLReal_sin(gravDirRad)));
-            Instance_computeSpeedFromComponents(inst);
+            /* Soft-float trig on the iPod: a dust cloud of particles costs
+             * milliseconds a frame, so the direction's cos and sin are
+             * remembered and speed/direction are left stale until read. */
+            static float gravDirCached = 0.0f;
+            static GMLReal gravCos = 1.0, gravSin = 0.0;
+            if (inst->gravityDirection != gravDirCached) {
+                GMLReal gravDirRad = inst->gravityDirection * (M_PI / 180.0);
+                gravDirCached = inst->gravityDirection;
+                gravCos = clampFloat(GMLReal_cos(gravDirRad));
+                gravSin = clampFloat(GMLReal_sin(gravDirRad));
+            }
+            float nh = inst->hspeed + (float) (inst->gravity * gravCos);
+            float nv = inst->vspeed - (float) (inst->gravity * gravSin);
+            if (nh != 0.0f) {
+                inst->hspeed = nh;
+                inst->vspeed = nv;
+                inst->speedStale = true;
+            } else {
+                /* With hspeed zero the direction can depend on its old value. */
+                Instance_syncSpeed(inst);
+                inst->hspeed = nh;
+                inst->vspeed = nv;
+                Instance_computeSpeedFromComponents(inst);
+            }
         }
 
         // Path adaptation (HTML5: Adapt_Path, runs after friction/gravity, before x+=hspeed)

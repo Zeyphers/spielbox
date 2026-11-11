@@ -60,6 +60,10 @@ struct Instance {
     float hspeed, vspeed;
     float friction;
     float gravity, gravityDirection;
+    /* speed and direction lag hspeed/vspeed; Instance_syncSpeed fixes them.
+     * Only gravity sets it, and only with hspeed nonzero, so they depend on
+     * hspeed/vspeed alone. */
+    bool speedStale;
 
     // Path following state
     int32_t pathIndex;           // -1 = no path active
@@ -116,6 +120,11 @@ static inline void Instance_setSelfVar(Instance* inst, int32_t varID, RValue val
 
 // Recompute speed/direction from hspeed/vspeed (called when hspeed or vspeed is set)
 void Instance_computeSpeedFromComponents(Instance* inst);
+/* Call before reading or writing speed, direction, hspeed or vspeed outside
+ * the motion step. */
+static inline void Instance_syncSpeed(Instance* inst) {
+    if (inst->speedStale) Instance_computeSpeedFromComponents(inst);
+}
 // Recompute hspeed/vspeed from speed/direction (called when speed or direction is set)
 void Instance_computeComponentsFromSpeed(Instance* inst);
 

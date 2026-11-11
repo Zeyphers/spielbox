@@ -2205,7 +2205,10 @@ static void handleCallV(VMContext* ctx, uint32_t instr) {
     Instance* savedSelf = ctx->currentInstance;
     if (targetInstance != INSTANCE_SELF && targetInstance != 0) {
         Instance* target = VM_findInstanceByTarget(ctx, targetInstance);
-        if (target != nullptr) ctx->currentInstance = target;
+        if (target != nullptr) {
+            Instance_syncSpeed(target);
+            ctx->currentInstance = target;
+        }
     }
 
     RValue result;
@@ -2280,6 +2283,7 @@ bool VM_isObjectOrDescendant(DataWin* dataWin, int32_t objectIndex, int32_t targ
 
 // Sets the VM instance context from an Instance.
 static void switchToInstance(VMContext* ctx, Instance* inst) {
+    if (inst != nullptr) Instance_syncSpeed(inst);
     ctx->currentInstance = inst;
 }
 

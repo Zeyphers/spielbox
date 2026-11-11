@@ -304,15 +304,20 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
     {
         size_t used, peak, limit;
         unsigned div = (unsigned) s_stats_every;
+        static uint64_t last_underruns;
+        struct ut_audio_stats as;
 
         ut_heap_stats(&used, &peak, &limit);
+        ut_audio_get_stats(&as);
         ut_log("UNDERTALE: frame %d, drawn %u/%d, work mean %u ms worst %u "
-               "ms, heap %u/%u MB (peak %u)\n", ut_frames, drawn_count,
-               s_stats_every,
+               "ms, heap %u/%u MB (peak %u), underruns %u\n", ut_frames,
+               drawn_count, s_stats_every,
                (unsigned)(total_us / (1000u * div)),
                (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
-               (unsigned)(peak >> 20));
+               (unsigned)(peak >> 20),
+               (unsigned)(as.underruns - last_underruns));
+        last_underruns = as.underruns;
         ut_log("UNDERTALE: us/frame step %u, audio %u, draw %u (raster %u), "
                "present %u, room %u\n",
                (unsigned)(s_sect_us[T_STEP] / div),
@@ -1164,9 +1169,13 @@ int ut_engine_run(const char *dir)
             if (room_change)
             {
                 /* A room load can outlast the audio queue. */
-                if (runner->pendingRoom >= 0)
+                bool loading = runner->pendingRoom >= 0;
+
+                if (loading)
                     ut_audio_pump();
                 Runner_handlePendingRoomChange(runner);
+                if (loading)
+                    ut_audio_pump();
             }
         }
         sect_end(T_ROOM);

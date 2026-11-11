@@ -86,7 +86,7 @@ typedef struct {
 /* A room tile cache composes maximal runs of consecutive tiles from the
  * runner's draw order, each into its own room-space buffer. The tile cache
  * section below states the exactness rules. */
-#define SW_TILE_CACHE_MAX_PIXELS (640 * 480)
+#define SW_TILE_CACHE_MAX_PIXELS (1024 * 1024)
 #define SW_TILE_CACHE_MAX_SPANS  16384
 
 typedef struct {
@@ -1495,6 +1495,40 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
                     int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
                     *dst = swPack(or_, og, ob);
+                }
+                v += vStep;
+            }
+            return;
+        }
+        /* The same with the target's alpha kept, as the application
+         * surface has one; the general loop below writes the same values. */
+        if (uInside && drawA == 255) {
+            for (int32_t y = iy0; y < iy1; y++) {
+                int32_t ty = v >> 16;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                const uint16_t* srcRow = srcRgb + (size_t) ty * (size_t) texW;
+                const uint8_t* alphaRow = srcAlpha + (size_t) ty * (size_t) texW;
+                uint16_t* dst = dstRgb + y * dstW + ix0;
+                uint8_t* dstA = dstAlpha + y * dstW + ix0;
+                int32_t u = uStart;
+                for (int32_t x = ix0; x < ix1; x++, dst++, dstA++, u += uStep) {
+                    int32_t tx = u >> 16;
+                    uint32_t a = alphaRow[tx];
+                    if (a == 0) continue;
+                    uint16_t s = srcRow[tx];
+                    if (a == 255) {
+                        *dst = s;
+                        *dstA = 255;
+                        continue;
+                    }
+                    uint16_t d = *dst;
+                    uint32_t invA = 255u - a;
+                    int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
+                    int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
+                    int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
+                    *dst = swPack(or_, og, ob);
+                    int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (*dstA * invA));
+                    *dstA = (uint8_t) (oa > 255 ? 255 : oa);
                 }
                 v += vStep;
             }
@@ -3155,8 +3189,6 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         SWTileDraw d;
         TexturePageItem* tpag;
         SWTexture* tex;
-        int64_t right = (int64_t) tile->x + (int64_t) tile->width;
-        int64_t bottom = (int64_t) tile->y + (int64_t) tile->height;
 
         if (!swTileCacheLayerUsable(runner, tile)) {
             swTileCacheReject(c, room,
@@ -3169,9 +3201,8 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
             swTileCacheReject(c, room, "tile alpha, scale or colour is set");
             return false;
         }
-        if (tile->width == 0 || tile->height == 0 || tile->x < 0 ||
-            tile->y < 0 || right > room->width || bottom > room->height) {
-            swTileCacheReject(c, room, "tile lies outside the room");
+        if (tile->width == 0 || tile->height == 0) {
+            swTileCacheReject(c, room, "tile has no area");
             return false;
         }
         if (!swTileDrawResolve(dw, tile, 0.0f, 0.0f, &d)) {
@@ -3288,6 +3319,8 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         swDrawSpritePart(renderer, d.tpagIndex, d.atlasX, d.atlasY,
                          d.srcW, d.srcH, d.drawX, d.drawY, 1.0f, 1.0f,
                          0.0f, 0.0f, 0.0f, d.bgr, tile->alpha);
+        /* A long hallway composes for longer than the audio queue lasts. */
+        if ((k & 127) == 127) ut_audio_pump();
     }
 
     /* Only alpha 0 or 255 may remain: anything between means a texel was
