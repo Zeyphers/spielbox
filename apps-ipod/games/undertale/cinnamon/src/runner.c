@@ -6,6 +6,7 @@
 #include "utils.h"
 #include "json_writer.h"
 #include "collision.h"
+#include "ut_engine.h"
 
 #include <stdint.h>
 #include "stdio_compat.h"
@@ -3749,7 +3750,35 @@ static void tickTimelines(Runner* runner) {
     arrsetlen(runner->instanceSnapshots, snapBase);
 }
 
+/* Time per phase of Runner_step, logged and reset with the frame stats. */
+enum { STEP_PH_PRE, STEP_PH_BEGIN, STEP_PH_ALARM, STEP_PH_NORMAL,
+       STEP_PH_MOTION, STEP_PH_ASYNC, STEP_PH_COLLIDE, STEP_PH_END,
+       STEP_PH_POST, STEP_PH_COUNT };
+static uint32_t s_stepPhaseUs[STEP_PH_COUNT];
+static uint32_t s_stepPhaseMark;
+
+#define STEP_PHASE(ph) do { uint32_t now_ = ut_usec(); \
+    s_stepPhaseUs[ph] += now_ - s_stepPhaseMark; \
+    s_stepPhaseMark = now_; } while (0)
+
+void Runner_logStepPhases(uint32_t frames) {
+    if (frames == 0) return;
+    ut_log("UNDERTALE: step us/frame: pre %u, begin %u, alarm %u, normal %u, "
+           "motion %u, async %u, collide %u, end %u, post %u\n",
+           (unsigned) (s_stepPhaseUs[STEP_PH_PRE] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_BEGIN] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_ALARM] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_NORMAL] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_MOTION] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_ASYNC] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_COLLIDE] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_END] / frames),
+           (unsigned) (s_stepPhaseUs[STEP_PH_POST] / frames));
+    memset(s_stepPhaseUs, 0, sizeof(s_stepPhaseUs));
+}
+
 void Runner_step(Runner* runner) {
+    s_stepPhaseMark = ut_usec();
     // The snapshot arena is stack-like and every push must be matched with a pop within the same frame. Assert that invariant at the top of each step: a non-zero length here means some site below pushed without popping, and we want a loud failure with the offending length so we can find it instead of silently leaking until the next frame.
     requireMessageFormatted(__FILE__, __LINE__, arrlen(runner->instanceSnapshots) == 0, "instanceSnapshots arena was not fully popped at end of previous frame (length=%td)", arrlen(runner->instanceSnapshots));
 
@@ -3851,8 +3880,10 @@ void Runner_step(Runner* runner) {
     }
 #endif
 
+    STEP_PHASE(STEP_PH_PRE);
     // Execute Begin Step for all instances
     Runner_executeEventForAll(runner, EVENT_STEP, STEP_BEGIN);
+    STEP_PHASE(STEP_PH_BEGIN);
 
     // Process alarms. Outer loop is over alarm slots (matching the native runner's HandleAlarm), and for each slot we walk only the objects in the event table's bySlot range and only those objects' exact instance buckets. Idle instances are further skipped via activeAlarmMask.
     repeat(GML_ALARM_COUNT, alarmIdx) {
@@ -3936,8 +3967,10 @@ void Runner_step(Runner* runner) {
 
     dispatchMouseEvents(runner);
 
+    STEP_PHASE(STEP_PH_ALARM);
     // Execute Normal Step for all instances
     Runner_executeEventForAll(runner, EVENT_STEP, STEP_NORMAL);
+    STEP_PHASE(STEP_PH_NORMAL);
 
     // Apply motion: friction, gravity, then x += hspeed, y += vspeed
     int32_t motionCount = (int32_t) arrlen(runner->instances);
@@ -3980,6 +4013,7 @@ void Runner_step(Runner* runner) {
         }
     }
 
+    STEP_PHASE(STEP_PH_MOTION);
     // Dispatch outside room events
     dispatchOutsideRoomEvents(runner);
     repeat(MAX_VIEWS, viewIndex) {
@@ -4079,11 +4113,14 @@ void Runner_step(Runner* runner) {
         arrfree(pending);
     }
 
+    STEP_PHASE(STEP_PH_ASYNC);
     // Dispatch collision events
     dispatchCollisionEvents(runner);
+    STEP_PHASE(STEP_PH_COLLIDE);
 
     // Execute End Step for all instances
     Runner_executeEventForAll(runner, EVENT_STEP, STEP_END);
+    STEP_PHASE(STEP_PH_END);
 
     // Update view following
     updateViews(runner);
@@ -4092,6 +4129,7 @@ void Runner_step(Runner* runner) {
     Runner_sweepDeadStructs(runner);
 
     runner->frameCount++;
+    STEP_PHASE(STEP_PH_POST);
 }
 
 // ===[ Surface Stack ]===
