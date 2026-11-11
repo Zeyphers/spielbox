@@ -48,10 +48,19 @@ typedef struct {
     int32_t w, h;
     int32_t cropX, cropY;
     bool loaded;
-    bool failed;
     uint32_t lastUse;
     size_t bytes;
 } SWTexture;
+
+/* A page keeps a few independently loaded regions. A draw whose rect is
+ * outside the current crop takes its own slot instead of evicting the region
+ * other draws are using. */
+#define SW_PAGE_CROPS 8
+
+typedef struct {
+    SWTexture crop[SW_PAGE_CROPS];
+    bool failed;
+} SWTexturePage;
 
 typedef struct {
     uint16_t* rgb;
@@ -141,7 +150,7 @@ typedef struct SWRenderer {
     SWSurface* surfaces;
     uint32_t surfaceCount;
 
-    SWTexture* textures;
+    SWTexturePage* textures;
     uint32_t textureCount;
     size_t textureBytes;
     uint32_t useCounter;
@@ -512,8 +521,8 @@ static void swDropAllTextureBlobs(SWRenderer* r) {
     }
 }
 
-static void swEvictTexture(SWRenderer* r, uint32_t idx, const char* why) {
-    SWTexture* t = &r->textures[idx];
+static void swEvictCrop(SWRenderer* r, uint32_t idx, SWTexture* t,
+                        const char* why) {
     if (!t->loaded) return;
     free(t->rgb);
     free(t->alpha);
@@ -529,26 +538,58 @@ static void swEvictTexture(SWRenderer* r, uint32_t idx, const char* why) {
     } else {
         r->textureBytes = 0;
     }
-    logInfo("SW: Evicted TXTR page %u (%u KB, %s), cache %.1f MB\n",
-            (unsigned) idx, (unsigned) (bytes >> 10), why,
+    logInfo("SW: Evicted TXTR page %u crop %d,%d (%u KB, %s), cache %.1f MB\n",
+            (unsigned) idx, t->cropX, t->cropY, (unsigned) (bytes >> 10), why,
             (double) r->textureBytes / (1024.0 * 1024.0));
 }
 
-static bool swEvictOldest(SWRenderer* r, uint32_t keepId, const char* why) {
-    uint32_t oldest = UINT32_MAX;
+static void swEvictPage(SWRenderer* r, uint32_t idx, const char* why) {
+    for (int32_t i = 0; SW_PAGE_CROPS > i; i++)
+        swEvictCrop(r, idx, &r->textures[idx].crop[i], why);
+}
+
+// Chooses a slot for a new region: a free one, else the page's least
+// recently used crop.
+static SWTexture* swPageSlot(SWRenderer* r, uint32_t pageId) {
+    SWTexturePage* p = &r->textures[pageId];
+    SWTexture* oldest = &p->crop[0];
+    int32_t i;
+
+    for (i = 0; SW_PAGE_CROPS > i; i++) {
+        if (!p->crop[i].loaded) return &p->crop[i];
+    }
+    for (i = 1; SW_PAGE_CROPS > i; i++) {
+        if (p->crop[i].lastUse < oldest->lastUse) oldest = &p->crop[i];
+    }
+    swEvictCrop(r, pageId, oldest, "crop reuse");
+    return oldest;
+}
+
+static bool swEvictOldestExcept(SWRenderer* r, uint32_t keepId,
+                                const SWTexture* keepCrop, const char* why) {
+    uint32_t oldestPage = 0;
     uint32_t oldestUse = UINT32_MAX;
+    SWTexture* oldest = nullptr;
+
     for (uint32_t i = 0; i < r->textureCount; i++) {
         if (i == keepId) continue;
-        SWTexture* t = &r->textures[i];
-        if (!t->loaded) continue;
-        if (t->lastUse < oldestUse) {
-            oldestUse = t->lastUse;
-            oldest = i;
+        for (int32_t j = 0; SW_PAGE_CROPS > j; j++) {
+            SWTexture* t = &r->textures[i].crop[j];
+            if (!t->loaded || t == keepCrop) continue;
+            if (t->lastUse < oldestUse) {
+                oldestUse = t->lastUse;
+                oldest = t;
+                oldestPage = i;
+            }
         }
     }
-    if (oldest == UINT32_MAX) return false;
-    swEvictTexture(r, oldest, why);
+    if (!oldest) return false;
+    swEvictCrop(r, oldestPage, oldest, why);
     return true;
+}
+
+static bool swEvictOldest(SWRenderer* r, uint32_t keepId, const char* why) {
+    return swEvictOldestExcept(r, keepId, nullptr, why);
 }
 
 static SWRenderer* s_cacheOwner;
@@ -589,16 +630,19 @@ static bool swReleaseCachePage(void)
                 (unsigned) (bytes >> 10));
         return true;
     }
-    // The newest page may be the one a draw call is reading right now.
-    uint32_t newest = UINT32_MAX;
+    // The newest crop may be the one a draw call is reading right now.
+    const SWTexture* newest = nullptr;
     uint32_t newestUse = 0;
     for (uint32_t i = 0; i < r->textureCount; i++) {
-        if (r->textures[i].loaded && r->textures[i].lastUse >= newestUse) {
-            newestUse = r->textures[i].lastUse;
-            newest = i;
+        for (int32_t j = 0; SW_PAGE_CROPS > j; j++) {
+            const SWTexture* t = &r->textures[i].crop[j];
+            if (t->loaded && t->lastUse >= newestUse) {
+                newestUse = t->lastUse;
+                newest = t;
+            }
         }
     }
-    return swEvictOldest(r, newest, "allocation failed");
+    return swEvictOldestExcept(r, UINT32_MAX, newest, "allocation failed");
 }
 
 // The cache gets the heap minus a reserve for the parsed data file, the VM and
@@ -1036,17 +1080,18 @@ static void swSaveCache(SWRenderer* r, uint32_t pageId, const SWTexture* t) {
     }
 }
 
-static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTexture) {
+static bool swEnsureTextureInto(SWRenderer* r, int32_t pageId, SWTexture* t,
+                                SWTexture** outTexture) {
     *outTexture = nullptr;
     if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
 
-    SWTexture* t = &r->textures[pageId];
+    SWTexturePage* p = &r->textures[pageId];
     if (t->loaded) {
         t->lastUse = ++r->useCounter;
         *outTexture = t;
         return true;
     }
-    if (t->failed) return false;
+    if (p->failed) return false;
 
     // A page load can outlast the audio queue.
     ut_audio_pump();
@@ -1086,7 +1131,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
     }
     if (pixels == nullptr || w <= 0 || h <= 0) {
         free(pixels);
-        t->failed = true;
+        p->failed = true;
         logWarn("SW: Failed to decode TXTR page %u\n", (uint32_t) pageId);
         return false;
     }
@@ -1114,7 +1159,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
         free(rgb);
         free(mask);
         free(pixels);
-        t->failed = true;
+        p->failed = true;
         logWarn("SW: Out of memory decoding TXTR page %u\n", (uint32_t) pageId);
         return false;
     }
@@ -1138,7 +1183,7 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
         if (!alpha) {
             free(rgb);
             free(pixels);
-            t->failed = true;
+            p->failed = true;
             logWarn("SW: Out of memory decoding TXTR page %u alpha\n", (uint32_t) pageId);
             return false;
         }
@@ -1171,7 +1216,19 @@ static bool swEnsureTexture(SWRenderer* r, int32_t pageId, SWTexture** outTextur
             (unsigned) (heapUsed >> 20), (unsigned) (heapPeak >> 20));
 
     *outTexture = t;
+    r->stats.crop_loads++;
     return true;
+}
+
+// Loads a whole page into a fresh slot. Used for pages too small to crop and
+// for the cache prebuild.
+static bool swEnsureTexture(SWRenderer* r, int32_t pageId,
+                            SWTexture** outTexture) {
+    SWTexture* t;
+
+    if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
+    t = swPageSlot(r, (uint32_t) pageId);
+    return swEnsureTextureInto(r, pageId, t, outTexture);
 }
 
 static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
@@ -1181,24 +1238,20 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
     *outTexture = nullptr;
     if (0 > pageId || (uint32_t) pageId >= r->textureCount) return false;
 
-    SWTexture* t = &r->textures[pageId];
-    if (t->loaded) {
+    SWTexturePage* p = &r->textures[pageId];
+
+    for (int32_t i = 0; SW_PAGE_CROPS > i; i++) {
+        SWTexture* t = &p->crop[i];
+        if (!t->loaded) continue;
         if (sx >= t->cropX && sy >= t->cropY &&
             sx + sw <= t->cropX + t->w && sy + sh <= t->cropY + t->h) {
             t->lastUse = ++r->useCounter;
             *outTexture = t;
             return true;
         }
-        int32_t nx0 = sx < t->cropX ? sx : t->cropX;
-        int32_t ny0 = sy < t->cropY ? sy : t->cropY;
-        int32_t nx1 = sx + sw > t->cropX + t->w ? sx + sw : t->cropX + t->w;
-        int32_t ny1 = sy + sh > t->cropY + t->h ? sy + sh : t->cropY + t->h;
-        swEvictTexture(r, (uint32_t) pageId, "sprite needs a larger rect");
-        sx = nx0;
-        sy = ny0;
-        sw = nx1 - nx0;
-        sh = ny1 - ny0;
     }
+
+    SWTexture* t = swPageSlot(r, (uint32_t) pageId);
 
     ut_audio_pump();
     int32_t fw = 0, fh = 0;
@@ -1206,11 +1259,12 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
         (size_t) fw * (size_t) fh >= 3u * 1024u * 1024u &&
         (size_t) sw * (size_t) sh <= (size_t) fw * (size_t) fh / 2u) {
         if (swLoadCacheRect(r, (uint32_t) pageId, sx, sy, sw, sh, t)) {
+            r->stats.crop_loads++;
             *outTexture = t;
             return true;
         }
     }
-    return swEnsureTexture(r, pageId, outTexture);
+    return swEnsureTextureInto(r, pageId, t, outTexture);
 }
 
 static bool swResolveTexture(SWRenderer* r, int32_t tpagIndex, TexturePageItem** outTpag, SWTexture** outTex) {
@@ -4611,7 +4665,8 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
     }
 
     r->textureCount = dataWin->txtr.count;
-    r->textures = (SWTexture*) calloc(r->textureCount ? r->textureCount : 1u, sizeof(SWTexture));
+    r->textures = (SWTexturePage*) calloc(
+        r->textureCount ? r->textureCount : 1u, sizeof(SWTexturePage));
     r->textureBytes = 0;
     r->useCounter = 0;
     if (r->textures) {
@@ -4654,7 +4709,7 @@ static void swDestroy(Renderer* renderer) {
     }
     if (r->textures) {
         for (uint32_t i = 0; i < r->textureCount; i++)
-            swEvictTexture(r, i, "renderer destroyed");
+            swEvictPage(r, i, "renderer destroyed");
         free(r->textures);
     }
     if (r->surfaces) {

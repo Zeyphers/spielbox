@@ -277,22 +277,24 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
     if (ut_frames % s_stats_every == 0)
     {
         size_t used, peak, limit;
+        unsigned div = (unsigned) s_stats_every;
 
         ut_heap_stats(&used, &peak, &limit);
         ut_log("UNDERTALE: frame %d, drawn %u/%d, work mean %u ms worst %u "
                "ms, heap %u/%u MB (peak %u)\n", ut_frames, drawn_count,
                s_stats_every,
-               (unsigned)(total_us / (1000u * (unsigned) s_stats_every)), (unsigned)(worst_us / 1000u),
+               (unsigned)(total_us / (1000u * div)),
+               (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
                (unsigned)(peak >> 20));
         ut_log("UNDERTALE: us/frame step %u, audio %u, draw %u (raster %u), "
                "present %u, room %u\n",
-               (unsigned)(s_sect_us[T_STEP] / (unsigned) s_stats_every),
-               (unsigned)(s_sect_us[T_AUDIO] / (unsigned) s_stats_every),
-               (unsigned)(s_sect_us[T_DRAW] / (unsigned) s_stats_every),
-               (unsigned)(s_sect_us[T_RASTER] / (unsigned) s_stats_every),
-               (unsigned)(s_sect_us[T_PRESENT] / (unsigned) s_stats_every),
-               (unsigned)(s_sect_us[T_ROOM] / (unsigned) s_stats_every));
+               (unsigned)(s_sect_us[T_STEP] / div),
+               (unsigned)(s_sect_us[T_AUDIO] / div),
+               (unsigned)(s_sect_us[T_DRAW] / div),
+               (unsigned)(s_sect_us[T_RASTER] / div),
+               (unsigned)(s_sect_us[T_PRESENT] / div),
+               (unsigned)(s_sect_us[T_ROOM] / div));
         {
             char line[256] = "";
             int len = 0;
@@ -304,8 +306,8 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                     continue;
                 len += snprintf(line + len, sizeof(line) - len,
                                 " %s %u (%u)", s_raster_names[i],
-                                (unsigned)(s_raster_us[i] / (unsigned) s_stats_every),
-                                (unsigned)(s_raster_calls[i] / (unsigned) s_stats_every));
+                                (unsigned)(s_raster_us[i] / div),
+                                (unsigned)(s_raster_calls[i] / div));
                 if (len >= (int)sizeof(line))
                     break;
             }
@@ -327,28 +329,30 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 #endif
             ut_log("UNDERTALE: draws/frame axis-fast %u (%u px), axis-gen "
                    "%u (%u px), affine %u (%u px), tri %u (%u px)\n",
-                   (unsigned)(st.axis_fast_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.axis_fast_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.axis_generic_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.axis_generic_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.affine_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.affine_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.triangle_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.triangle_pixels / (unsigned) s_stats_every));
+                   (unsigned)(st.axis_fast_calls / div),
+                   (unsigned)(st.axis_fast_pixels / div),
+                   (unsigned)(st.axis_generic_calls / div),
+                   (unsigned)(st.axis_generic_pixels / div),
+                   (unsigned)(st.affine_calls / div),
+                   (unsigned)(st.affine_pixels / div),
+                   (unsigned)(st.triangle_calls / div),
+                   (unsigned)(st.triangle_pixels / div));
             ut_log("UNDERTALE: axis px/frame opaque %u, alpha %u, color "
                    "%u, scaled %u\n",
-                   (unsigned)(st.axis_opaque_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.axis_alpha_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.axis_color_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.axis_scaled_pixels / (unsigned) s_stats_every));
+                   (unsigned)(st.axis_opaque_pixels / div),
+                   (unsigned)(st.axis_alpha_pixels / div),
+                   (unsigned)(st.axis_color_pixels / div),
+                   (unsigned)(st.axis_scaled_pixels / div));
+            ut_log("UNDERTALE: crop loads %u\n",
+                   (unsigned)(st.crop_loads / div));
             ut_log("UNDERTALE: draws/frame fill %u (%u px), glyph %u, "
                    "surface %u (%u px), clear %u\n",
-                   (unsigned)(st.fill_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.fill_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.glyph_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.surface_calls / (unsigned) s_stats_every),
-                   (unsigned)(st.surface_pixels / (unsigned) s_stats_every),
-                   (unsigned)(st.clear_calls / (unsigned) s_stats_every));
+                   (unsigned)(st.fill_calls / div),
+                   (unsigned)(st.fill_pixels / div),
+                   (unsigned)(st.glyph_calls / div),
+                   (unsigned)(st.surface_calls / div),
+                   (unsigned)(st.surface_pixels / div),
+                   (unsigned)(st.clear_calls / div));
             SWRenderer_resetDrawStats(renderer);
         }
         memset(s_sect_us, 0, sizeof(s_sect_us));

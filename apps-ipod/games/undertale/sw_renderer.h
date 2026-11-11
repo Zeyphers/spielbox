@@ -47,6 +47,7 @@ typedef struct {
     uint32_t clear_calls, clear_pixels;
     uint32_t glyph_calls;
     uint32_t surface_calls, surface_pixels;
+    uint32_t crop_loads;
 } SWDrawStats;
 
 void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out);
