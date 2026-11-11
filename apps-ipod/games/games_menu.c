@@ -35,7 +35,7 @@
 #include "events.h"
 #include "system/appevents.h"
 #include "games/games_menu.h"
-#include "screens/ask/ask.h"
+#include "screens/wiki/wiki.h"
 #include "games/ps1/ps1.h"
 #include "games/n64/n64.h"
 #include "games/psp/psp.h"
@@ -128,7 +128,7 @@ struct native_game
 
 static const struct native_game native_games[] = {
     { "PodCraft", "podcraft", podcraftbox, podcraft_screen, NULL },
-    { "Ask AI", "askai", NULL, ask_screen, NULL },
+    { "Wikipedia", "wikipedia", NULL, wiki_screen, NULL },
     { "DOOM", "doom", NULL, doom_screen, doom_cover_draw },
     { "Undertale", "undertale", NULL, undertale_screen, undertale_cover_draw },
 };
@@ -501,8 +501,8 @@ int games_screen(void)
     int ret = GO_TO_PREVIOUS;
 
 #ifdef SIMULATOR
-    if (getenv("ROCKBOX_ASK"))
-        return ask_screen();
+    if (getenv("ROCKBOX_WIKI"))
+        return wiki_screen();
 #endif
 
     push_current_activity(ACTIVITY_GAMES);
