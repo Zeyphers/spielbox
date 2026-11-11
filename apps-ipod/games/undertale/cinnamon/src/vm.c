@@ -11,6 +11,14 @@
 #include "stdio_compat.h"
 #include <stdlib.h>
 #include "string_compat.h"
+
+#ifdef SIMULATOR
+#define VM_SOFT(ctx, f) ((ctx)->softStats.f++)
+#define vmIntFast(ctx) (!(ctx)->intFastDisabled)
+#else
+#define VM_SOFT(ctx, f) ((void)0)
+#define vmIntFast(ctx) true
+#endif
 #include "math_compat.h"
 
 #include "stb_ds.h"
@@ -1631,9 +1639,18 @@ static void handleXor(VMContext* ctx, uint32_t instr) {
 
 static void handleNeg(VMContext* ctx, uint32_t instr) {
     RValue a = stackPop(ctx);
-    GMLReal result = -RValue_toReal(a);
+    GMLReal val = RValue_toReal(a);
+    int32_t i;
+
     RValue_free(&a);
-    stackPushTyped(ctx, RValue_makeReal(result), instrType1(instr));
+    VM_SOFT(ctx, real_arith);
+    /* Negating an integral int32 is exact; INT32_MIN has no positive form. */
+    if (vmIntFast(ctx) && VM_realToInt32(val, &i) && i != INT32_MIN) {
+        VM_SOFT(ctx, real_arith_int);
+        stackPushTyped(ctx, RValue_makeReal((GMLReal) (-i)), instrType1(instr));
+        return;
+    }
+    stackPushTyped(ctx, RValue_makeReal(-val), instrType1(instr));
 }
 
 static void handleNot(VMContext* ctx, uint32_t instr) {
@@ -3102,6 +3119,26 @@ static RValue executeLoop(VMContext* ctx) {
                         // slotA->real and slotA->int32 share storage.
                         GMLReal aVal = (aType == RVALUE_INT32) ? (GMLReal) slotA->int32 : slotA->real;
                         GMLReal bVal = (bType == RVALUE_INT32) ? (GMLReal) slotB->int32 : slotB->real;
+                        int32_t ai, bi;
+                        int64_t sum;
+
+                        VM_SOFT(ctx, real_arith);
+                        /* Both operands are exact float integers and the
+                         * exact sum fits int32. The float add and the
+                         * int32-to-float conversion round the same exact
+                         * value once, so both produce the same float. */
+                        if (vmIntFast(ctx) && VM_realToInt32(aVal, &ai) &&
+                            VM_realToInt32(bVal, &bi)) {
+                            sum = (int64_t) ai + (int64_t) bi;
+                            if (sum >= INT32_MIN && sum <= INT32_MAX) {
+                                slotA->real = (GMLReal) (int32_t) sum;
+                                slotA->type = RVALUE_REAL;
+                                VM_SOFT(ctx, real_arith_int);
+                                slotA->gmlStackType = instrType2(instr);
+                                ctx->stack.top--;
+                                break;
+                            }
+                        }
                         slotA->real = aVal + bVal;
                         slotA->type = RVALUE_REAL;
                     }
@@ -3139,6 +3176,25 @@ static RValue executeLoop(VMContext* ctx) {
                     } else {
                         GMLReal aVal = (aType == RVALUE_INT32) ? (GMLReal) slotA->int32 : slotA->real;
                         GMLReal bVal = (bType == RVALUE_INT32) ? (GMLReal) slotB->int32 : slotB->real;
+                        int32_t ai, bi;
+                        int64_t diff;
+
+                        VM_SOFT(ctx, real_arith);
+                        /* Same rule as addition: the float subtract and the
+                         * int32-to-float conversion round the same exact
+                         * difference once. */
+                        if (vmIntFast(ctx) && VM_realToInt32(aVal, &ai) &&
+                            VM_realToInt32(bVal, &bi)) {
+                            diff = (int64_t) ai - (int64_t) bi;
+                            if (diff >= INT32_MIN && diff <= INT32_MAX) {
+                                slotA->real = (GMLReal) (int32_t) diff;
+                                slotA->type = RVALUE_REAL;
+                                VM_SOFT(ctx, real_arith_int);
+                                slotA->gmlStackType = instrType2(instr);
+                                ctx->stack.top--;
+                                break;
+                            }
+                        }
                         slotA->real = aVal - bVal;
                         slotA->type = RVALUE_REAL;
                     }
@@ -3172,6 +3228,24 @@ static RValue executeLoop(VMContext* ctx) {
                     } else {
                         GMLReal aVal = (aType == RVALUE_INT32) ? (GMLReal) slotA->int32 : slotA->real;
                         GMLReal bVal = (bType == RVALUE_INT32) ? (GMLReal) slotB->int32 : slotB->real;
+                        int32_t ai, bi;
+                        int64_t product;
+
+                        VM_SOFT(ctx, real_arith);
+                        /* The float multiply and the int32-to-float
+                         * conversion round the same exact product once. */
+                        if (vmIntFast(ctx) && VM_realToInt32(aVal, &ai) &&
+                            VM_realToInt32(bVal, &bi)) {
+                            product = (int64_t) ai * (int64_t) bi;
+                            if (product >= INT32_MIN && product <= INT32_MAX) {
+                                slotA->real = (GMLReal) (int32_t) product;
+                                slotA->type = RVALUE_REAL;
+                                VM_SOFT(ctx, real_arith_int);
+                                slotA->gmlStackType = instrType2(instr);
+                                ctx->stack.top--;
+                                break;
+                            }
+                        }
                         slotA->real = aVal * bVal;
                         slotA->type = RVALUE_REAL;
                     }
@@ -3219,6 +3293,9 @@ static RValue executeLoop(VMContext* ctx) {
                 uint8_t dstType = instrType2(instr);
                 uint8_t convKey = (uint8_t) ((dstType << 4) | srcType);
                 RValue* top = &ctx->stack.slots[ctx->stack.top - 1];
+
+                if (convKey == 0x25 || convKey == 0x02)
+                    VM_SOFT(ctx, real_conv);
                 bool fastHit = false;
 
                 // Inline fast paths for the four conversions that account for ~93% of all Conv opcodes in real workloads
@@ -3299,7 +3376,43 @@ static RValue executeLoop(VMContext* ctx) {
                     slotA->gmlStackType = GML_TYPE_BOOL;
                     ctx->stack.top--;
                 } else {
-                    handleCmp(ctx, instr);
+                    uint8_t ta = slotA->type;
+                    uint8_t tb = slotB->type;
+                    GMLReal aVal = (ta == RVALUE_INT32) ? (GMLReal) slotA->int32 :
+                                   (ta == RVALUE_REAL ? slotA->real : 0.0);
+                    GMLReal bVal = (tb == RVALUE_INT32) ? (GMLReal) slotB->int32 :
+                                   (tb == RVALUE_REAL ? slotB->real : 0.0);
+                    int32_t ai, bi;
+                    bool fast = false;
+
+                    VM_SOFT(ctx, real_cmp);
+                    /* Integral floats represent their values exactly, so
+                     * comparing the int32 values gives the same answer; no
+                     * rounding is involved. */
+                    if (vmIntFast(ctx) &&
+                        (ta == RVALUE_INT32 || ta == RVALUE_REAL) &&
+                        (tb == RVALUE_INT32 || tb == RVALUE_REAL) &&
+                        VM_realToInt32(aVal, &ai) &&
+                        VM_realToInt32(bVal, &bi)) {
+                        bool result;
+
+                        switch (instrCmpKind(instr)) {
+                            case CMP_LT:  result = bi > ai;  break;
+                            case CMP_LTE: result = bi >= ai; break;
+                            case CMP_EQ:  result = ai == bi; break;
+                            case CMP_NEQ: result = ai != bi; break;
+                            case CMP_GTE: result = ai >= bi; break;
+                            case CMP_GT:  result = ai > bi;  break;
+                            default:      result = false;    break;
+                        }
+                        slotA->int32 = result ? 1 : 0;
+                        slotA->type = RVALUE_BOOL;
+                        slotA->gmlStackType = GML_TYPE_BOOL;
+                        ctx->stack.top--;
+                        VM_SOFT(ctx, real_cmp_int);
+                        fast = true;
+                    }
+                    if (!fast) handleCmp(ctx, instr);
                 }
 #ifndef ENABLE_VM_TRACING
                 // A comparison is almost always consumed by the branch right
@@ -3521,6 +3634,9 @@ VMContext* VM_create(DataWin* dataWin) {
     ctx->currentEventType = -1;
     ctx->currentEventSubtype = -1;
     ctx->currentEventObjectIndex = -1;
+#ifdef SIMULATOR
+    ctx->intFastDisabled = getenv("UNDERTALE_NO_INT_FAST") != nullptr;
+#endif
 
     ctx->profiler = nullptr; // lazily allocated by Profiler_setEnabled(&ctx->profiler, true)
 

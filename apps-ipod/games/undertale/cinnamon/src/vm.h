@@ -167,6 +167,25 @@ typedef struct {
     RValue slots[VM_STACK_SIZE];
 } VMStack;
 
+/* True when v is an integer that fits int32 and is not negative zero. The
+ * int32 converts back to the very same GMLReal, so integer arithmetic on it
+ * reproduces the float result exactly. */
+static inline bool VM_realToInt32(GMLReal v, int32_t* out) {
+    /* Written as a positive range test so NaN, infinity and out-of-range
+     * values all fail before the int32 conversion. */
+    if (!(v >= -2147483648.0 && v <= 2147483647.0)) return false;
+    if ((GMLReal) (int32_t) v != v) return false;
+    if (v == 0.0 && __builtin_signbit(v)) return false;
+    *out = (int32_t) v;
+    return true;
+}
+
+#ifdef SIMULATOR
+#define VM_SOFT_PTR(ctx, f) ((ctx)->softStats.f++)
+#else
+#define VM_SOFT_PTR(ctx, f) ((void)0)
+#endif
+
 // Forward declarations
 struct Runner;
 #ifndef VM_CONTEXT_DEFINED
@@ -297,6 +316,18 @@ struct VMContext {
     uint64_t* opcodeRValueTypeCounts;
 #endif
 
+    /* Soft-float work: how much real (GMLReal) arithmetic each frame does and
+     * how much the integral fast paths took. Always present so every
+     * translation unit agrees on the struct layout; only the simulator
+     * increments and prints it. */
+    struct {
+        uint64_t real_arith, real_arith_int;
+        uint64_t real_cmp, real_cmp_int;
+        uint64_t real_conv;
+        uint64_t libm_calls;
+        uint64_t bbox_calls, bbox_int, bbox_rotated;
+    } softStats;
+    bool intFastDisabled;
     // Stack at the end because it is a big chunky boi (we don't want it pushing fields around)
     VMStack stack;
 };

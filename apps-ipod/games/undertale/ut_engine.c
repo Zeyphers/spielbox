@@ -295,6 +295,25 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                (unsigned)(s_sect_us[T_RASTER] / div),
                (unsigned)(s_sect_us[T_PRESENT] / div),
                (unsigned)(s_sect_us[T_ROOM] / div));
+#ifdef SIMULATOR
+        if (s_runner && s_runner->vmContext)
+        {
+            VMContext* v = s_runner->vmContext;
+
+            ut_log("UNDERTALE: vm/frame real arith %u (%u int), cmp %u "
+                   "(%u int), conv %u, libm %u, bbox %u (%u int, %u rot)\n",
+                   (unsigned)(v->softStats.real_arith / div),
+                   (unsigned)(v->softStats.real_arith_int / div),
+                   (unsigned)(v->softStats.real_cmp / div),
+                   (unsigned)(v->softStats.real_cmp_int / div),
+                   (unsigned)(v->softStats.real_conv / div),
+                   (unsigned)(v->softStats.libm_calls / div),
+                   (unsigned)(v->softStats.bbox_calls / div),
+                   (unsigned)(v->softStats.bbox_int / div),
+                   (unsigned)(v->softStats.bbox_rotated / div));
+            memset(&v->softStats, 0, sizeof(v->softStats));
+        }
+#endif
         {
             char line[256] = "";
             int len = 0;

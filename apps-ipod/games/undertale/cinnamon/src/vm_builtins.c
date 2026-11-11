@@ -1970,29 +1970,62 @@ static RValue builtin_string(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t 
 }
 
 static RValue builtin_floor(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    GMLReal v;
+    int32_t i;
+
     if (1 > argCount) return RValue_makeReal(0.0);
-    return RValue_makeReal(GMLReal_floor(RValue_toReal(args[0])));
+    v = RValue_toReal(args[0]);
+    /* The floor of an integral value is that value; its int32 converts back
+     * to the same GMLReal. */
+    if (VM_realToInt32(v, &i)) return RValue_makeReal((GMLReal) i);
+    VM_SOFT_PTR(ctx, libm_calls);
+    return RValue_makeReal(GMLReal_floor(v));
 }
 
 static RValue builtin_ceil(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    GMLReal v;
+    int32_t i;
+
     if (1 > argCount) return RValue_makeReal(0.0);
-    return RValue_makeReal(GMLReal_ceil(RValue_toReal(args[0])));
+    v = RValue_toReal(args[0]);
+    if (VM_realToInt32(v, &i)) return RValue_makeReal((GMLReal) i);
+    VM_SOFT_PTR(ctx, libm_calls);
+    return RValue_makeReal(GMLReal_ceil(v));
 }
 
 static RValue builtin_round(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    GMLReal v;
+    int32_t i;
+
     if (1 > argCount) return RValue_makeReal(0.0);
-    return RValue_makeReal(GMLReal_bankersRound(RValue_toReal(args[0])));
+    v = RValue_toReal(args[0]);
+    /* Banker's rounding of an integral value is the value itself. */
+    if (VM_realToInt32(v, &i)) return RValue_makeReal((GMLReal) i);
+    VM_SOFT_PTR(ctx, libm_calls);
+    return RValue_makeReal(GMLReal_bankersRound(v));
 }
 
 static RValue builtin_abs(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
+    GMLReal v;
+    int32_t i;
+
     if (1 > argCount) return RValue_makeReal(0.0);
-    return RValue_makeReal(GMLReal_fabs(RValue_toReal(args[0])));
+    v = RValue_toReal(args[0]);
+    if (VM_realToInt32(v, &i) && i != INT32_MIN)
+        return RValue_makeReal((GMLReal) (i < 0 ? -i : i));
+    VM_SOFT_PTR(ctx, libm_calls);
+    return RValue_makeReal(GMLReal_fabs(v));
 }
 
 static RValue builtin_frac(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     if (1 > argCount) return RValue_makeReal(0.0);
     GMLReal val = RValue_toReal(args[0]);
-    GMLReal truncated = (val >= 0.0) ? GMLReal_floor(val) : GMLReal_ceil(val);
+    GMLReal truncated;
+    int32_t i;
+
+    if (VM_realToInt32(val, &i)) return RValue_makeReal(0.0);
+    VM_SOFT_PTR(ctx, libm_calls);
+    truncated = (val >= 0.0) ? GMLReal_floor(val) : GMLReal_ceil(val);
     return RValue_makeReal(val - truncated);
 }
 
