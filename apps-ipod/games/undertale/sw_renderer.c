@@ -3769,6 +3769,8 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
     Matrix4f transform;
     if (!straight)
         Matrix4f_setTransform2D(&transform, x, y, sx, sy, angleRad);
+    else
+        Matrix4f_identity(&transform);
 
     float cursorY = valignOffset - (float) font->ascenderOffset;
     int32_t lineStart = 0;

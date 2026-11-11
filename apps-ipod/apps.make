@@ -105,6 +105,14 @@ UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
 UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) -MMD -MP \
     -include $(UT_DIR)/ut_cinnamon_compat.h
 
+# The interpreter, runner and renderer are the game's hot paths, built for
+# speed rather than the firmware's -Os. The rest of the engine (the large
+# builtins file above all) stays -Os: -O2 on everything costs about 350 KB of
+# the game heap.
+UT_HOT_OBJS := $(addprefix $(UT_OBJ_DIR)/cin/src/, vm.o runner.o instance.o) \
+    $(addprefix $(UT_OBJ_DIR)/pod/, sw_renderer.o ut_fastpath.o)
+$(UT_HOT_OBJS): UT_SPEED := -O2
+
 # The decoder is imported and builds with warnings off. config.h supplies
 # CPU_ARM on the players so its ARM assembly is used, and the compat guard stops
 # the forced include above from declaring FILE as void there.
@@ -138,11 +146,11 @@ UT_KEEP_FLAGS := $(foreach s,$(UT_KEEP),--keep-global-symbol=$(UT_SYM_PREFIX)$(s
 
 $(UT_OBJ_DIR)/cin/%.o: $(UT_CIN)/%.c
 	$(SILENT)mkdir -p $(dir $@)
-	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -w -c $< -o $@
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) $(UT_SPEED) -w -c $< -o $@
 
 $(UT_OBJ_DIR)/pod/%.o: $(UT_DIR)/%.c
 	$(SILENT)mkdir -p $(dir $@)
-	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -c $< -o $@
+	$(SILENT)$(CC) $(UT_COMMON_FLAGS) $(UT_SPEED) -c $< -o $@
 
 # ut_audio.c names the fixed-point Vorbis API, whose headers sit with the
 # decoder and whose Rockbox dependencies are answered by the shim directory.
