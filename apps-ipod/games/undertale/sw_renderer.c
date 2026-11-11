@@ -75,6 +75,14 @@ typedef struct {
     SWTarget target;
 } SWSurface;
 
+/* A speech bubble drawn this frame: its rect as the game placed it and the
+ * top-left of its doubled copy, all in room coordinates. */
+#define SW_MAX_BUBBLES 4
+typedef struct {
+    float x0, y0, x1, y1;
+    float left, top;
+} SWBubble;
+
 typedef struct {
     uint8_t alpha;
     bool white;
@@ -203,6 +211,12 @@ typedef struct SWRenderer {
     bool tileCacheBuildTried;
     bool tileCacheBusy;
     bool tileCacheOverride;
+    /* Battle speech bubbles: which texture items are bubble sprites, and the
+     * bubble drawn this frame (logical rect and anchor). */
+    uint8_t* bubbleTpags;
+    bool bubbleTpagsBuilt;
+    int32_t bubbleCount;
+    SWBubble bubbles[SW_MAX_BUBBLES];
     SWTarget tileCacheTarget;
 
     char cacheDir[SW_TXTR_CACHE_DIR_BYTES];
@@ -2607,6 +2621,44 @@ static void swSpriteTransform(float x, float y, float xscale, float yscale,
     *oy = y + s * lx * xscale + c * ly * yscale;
 }
 
+/* Battle screens are laid out at 640x480 and shown at half size, where the
+ * enemies' speech-bubble text is about six pixels tall and unreadable. A
+ * bubble is drawn at double size instead, and text that starts inside it
+ * likewise, so the text shows at the font's own pixels. The doubled bubble
+ * keeps its bottom edge, so it grows away from the battle box, and its left
+ * edge, moving right past an earlier bubble and left to stay on screen. */
+static bool swIsBubble(SWRenderer* r, DataWin* dw, int32_t tpagIndex) {
+    if (!r->bubbleTpagsBuilt) {
+        r->bubbleTpagsBuilt = true;
+#ifdef SIMULATOR
+        /* Test switch: the game's own bubble sizes, for exact comparisons. */
+        if (getenv("UNDERTALE_GAME_BUBBLES") != NULL) return false;
+#endif
+        r->bubbleTpags = (uint8_t*) calloc(dw->tpag.count > 0 ? dw->tpag.count : 1, 1);
+        if (r->bubbleTpags == nullptr) {
+            ut_heap_clear_oom();
+            return false;
+        }
+        for (uint32_t i = 0; i < dw->sprt.count; i++) {
+            Sprite* sp = &dw->sprt.sprites[i];
+            if (sp->name == nullptr || strncmp(sp->name, "spr_blcon", 9) != 0)
+                continue;
+            for (uint32_t f = 0; f < sp->textureCount; f++) {
+                int32_t t = sp->tpagIndices[f];
+                if (t >= 0 && (uint32_t) t < dw->tpag.count) r->bubbleTpags[t] = 1;
+            }
+        }
+    }
+    return r->bubbleTpags != nullptr && tpagIndex >= 0 &&
+           (uint32_t) tpagIndex < dw->tpag.count && r->bubbleTpags[tpagIndex];
+}
+
+static bool swHalfScale(const SWRenderer* r) {
+    const Matrix4f* m = &r->drawTransform;
+    return swAbsf(m->m[0] - 0.5f) < 1e-4f && swAbsf(m->m[5] - 0.5f) < 1e-4f &&
+           swAbsf(m->m[1]) < 1e-4f && swAbsf(m->m[4]) < 1e-4f;
+}
+
 static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y,
                          float originX, float originY, float xscale, float yscale,
                          float angleDeg, uint32_t color, float alpha) {
@@ -2625,6 +2677,54 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
     float ly0 = (float) tpag->targetY - originY;
     float lx1 = lx0 + targetW;
     float ly1 = ly0 + targetH;
+
+    if (angleDeg == 0.0f && xscale > 0.0f && yscale > 0.0f &&
+        swHalfScale(r) && swIsBubble(r, renderer->dataWin, tpagIndex)) {
+        const Matrix4f* m = &r->drawTransform;
+        SWTarget* t = swCurrentTargetInfo(r);
+        float screenR = t != nullptr ? ((float) t->w - m->m[12]) / m->m[0] : 640.0f;
+        float screenL = -m->m[12] / m->m[0];
+        float screenT = -m->m[13] / m->m[5];
+        SWBubble b;
+        float w, h;
+
+        b.x0 = x + lx0 * xscale;
+        b.y0 = y + ly0 * yscale;
+        b.x1 = x + lx1 * xscale;
+        b.y1 = y + ly1 * yscale;
+        w = 2.0f * (b.x1 - b.x0);
+        h = 2.0f * (b.y1 - b.y0);
+        b.top = b.y1 - h;
+        if (b.top < screenT) b.top = screenT;
+        b.left = b.x0;
+        for (int32_t i = 0; i < r->bubbleCount; i++) {
+            const SWBubble* o = &r->bubbles[i];
+            float ow = 2.0f * (o->x1 - o->x0), oh = 2.0f * (o->y1 - o->y0);
+            if (b.left < o->left + ow && o->left < b.left + w &&
+                b.top < o->top + oh && o->top < b.top + h)
+                b.left = o->left + ow;
+        }
+        if (b.left + w > screenR) b.left = screenR - w;
+        if (b.left < screenL) b.left = screenL;
+        /* No room for it: a bubble covering half of another would mix their
+         * text, so it stays at the game's size. */
+        bool fits = r->bubbleCount < SW_MAX_BUBBLES;
+        for (int32_t i = 0; fits && i < r->bubbleCount; i++) {
+            const SWBubble* o = &r->bubbles[i];
+            float ow = 2.0f * (o->x1 - o->x0), oh = 2.0f * (o->y1 - o->y0);
+            float ox = (b.left + w < o->left + ow ? b.left + w : o->left + ow) -
+                       (b.left > o->left ? b.left : o->left);
+            if (ox > 0.5f * w && b.top < o->top + oh && o->top < b.top + h)
+                fits = false;
+        }
+        if (fits) {
+            r->bubbles[r->bubbleCount++] = b;
+            xscale *= 2.0f;
+            yscale *= 2.0f;
+            x = b.left - lx0 * xscale;
+            y = b.top - ly0 * yscale;
+        }
+    }
 
     // All four corners share the rotation, so take the trigonometry once.
     float c = 1.0f;
@@ -3802,6 +3902,19 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
     int32_t fontIndex = renderer->drawFont;
     if (0 > fontIndex || dw->font.count <= (uint32_t) fontIndex) return;
 
+    if (r->bubbleCount > 0 && swHalfScale(r)) {
+        for (int32_t i = r->bubbleCount - 1; i >= 0; i--) {
+            const SWBubble* b = &r->bubbles[i];
+            if (x >= b->x0 && x < b->x1 && y >= b->y0 && y < b->y1) {
+                x = b->left + 2.0f * (x - b->x0);
+                y = b->top + 2.0f * (y - b->y0);
+                xscale *= 2.0f;
+                yscale *= 2.0f;
+                break;
+            }
+        }
+    }
+
     Font* font = &dw->font.fonts[fontIndex];
     SWFontState fontState;
     if (!swResolveFontState(r, font, &fontState)) return;
@@ -4882,6 +4995,7 @@ static void swDestroy(Renderer* renderer) {
     swTileCacheReset(&r->tileCache);
     free(r->host.rgb);
     free(r->host.alpha);
+    free(r->bubbleTpags);
     free(r);
 }
 
@@ -5010,6 +5124,7 @@ void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
     if (!r || !r->host.rgb) return;
     r->hostClearColor = swRGB565FromBGR(color);
     r->hostClearPending = true;
+    r->bubbleCount = 0;
 }
 
 void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out) {
