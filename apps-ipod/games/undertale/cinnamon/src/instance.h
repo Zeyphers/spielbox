@@ -61,8 +61,7 @@ struct Instance {
     float friction;
     float gravity, gravityDirection;
     /* speed and direction lag hspeed/vspeed; Instance_syncSpeed fixes them.
-     * Only gravity sets it, and only with hspeed nonzero, so they depend on
-     * hspeed/vspeed alone. */
+     * Set only with hspeed nonzero, so they depend on hspeed/vspeed alone. */
     bool speedStale;
 
     // Path following state
@@ -124,6 +123,12 @@ void Instance_computeSpeedFromComponents(Instance* inst);
  * the motion step. */
 static inline void Instance_syncSpeed(Instance* inst) {
     if (inst->speedStale) Instance_computeSpeedFromComponents(inst);
+}
+/* After hspeed or vspeed is set (synced first): with hspeed nonzero, speed
+ * and direction depend on hspeed/vspeed alone and are left until read. */
+static inline void Instance_componentsSet(Instance* inst) {
+    if (inst->hspeed != 0.0f) inst->speedStale = true;
+    else Instance_computeSpeedFromComponents(inst);
 }
 // Recompute hspeed/vspeed from speed/direction (called when speed or direction is set)
 void Instance_computeComponentsFromSpeed(Instance* inst);

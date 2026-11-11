@@ -1507,13 +1507,13 @@ void VMBuiltins_setVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId
             if (inst == nullptr) break;
             Instance_syncSpeed(inst);
             inst->hspeed = (float) RValue_toReal(val);
-            Instance_computeSpeedFromComponents(inst);
+            Instance_componentsSet(inst);
             return;
         case BUILTIN_VAR_VSPEED:
             if (inst == nullptr) break;
             Instance_syncSpeed(inst);
             inst->vspeed = (float) RValue_toReal(val);
-            Instance_computeSpeedFromComponents(inst);
+            Instance_componentsSet(inst);
             return;
         case BUILTIN_VAR_FRICTION:
             if (inst == nullptr) break;
@@ -9024,12 +9024,13 @@ static RValue builtin_action_set_hspeed(VMContext* ctx, MAYBE_UNUSED RValue* arg
 
     if (ctx->currentInstance != nullptr) {
         Instance* inst = ctx->currentInstance;
+        Instance_syncSpeed(inst);
         if (ctx->actionRelativeFlag) {
             inst->hspeed += (float) val;
         } else {
             inst->hspeed = (float) val;
         }
-        Instance_computeSpeedFromComponents(inst);
+        Instance_componentsSet(inst);
     }
     return RValue_makeUndefined();
 }
@@ -9039,12 +9040,13 @@ static RValue builtin_action_set_vspeed(VMContext* ctx, MAYBE_UNUSED RValue* arg
 
     if (ctx->currentInstance != nullptr) {
         Instance* inst = ctx->currentInstance;
+        Instance_syncSpeed(inst);
         if (ctx->actionRelativeFlag) {
             inst->vspeed += (float) val;
         } else {
             inst->vspeed = (float) val;
         }
-        Instance_computeSpeedFromComponents(inst);
+        Instance_componentsSet(inst);
     }
     return RValue_makeUndefined();
 }

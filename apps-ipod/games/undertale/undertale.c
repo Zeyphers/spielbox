@@ -231,6 +231,63 @@ static void draw_fps(void)
     lcd_putsxy(2, LCD_HEIGHT - 10, text);
 }
 
+#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
+/* Looks for the LCD panel's tearing-effect line, which pulses once per
+ * panel refresh: samples every GPIO port and the LCD interface status for
+ * 200 ms and logs each bit that toggles at a refresh-like rate, with its
+ * duty cycle. Also logs how long a full-screen update takes. */
+#define UT_PROBE_REGS (GPIO_N_GROUPS + 1)
+static void ut_probe_vsync(void)
+{
+    static uint16_t edges[UT_PROBE_REGS][32];
+    static uint32_t high[UT_PROBE_REGS][32];
+    uint32_t last[UT_PROBE_REGS];
+    uint32_t start, t0, samples = 0;
+    int i, b;
+
+    t0 = USEC_TIMER;
+    lcd_update();
+    lcd_update();
+    ut_log("UNDERTALE: two full LCD updates took %u us\n",
+           (unsigned)(USEC_TIMER - t0));
+    sleep(HZ / 10);
+
+    memset(edges, 0, sizeof(edges));
+    memset(high, 0, sizeof(high));
+    for (i = 0; i < GPIO_N_GROUPS; i++)
+        last[i] = PDAT(i);
+    last[GPIO_N_GROUPS] = LCD_STATUS;
+    start = USEC_TIMER;
+    while (USEC_TIMER - start < 200000)
+    {
+        for (i = 0; i < UT_PROBE_REGS; i++)
+        {
+            uint32_t v = i < GPIO_N_GROUPS ? PDAT(i) : LCD_STATUS;
+            uint32_t d = v ^ last[i];
+
+            last[i] = v;
+            for (b = 0; d >> b; b++)
+                if ((d >> b) & 1)
+                    edges[i][b]++;
+            for (b = 0; v >> b; b++)
+                if ((v >> b) & 1)
+                    high[i][b]++;
+        }
+        samples++;
+    }
+    ut_log("UNDERTALE: vsync probe %u samples in 200 ms\n",
+           (unsigned)samples);
+    for (i = 0; i < UT_PROBE_REGS; i++)
+        for (b = 0; b < 32; b++)
+            if (edges[i][b] >= 4)
+                ut_log("UNDERTALE: vsync probe %s%d bit %d: %u edges, "
+                       "high %u%%\n", i < GPIO_N_GROUPS ? "P" : "LCD_STATUS",
+                       i < GPIO_N_GROUPS ? i : 0, b,
+                       (unsigned)edges[i][b],
+                       (unsigned)(high[i][b] * 100u / samples));
+}
+#endif
+
 void ut_present_frame(const uint16_t *fb, int w, int h)
 {
     int y;
@@ -500,6 +557,9 @@ int undertale_screen(void)
     mkdir(UT_SAVE_DIR);
     splash(0, "Loading Undertale...");
     ut_log("UNDERTALE: splash shown\n");
+#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
+    ut_probe_vsync();
+#endif
 
     if (!pool_take())
     {
