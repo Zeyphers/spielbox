@@ -1477,6 +1477,87 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
     uint8_t* dstAlpha = t->alpha;
     const uint16_t* srcRgb = tex->rgb;
 
+    /* One texel stretched over the whole rect, as a room-change fade is:
+     * every pixel blends the same source, so each channel's result depends
+     * only on the destination and comes from a table built once. The
+     * arithmetic is the loops' below. */
+    if (ix1 > ix0 && iy1 > iy0) {
+        int32_t tx0 = uStart >> 16;
+        int32_t tx1 = (uStart + (ix1 - ix0 - 1) * uStep) >> 16;
+        int32_t ty0 = v >> 16;
+        int32_t ty1 = (v + (iy1 - iy0 - 1) * vStep) >> 16;
+
+        if (tx0 < 0) tx0 = 0; else if (tx0 >= texW) tx0 = texW - 1;
+        if (tx1 < 0) tx1 = 0; else if (tx1 >= texW) tx1 = texW - 1;
+        if (ty0 < 0) ty0 = 0; else if (ty0 >= texH) ty0 = texH - 1;
+        if (ty1 < 0) ty1 = 0; else if (ty1 >= texH) ty1 = texH - 1;
+        if (tx0 == tx1 && ty0 == ty1 && (ix1 - ix0) * (iy1 - iy0) >= 256) {
+            int32_t srcIdx = ty0 * texW + tx0;
+            uint16_t s = srcRgb[srcIdx];
+            uint32_t a;
+
+            if (tex->alpha) {
+                uint32_t ta = tex->alpha[srcIdx];
+                a = drawA == 255 ? ta : swDiv255(ta * drawA);
+            } else if (tex->mask &&
+                       !(tex->mask[srcIdx >> 3] & (1u << (srcIdx & 7)))) {
+                a = 0;
+            } else {
+                a = drawA;
+            }
+            if (a == 0) return;
+            if (a == 255) {
+                for (int32_t y = iy0; y < iy1; y++) {
+                    swFillRGB565Row(dstRgb + y * dstW + ix0,
+                                    (size_t) (ix1 - ix0), s);
+                    if (dstAlpha)
+                        memset(dstAlpha + y * dstW + ix0, 255,
+                               (size_t) (ix1 - ix0));
+                }
+                return;
+            }
+            {
+                uint32_t invA = 255u - a;
+                uint16_t lr[32], lg[64], lb[32];
+                uint8_t la[256];
+
+                for (int32_t d = 0; d < 32; d++) {
+                    lr[d] = (uint16_t) (swDiv255(((s >> 11) & 31) * a +
+                                                 (uint32_t) d * invA) << 11);
+                    lb[d] = (uint16_t) swDiv255((s & 31) * a +
+                                                (uint32_t) d * invA);
+                }
+                for (int32_t d = 0; d < 64; d++)
+                    lg[d] = (uint16_t) (swDiv255(((s >> 5) & 63) * a +
+                                                 (uint32_t) d * invA) << 5);
+                if (dstAlpha) {
+                    for (int32_t d = 0; d < 256; d++) {
+                        int32_t oa = (int32_t) a +
+                                     (int32_t) swDiv255((uint32_t) d * invA);
+                        la[d] = (uint8_t) (oa > 255 ? 255 : oa);
+                    }
+                }
+                for (int32_t y = iy0; y < iy1; y++) {
+                    uint16_t* dst = dstRgb + y * dstW + ix0;
+                    uint16_t* end = dst + (ix1 - ix0);
+
+                    for (; dst < end; dst++) {
+                        uint16_t d = *dst;
+                        *dst = lr[(d >> 11) & 31] | lg[(d >> 5) & 63] |
+                               lb[d & 31];
+                    }
+                    if (dstAlpha) {
+                        uint8_t* da = dstAlpha + y * dstW + ix0;
+                        uint8_t* daEnd = da + (ix1 - ix0);
+
+                        for (; da < daEnd; da++) *da = la[*da];
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     if (tex->alpha) {
         const uint8_t* srcAlpha = tex->alpha;
         /* u is linear along a row, so when its first and last samples lie
