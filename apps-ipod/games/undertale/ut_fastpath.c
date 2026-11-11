@@ -27,6 +27,9 @@
 
 static bool s_enabled;
 static int32_t s_code_index = -1;
+#ifdef SIMULATOR
+static bool s_disabled;
+#endif
 
 static int32_t s_var_originalstring = -1;
 static int32_t s_var_stringpos = -1;
@@ -989,6 +992,15 @@ void ut_fastpath_init(VMContext *ctx)
     s_enabled = false;
     s_code_index = -1;
     s_shadow = false;
+#ifdef SIMULATOR
+    {
+        const char *off = getenv("UNDERTALE_NO_FASTPATH");
+
+        s_disabled = off && *off && *off != '0';
+        if (s_disabled)
+            ut_log("UNDERTALE: fastpath disabled\n");
+    }
+#endif
     if (ctx == NULL || ctx->dataWin == NULL)
         return;
     if (ctx->dataWin->gen8.wadVersion != 16)
@@ -1052,6 +1064,10 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
 {
     struct fp_state st;
 
+#ifdef SIMULATOR
+    if (s_disabled)
+        return false;
+#endif
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))

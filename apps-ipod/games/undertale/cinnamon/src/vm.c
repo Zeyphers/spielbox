@@ -52,6 +52,30 @@ static char* formatStackContents(VMContext* ctx) {
 
 // Returns the native byte size of a GML data type on the runner's stack.
 // The Dup instruction (and several BC17+ BREAK sub-opcodes) encode byte counts, not slot counts.
+const char *ut_require_code;
+unsigned int ut_require_ip;
+
+#ifdef SIMULATOR
+static int s_fusion_checked;
+static bool s_fusion_disabled;
+
+static bool vmFusionDisabled(void)
+{
+    if (!s_fusion_checked)
+    {
+        const char *noFusion = getenv("UNDERTALE_NO_FUSION");
+
+        s_fusion_disabled = noFusion && *noFusion && *noFusion != '0';
+        s_fusion_checked = 1;
+    }
+    return s_fusion_disabled;
+}
+
+#define VM_FUSION_ENABLED() (!vmFusionDisabled())
+#else
+#define VM_FUSION_ENABLED() true
+#endif
+
 static int gmlTypeNativeSize(uint8_t gmlType) {
     switch (gmlType) {
         case GML_TYPE_DOUBLE:   return 8;
@@ -2915,6 +2939,7 @@ static RValue executeLoop(VMContext* ctx) {
 #endif
         uint32_t instrAddr = ip;
         uint32_t instr = BinaryUtils_readUint32Aligned(bytecodeBase + ip);
+        ut_require_ip = instrAddr;
         ip += 4;
 
         // extraData pointer (may not be used depending on opcode)
@@ -3418,7 +3443,7 @@ static RValue executeLoop(VMContext* ctx) {
 #ifndef ENABLE_VM_TRACING
                 // A comparison is almost always consumed by the branch right
                 // after it. Take the branch here so BF needs no dispatch.
-                if (codeEnd >= ip + 4) {
+                if (VM_FUSION_ENABLED() && codeEnd >= ip + 4) {
                     uint32_t bfInstr = BinaryUtils_readUint32Aligned(bytecodeBase + ip);
                     if (instrOpcode(bfInstr) == OP_BF && !instrHasExtraData(bfInstr)) {
                         uint32_t bfAddr = ip;
@@ -3894,6 +3919,19 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     ctx->codeEnd = code->length;
     ctx->currentCodeName = code->name;
     ctx->currentCodeIndex = codeIndex;
+    ut_require_code = code->name;
+    ut_require_ip = 0;
+
+#ifdef SIMULATOR
+    {
+        const char *force = getenv("UNDERTALE_FORCE_ABORT");
+
+        if (force && *force && ctx->currentCodeName != NULL &&
+            (strcmp(force, "*") == 0 ||
+             strcmp(force, ctx->currentCodeName) == 0))
+            abort();
+    }
+#endif
 
     setCurrentCodeLocalsSlotMap(ctx);
 
@@ -3971,6 +4009,7 @@ RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t
     ctx->codeEnd = code->length;
     ctx->currentCodeName = code->name;
     ctx->currentCodeIndex = codeIndex;
+    ut_require_code = code->name;
 
     setCurrentCodeLocalsSlotMap(ctx);
 
@@ -4039,6 +4078,7 @@ RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t
     ctx->scriptArgCount = saved->savedScriptArgCount;
     ctx->currentCodeName = saved->savedCodeName;
     ctx->currentCodeIndex = saved->savedCurrentCodeIndex;
+    ut_require_code = ctx->currentCodeName;
     ctx->savearefBalance = saved->savedSavearefBalance;
     ctx->callStack = saved->parent;
     ctx->callDepth--;

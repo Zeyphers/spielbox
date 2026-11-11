@@ -44,10 +44,21 @@
 
 #define repeat(n, it) for (TYPEOF(n) it = 0; it < (n); ++it)
 
+/* The code entry and bytecode offset the VM last dispatched, so a
+ * require() failure names where the interpreted script went wrong. */
+extern const char *ut_require_code;
+extern unsigned int ut_require_ip;
+
+static inline void requireLogLocation(void) {
+    if (ut_require_code != 0)
+        logError("  in %s at offset 0x%X\n", ut_require_code, ut_require_ip);
+}
+
 #define require(condition) \
     do { \
         if (!(condition)) { \
         logError("Requirement failed at %s:%d\n", __FILE__, __LINE__); \
+        requireLogLocation(); \
         abort(); \
     } \
 } while (0)
@@ -56,6 +67,7 @@
     do { \
         if (!(condition)) { \
         logError("Requirement failed at %s:%d: %s\n", __FILE__, __LINE__, message); \
+        requireLogLocation(); \
         abort(); \
 	} \
 } while (0)
@@ -69,12 +81,14 @@ static inline void requireMessageFormatted(const char *file, int line, bool cond
     vLogError(fmt, args);
     va_end(args);
     logError("\n");
+    requireLogLocation();
     abort();
 }
 
 static inline void* requireNotNullFunction(void* ptr, const char* file, int line, const char* name) {
     if (!ptr) {
         logError("%s:%d: requireNotNull failed: '%s'\n", file, line, name);
+        requireLogLocation();
         abort();
     }
     return ptr;

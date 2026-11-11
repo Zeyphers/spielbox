@@ -709,6 +709,43 @@ static DataWin *ut_parse_data_win(const char *path)
     return DataWin_parse(path, options);
 }
 
+#ifdef SIMULATOR
+/* Sets GML globals from UNDERTALE_GLOBALS="name=value,..." before a step,
+ * so a bench can trigger an encounter (global.encounter) or pick a battle
+ * group (global.battlegroup) the way a scripted encounter does. */
+static void ut_apply_globals(Runner *runner)
+{
+    const char *spec = getenv("UNDERTALE_GLOBALS");
+    VMContext *gvm;
+    Instance *global;
+    char *copy;
+    char *save = NULL;
+    char *tok;
+
+    if (spec == NULL || *spec == '\0')
+        return;
+    gvm = runner->vmContext;
+    global = gvm->globalScopeInstance;
+    if (global == NULL)
+        return;
+    copy = strdup(spec);
+    if (copy == NULL)
+        return;
+    for (tok = strtok_r(copy, ",", &save); tok != NULL;
+         tok = strtok_r(NULL, ",", &save))
+    {
+        char *eq = strchr(tok, '=');
+
+        if (eq == NULL)
+            continue;
+        *eq++ = '\0';
+        Instance_setSelfVar(global, VM_getOrAllocateVarID(gvm, tok),
+                            RValue_makeReal((GMLReal) atoi(eq)));
+    }
+    free(copy);
+}
+#endif
+
 int ut_engine_run(const char *dir)
 {
     char path[256];
@@ -721,6 +758,7 @@ int ut_engine_run(const char *dir)
     Runner *volatile runner = NULL;
     char *game_argv[1] = { (char *)"undertale" };
     volatile int result = UT_ERR_LOAD;
+    volatile bool aborted = false;
     int speed = 30;
     volatile int skipped = 0;
     uint64_t next_frame;
@@ -744,6 +782,7 @@ int ut_engine_run(const char *dir)
     if (setjmp(s_abort) != 0)
     {
         ut_log("UNDERTALE: loader aborted\n");
+        aborted = true;
         goto cleanup;
     }
 
@@ -827,6 +866,8 @@ int ut_engine_run(const char *dir)
            runner->currentRoom ? runner->currentRoom->name : "(none)");
 
 #ifdef SIMULATOR
+    ut_apply_globals(runner);
+
     /* A bench can start directly in a named room instead of scripting its way
      * through the opening. The room transition runs the same code as walking
      * in, so the room's own Create and Room Start events still fire. */
@@ -986,6 +1027,9 @@ int ut_engine_run(const char *dir)
                     ? (int)runner->currentRoom->speed : 30;
         runner->deltaTime = 1000000.0 / (double)speed;
 
+#ifdef SIMULATOR
+        ut_apply_globals(runner);
+#endif
         Runner_step(runner);
         sect_end(T_STEP);
         audio->vtable->update(audio, (float)(runner->deltaTime / 1000000.0));
@@ -1148,6 +1192,19 @@ cleanup:
     }
 #endif
     s_abort_ready = 0;
+    if (aborted)
+    {
+        /* After a longjmp the engine's structures may be inconsistent, so
+         * they are not walked. The pool is discarded wholesale; stopping
+         * sound and releasing files is all a failed load owns. */
+        if (audio)
+            audio->vtable->destroy(audio);
+        if (fs)
+            ut_file_system_destroy(fs);
+        if (ut_heap_oom())
+            return UT_ERR_NO_MEMORY;
+        return result;
+    }
     if (runner)
     {
         if (audio)
