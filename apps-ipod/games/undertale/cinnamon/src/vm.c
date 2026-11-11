@@ -2073,7 +2073,16 @@ static void handleCall(VMContext* ctx, uint32_t instr, const uint8_t* extraData)
     // Fast path: cached builtin function pointer
     if (cache->builtin != nullptr) {
         BuiltinFunc builtin = (BuiltinFunc) cache->builtin;
+        uint32_t builtinStart = ut_usec();
         RValue result = builtin(ctx, args, argCount);
+        if (ctx->builtinUs == nullptr) {
+            ctx->builtinUs = (uint32_t *)safeCalloc(
+                ctx->dataWin->func.functionCount, sizeof(uint32_t));
+            ctx->builtinCalls = (uint32_t *)safeCalloc(
+                ctx->dataWin->func.functionCount, sizeof(uint32_t));
+        }
+        ctx->builtinUs[funcIndex] += ut_usec() - builtinStart;
+        ctx->builtinCalls[funcIndex]++;
         // Free arguments
         if (args != nullptr) {
             repeat(argCount, i) {
@@ -4089,43 +4098,56 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     return result;
 }
 
-/* Logs the costliest events since the last call, as microseconds and calls
- * per game frame, then resets the counts. */
-void VM_logEventProfile(VMContext* ctx, uint32_t frames) {
+/* Logs the six costliest entries of a profile as microseconds and calls per
+ * game frame, then resets it. */
+static void logTopProfile(VMContext* ctx, const char* label, uint32_t* us,
+                          uint32_t* calls, int32_t count, bool events,
+                          uint32_t frames) {
     enum { TOP = 6 };
     int32_t top[TOP];
     char line[400];
     int len;
 
-    if (ctx == nullptr || ctx->eventUs == nullptr || frames == 0) return;
     for (int32_t k = 0; TOP > k; k++) top[k] = -1;
-    for (int32_t i = 0; (int32_t) ctx->dataWin->code.count > i; i++) {
-        uint32_t us = ctx->eventUs[i];
-
-        if (us == 0) continue;
+    for (int32_t i = 0; count > i; i++) {
+        if (us[i] == 0) continue;
         for (int32_t k = 0; TOP > k; k++) {
-            if (top[k] < 0 || us > ctx->eventUs[top[k]]) {
+            if (top[k] < 0 || us[i] > us[top[k]]) {
                 for (int32_t j = TOP - 1; j > k; j--) top[j] = top[j - 1];
                 top[k] = i;
                 break;
             }
         }
     }
-    len = snprintf(line, sizeof(line), "UNDERTALE: events us/frame:");
+    len = snprintf(line, sizeof(line), "UNDERTALE: %s us/frame:", label);
     for (int32_t k = 0; TOP > k && top[k] >= 0; k++) {
-        const char* name = ctx->dataWin->code.entries[top[k]].name;
+        const char* name = events ? ctx->dataWin->code.entries[top[k]].name
+                                  : ctx->dataWin->func.functions[top[k]].name;
 
         if (name != nullptr && strncmp(name, "gml_Object_", 11) == 0)
             name += 11;
         len += snprintf(line + len, sizeof(line) - (size_t) len,
                         " %s %u (%u)", name != nullptr ? name : "?",
-                        (unsigned) (ctx->eventUs[top[k]] / frames),
-                        (unsigned) (ctx->eventCalls[top[k]] / frames));
+                        (unsigned) (us[top[k]] / frames),
+                        (unsigned) (calls[top[k]] / frames));
         if (len >= (int) sizeof(line)) break;
     }
     ut_log("%s\n", line);
-    memset(ctx->eventUs, 0, ctx->dataWin->code.count * sizeof(uint32_t));
-    memset(ctx->eventCalls, 0, ctx->dataWin->code.count * sizeof(uint32_t));
+    memset(us, 0, (size_t) count * sizeof(uint32_t));
+    memset(calls, 0, (size_t) count * sizeof(uint32_t));
+}
+
+/* Logs the costliest events and builtins since the last call, then resets
+ * the counts. */
+void VM_logEventProfile(VMContext* ctx, uint32_t frames) {
+    if (ctx == nullptr || frames == 0) return;
+    if (ctx->eventUs != nullptr)
+        logTopProfile(ctx, "events", ctx->eventUs, ctx->eventCalls,
+                      (int32_t) ctx->dataWin->code.count, true, frames);
+    if (ctx->builtinUs != nullptr)
+        logTopProfile(ctx, "builtins", ctx->builtinUs, ctx->builtinCalls,
+                      (int32_t) ctx->dataWin->func.functionCount, false,
+                      frames);
 }
 
 
@@ -4834,6 +4856,10 @@ void VM_free(VMContext* ctx) {
     ctx->profiler = nullptr;
     free(ctx->eventUs);
     free(ctx->eventCalls);
+    free(ctx->builtinUs);
+    free(ctx->builtinCalls);
+    ctx->builtinUs = nullptr;
+    ctx->builtinCalls = nullptr;
     ctx->eventUs = nullptr;
     ctx->eventCalls = nullptr;
 

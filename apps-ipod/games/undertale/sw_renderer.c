@@ -2355,6 +2355,7 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     if (y0 < r->clipY0) y0 = r->clipY0;
     if (x1 > r->clipX1) x1 = r->clipX1;
     if (y1 > r->clipY1) y1 = r->clipY1;
+    if (x1 <= x0 || y1 <= y0) return;
     r->stats.fill_calls++;
     r->stats.fill_pixels += (uint32_t)(x1 - x0) * (uint32_t)(y1 - y0);
 

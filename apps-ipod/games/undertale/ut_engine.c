@@ -826,6 +826,14 @@ int ut_engine_run(const char *dir)
     {
         const char *dump = getenv("UNDERTALE_DUMP_CODE");
 
+        if (getenv("UNDERTALE_LIST_ROOMS"))
+        {
+            for (uint32_t i = 0; i < data_win->room.count; i++)
+                fprintf(stderr, "ROOM %u %s\n", (unsigned)i,
+                        data_win->room.rooms[i].name ?
+                        data_win->room.rooms[i].name : "?");
+        }
+
         if (dump && *dump)
         {
             for (uint32_t i = 0; i < data_win->code.count; i++)

@@ -333,6 +333,10 @@ struct VMContext {
     uint32_t* eventUs;
     uint32_t* eventCalls;
     int32_t execDepth;
+    /* The same for builtin functions by FUNC index, inclusive of any code
+     * they run (instance_create runs a Create event). */
+    uint32_t* builtinUs;
+    uint32_t* builtinCalls;
     // Stack at the end because it is a big chunky boi (we don't want it pushing fields around)
     VMStack stack;
 };

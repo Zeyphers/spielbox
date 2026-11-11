@@ -74,10 +74,14 @@ UT_POD_SOURCES := $(addprefix $(UT_DIR)/, sw_renderer.c ut_engine.c \
 # a separate binary and the game's music is not a codec request.
 UT_TREMOR_DIR := $(ROOTDIR)/lib/rbcodec/codecs/libtremor
 UT_CODECLIB_DIR := $(ROOTDIR)/lib/rbcodec/codecs/lib
+# block.c is replaced by tremor_shim/ut_block.c, which keeps its buffers per
+# decoder so several sounds can decode at once.
 UT_TREMOR_SOURCES := $(filter-out $(UT_TREMOR_DIR)/oggmalloc.c \
-    $(UT_TREMOR_DIR)/ctype.c, $(wildcard $(UT_TREMOR_DIR)/*.c))
+    $(UT_TREMOR_DIR)/ctype.c $(UT_TREMOR_DIR)/block.c, \
+    $(wildcard $(UT_TREMOR_DIR)/*.c))
 UT_TREMOR_OBJS := $(patsubst $(UT_TREMOR_DIR)/%.c,\
     $(UT_OBJ_DIR)/tremor/%.o,$(UT_TREMOR_SOURCES)) \
+    $(UT_OBJ_DIR)/tremor/ut_block.o \
     $(UT_OBJ_DIR)/tremor/mdct.o $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o \
     $(UT_OBJ_DIR)/tremor/mdct_lookup.o
 UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
@@ -166,6 +170,10 @@ $(UT_TLSF_OBJ): $(UT_TLSF_SRC)
 	$(SILENT)$(CC) $(UT_COMMON_FLAGS) -Wno-undef -c $< -o $@
 
 $(UT_OBJ_DIR)/tremor/%.o: $(UT_TREMOR_DIR)/%.c
+	$(SILENT)mkdir -p $(dir $@)
+	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) -c $< -o $@
+
+$(UT_OBJ_DIR)/tremor/ut_block.o: $(UT_DIR)/tremor_shim/ut_block.c
 	$(SILENT)mkdir -p $(dir $@)
 	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) -c $< -o $@
 
