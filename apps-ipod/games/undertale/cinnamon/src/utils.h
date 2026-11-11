@@ -49,9 +49,13 @@
 extern const char *ut_require_code;
 extern unsigned int ut_require_ip;
 
+/* The last VM_executeCode calls, printed by the require() report. */
+void ut_vm_exec_ring_dump(void);
+
 static inline void requireLogLocation(void) {
     if (ut_require_code != 0)
         logError("  in %s at offset 0x%X\n", ut_require_code, ut_require_ip);
+    ut_vm_exec_ring_dump();
 }
 
 #define require(condition) \

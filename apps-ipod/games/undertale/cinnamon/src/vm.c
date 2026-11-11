@@ -3921,9 +3921,62 @@ static uint32_t computeLocalsCount(VMContext* ctx, CodeEntry* code) {
     }
 }
 
+// ===[ VM_executeCode Ring ]===
+//
+// The last calls into VM_executeCode, printed by ut_vm_exec_ring_dump()
+// when require() aborts. A few stores per call and no allocation.
+
+#define UT_EXEC_RING 16
+#define UT_EXEC_RING_RUNNING 0xFFFFFFFFu
+
+typedef struct {
+    const char* name;
+    uint32_t topIn;
+    uint32_t topOut;
+} UTExecRingEntry;
+
+static UTExecRingEntry s_execRing[UT_EXEC_RING];
+static unsigned int s_execRingNext;
+static unsigned int s_execRingCount;
+static VMContext* s_execCtx;
+
+void ut_vm_exec_ring_dump(void) {
+    unsigned int count = s_execRingCount;
+    unsigned int i;
+
+    for (i = 0; i < count; i++) {
+        unsigned int slot =
+            (s_execRingNext + UT_EXEC_RING - count + i) % UT_EXEC_RING;
+        UTExecRingEntry* entry = &s_execRing[slot];
+
+        if (entry->topOut == UT_EXEC_RING_RUNNING) {
+            logError("  exec[%u] %s top %u -> running\n", i,
+                     entry->name != nullptr ? entry->name : "?",
+                     (unsigned int) entry->topIn);
+        } else {
+            logError("  exec[%u] %s top %u -> %u\n", i,
+                     entry->name != nullptr ? entry->name : "?",
+                     (unsigned int) entry->topIn,
+                     (unsigned int) entry->topOut);
+        }
+    }
+    if (s_execCtx != nullptr)
+        logError("  stack.top now %u\n",
+                 (unsigned int) s_execCtx->stack.top);
+}
+
 RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     require(codeIndex >= 0 && ctx->dataWin->code.count > (uint32_t) codeIndex);
     CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];
+    unsigned int execSlot = s_execRingNext;
+
+    s_execCtx = ctx;
+    s_execRing[execSlot].name = code->name;
+    s_execRing[execSlot].topIn = (uint32_t) ctx->stack.top;
+    s_execRing[execSlot].topOut = UT_EXEC_RING_RUNNING;
+    s_execRingNext = (execSlot + 1) % UT_EXEC_RING;
+    if (s_execRingCount < UT_EXEC_RING)
+        s_execRingCount++;
 
     ctx->bytecodeBase = ctx->dataWin->bytecodeBuffer + (code->bytecodeAbsoluteOffset - ctx->dataWin->bytecodeBufferBase);
     ctx->ip = code->offset;
@@ -3939,8 +3992,10 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
 
         if (force && *force && ctx->currentCodeName != NULL &&
             (strcmp(force, "*") == 0 ||
-             strcmp(force, ctx->currentCodeName) == 0))
+             strcmp(force, ctx->currentCodeName) == 0)) {
+            ut_vm_exec_ring_dump();
             abort();
+        }
     }
 #endif
 
@@ -3969,6 +4024,8 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
 #endif
         ut_fastpath_after_execute(ctx, codeIndex, result);
     }
+
+    s_execRing[execSlot].topOut = (uint32_t) ctx->stack.top;
 
     requireMessage(ctx->savearefBalance == 0, "SAVEAREF/RESTOREAREF imbalance at end of VM_executeCode (unpaired SAVEAREF)");
     ctx->savearefBalance = savedSavearefBalance;

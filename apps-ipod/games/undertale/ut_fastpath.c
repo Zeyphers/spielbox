@@ -21,6 +21,8 @@
 #include "vm.h"
 #include "vm_builtins.h"
 
+#if UT_FASTPATH
+
 #define UT_FP_SCRIPT "gml_Object_obj_base_writer_Draw_0"
 #define UT_FP_SCRIPT_LENGTH 9404u
 #define UT_FP_MAX_CALLS 256
@@ -1115,3 +1117,29 @@ void ut_fastpath_after_execute(VMContext *ctx, int32_t code_index,
     (void) code_index;
     (void) result;
 }
+
+#else
+
+void ut_fastpath_init(VMContext *ctx)
+{
+    (void) ctx;
+}
+
+bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
+                             RValue *result)
+{
+    (void) ctx;
+    (void) code_index;
+    (void) result;
+    return false;
+}
+
+void ut_fastpath_after_execute(VMContext *ctx, int32_t code_index,
+                               RValue result)
+{
+    (void) ctx;
+    (void) code_index;
+    (void) result;
+}
+
+#endif
