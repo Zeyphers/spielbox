@@ -945,6 +945,32 @@ int ut_engine_run(const char *dir)
             free(copy);
         }
     }
+#ifdef SIMULATOR
+    /* A bench can execute one named code entry once, to reproduce a script
+     * the game only reaches through a particular battle group. */
+    {
+        const char *name = getenv("UNDERTALE_CALL_CODE");
+
+        if (name && *name)
+        {
+            uint32_t i;
+
+            for (i = 0; i < data_win->code.count; i++)
+            {
+                if (data_win->code.entries[i].name != NULL &&
+                    strcmp(data_win->code.entries[i].name, name) == 0)
+                {
+                    RValue result = VM_callCodeIndex(runner->vmContext,
+                                                     (int32_t) i, NULL, 0);
+
+                    RValue_free(&result);
+                    ut_log("UNDERTALE: called %s\n", name);
+                    break;
+                }
+            }
+        }
+    }
+#endif
     ut_parse_spawns(data_win);
     {
         const char *from = getenv("UNDERTALE_SPAWN_FROM");

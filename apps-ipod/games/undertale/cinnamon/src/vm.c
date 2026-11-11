@@ -13,12 +13,23 @@
 #include <stdlib.h>
 #include "string_compat.h"
 
+/* The integer paths rely on signed int32 wraparound and float-to-int
+ * conversions the player toolchain need not provide. Player builds leave
+ * them out; the simulator can also switch them off at run time. */
+#ifndef UT_INT_FAST_PATHS
+#ifdef SIMULATOR
+#define UT_INT_FAST_PATHS 1
+#else
+#define UT_INT_FAST_PATHS 0
+#endif
+#endif
+
 #ifdef SIMULATOR
 #define VM_SOFT(ctx, f) ((ctx)->softStats.f++)
-#define vmIntFast(ctx) (!(ctx)->intFastDisabled)
+#define vmIntFast(ctx) (UT_INT_FAST_PATHS && !(ctx)->intFastDisabled)
 #else
 #define VM_SOFT(ctx, f) ((void)0)
-#define vmIntFast(ctx) true
+#define vmIntFast(ctx) (UT_INT_FAST_PATHS)
 #endif
 #include "math_compat.h"
 
@@ -4555,7 +4566,7 @@ void VM_disassemble(VMContext* ctx, int32_t codeIndex) {
     CodeEntry* code = &dw->code.entries[codeIndex];
 
     // Header
-    logInfo("=== %s (length=%u, locals=%u, args=%u) ===\n", code->name, code->length, code->localsCount, code->argumentsCount);
+    logInfo("=== %s (length=%u, offset=%u, locals=%u, args=%u) ===\n", code->name, code->length, code->offset, code->localsCount, code->argumentsCount);
 
     // CodeLocals
     CodeLocals* locals = resolveCodeLocals(ctx, code->name);
