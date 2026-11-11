@@ -75,12 +75,10 @@ typedef struct {
     SWTarget target;
 } SWSurface;
 
-/* A speech bubble drawn this frame: its rect as the game placed it and the
- * top-left of its doubled copy, all in room coordinates. */
+/* A speech bubble drawn this frame: its rect in room coordinates. */
 #define SW_MAX_BUBBLES 4
 typedef struct {
     float x0, y0, x1, y1;
-    float left, top;
 } SWBubble;
 
 typedef struct {
@@ -212,7 +210,7 @@ typedef struct SWRenderer {
     bool tileCacheBusy;
     bool tileCacheOverride;
     /* Battle speech bubbles: which texture items are bubble sprites, and the
-     * bubble drawn this frame (logical rect and anchor). */
+     * bubbles drawn this frame. */
     uint8_t* bubbleTpags;
     bool bubbleTpagsBuilt;
     int32_t bubbleCount;
@@ -2622,16 +2620,14 @@ static void swSpriteTransform(float x, float y, float xscale, float yscale,
 }
 
 /* Battle screens are laid out at 640x480 and shown at half size, where the
- * enemies' speech-bubble text is about six pixels tall and unreadable. A
- * bubble is drawn at double size instead, and text that starts inside it
- * likewise, so the text shows at the font's own pixels. The doubled bubble
- * keeps its bottom edge, so it grows away from the battle box, and its left
- * edge, moving right past an earlier bubble and left to stay on screen. */
+ * enemies' speech-bubble text (fnt_plain) shrinks to about 4x7 pixels a
+ * letter and its strokes break up. Text that starts inside a bubble is drawn
+ * with swMiniFont instead, at the game's own letter positions. */
 static bool swIsBubble(SWRenderer* r, DataWin* dw, int32_t tpagIndex) {
     if (!r->bubbleTpagsBuilt) {
         r->bubbleTpagsBuilt = true;
 #ifdef SIMULATOR
-        /* Test switch: the game's own bubble sizes, for exact comparisons. */
+        /* Test switch: the game's own bubble text, for exact comparisons. */
         if (getenv("UNDERTALE_GAME_BUBBLES") != NULL) return false;
 #endif
         r->bubbleTpags = (uint8_t*) calloc(dw->tpag.count > 0 ? dw->tpag.count : 1, 1);
@@ -2679,51 +2675,14 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
     float ly1 = ly0 + targetH;
 
     if (angleDeg == 0.0f && xscale > 0.0f && yscale > 0.0f &&
-        swHalfScale(r) && swIsBubble(r, renderer->dataWin, tpagIndex)) {
-        const Matrix4f* m = &r->drawTransform;
-        SWTarget* t = swCurrentTargetInfo(r);
-        float screenR = t != nullptr ? ((float) t->w - m->m[12]) / m->m[0] : 640.0f;
-        float screenL = -m->m[12] / m->m[0];
-        float screenT = -m->m[13] / m->m[5];
-        SWBubble b;
-        float w, h;
+        r->bubbleCount < SW_MAX_BUBBLES && swHalfScale(r) &&
+        swIsBubble(r, renderer->dataWin, tpagIndex)) {
+        SWBubble* b = &r->bubbles[r->bubbleCount++];
 
-        b.x0 = x + lx0 * xscale;
-        b.y0 = y + ly0 * yscale;
-        b.x1 = x + lx1 * xscale;
-        b.y1 = y + ly1 * yscale;
-        w = 2.0f * (b.x1 - b.x0);
-        h = 2.0f * (b.y1 - b.y0);
-        b.top = b.y1 - h;
-        if (b.top < screenT) b.top = screenT;
-        b.left = b.x0;
-        for (int32_t i = 0; i < r->bubbleCount; i++) {
-            const SWBubble* o = &r->bubbles[i];
-            float ow = 2.0f * (o->x1 - o->x0), oh = 2.0f * (o->y1 - o->y0);
-            if (b.left < o->left + ow && o->left < b.left + w &&
-                b.top < o->top + oh && o->top < b.top + h)
-                b.left = o->left + ow;
-        }
-        if (b.left + w > screenR) b.left = screenR - w;
-        if (b.left < screenL) b.left = screenL;
-        /* No room for it: a bubble covering half of another would mix their
-         * text, so it stays at the game's size. */
-        bool fits = r->bubbleCount < SW_MAX_BUBBLES;
-        for (int32_t i = 0; fits && i < r->bubbleCount; i++) {
-            const SWBubble* o = &r->bubbles[i];
-            float ow = 2.0f * (o->x1 - o->x0), oh = 2.0f * (o->y1 - o->y0);
-            float ox = (b.left + w < o->left + ow ? b.left + w : o->left + ow) -
-                       (b.left > o->left ? b.left : o->left);
-            if (ox > 0.5f * w && b.top < o->top + oh && o->top < b.top + h)
-                fits = false;
-        }
-        if (fits) {
-            r->bubbles[r->bubbleCount++] = b;
-            xscale *= 2.0f;
-            yscale *= 2.0f;
-            x = b.left - lx0 * xscale;
-            y = b.top - ly0 * yscale;
-        }
+        b->x0 = x + lx0 * xscale;
+        b->y0 = y + ly0 * yscale;
+        b->x1 = x + lx1 * xscale;
+        b->y1 = y + ly1 * yscale;
     }
 
     // All four corners share the rotation, so take the trigonometry once.
@@ -3894,6 +3853,131 @@ static bool swResolveGlyph(SWRenderer* r, SWFontState* state, FontGlyph* glyph,
     return true;
 }
 
+/* A 3x7 pixel font for ASCII 32-126, one row per byte with bit 2 the left
+ * column. Capitals and digits use rows 0-4, lower case rows 1-4 with
+ * ascenders in row 0 and descenders in rows 5-6. */
+static const uint8_t swMiniFont[95][7] = {
+    { 0, 0, 0, 0, 0, 0, 0 }, /* ' ' */
+    { 2, 2, 2, 0, 2, 0, 0 }, /* '!' */
+    { 5, 5, 0, 0, 0, 0, 0 }, /* '"' */
+    { 5, 7, 5, 7, 5, 0, 0 }, /* '#' */
+    { 3, 6, 2, 3, 6, 0, 0 }, /* '$' */
+    { 4, 1, 2, 4, 1, 0, 0 }, /* '%' */
+    { 2, 5, 2, 5, 3, 0, 0 }, /* '&' */
+    { 2, 2, 0, 0, 0, 0, 0 }, /* "'" */
+    { 1, 2, 2, 2, 1, 0, 0 }, /* '(' */
+    { 4, 2, 2, 2, 4, 0, 0 }, /* ')' */
+    { 0, 5, 2, 5, 0, 0, 0 }, /* '*' */
+    { 0, 2, 7, 2, 0, 0, 0 }, /* '+' */
+    { 0, 0, 0, 0, 2, 4, 0 }, /* ',' */
+    { 0, 0, 7, 0, 0, 0, 0 }, /* '-' */
+    { 0, 0, 0, 0, 2, 0, 0 }, /* '.' */
+    { 1, 1, 2, 4, 4, 0, 0 }, /* '/' */
+    { 7, 5, 5, 5, 7, 0, 0 }, /* '0' */
+    { 2, 6, 2, 2, 7, 0, 0 }, /* '1' */
+    { 6, 1, 2, 4, 7, 0, 0 }, /* '2' */
+    { 6, 1, 2, 1, 6, 0, 0 }, /* '3' */
+    { 5, 5, 7, 1, 1, 0, 0 }, /* '4' */
+    { 7, 4, 6, 1, 6, 0, 0 }, /* '5' */
+    { 3, 4, 7, 5, 7, 0, 0 }, /* '6' */
+    { 7, 1, 2, 2, 2, 0, 0 }, /* '7' */
+    { 7, 5, 7, 5, 7, 0, 0 }, /* '8' */
+    { 7, 5, 7, 1, 6, 0, 0 }, /* '9' */
+    { 0, 2, 0, 2, 0, 0, 0 }, /* ':' */
+    { 0, 2, 0, 2, 4, 0, 0 }, /* ';' */
+    { 1, 2, 4, 2, 1, 0, 0 }, /* '<' */
+    { 0, 7, 0, 7, 0, 0, 0 }, /* '=' */
+    { 4, 2, 1, 2, 4, 0, 0 }, /* '>' */
+    { 6, 1, 2, 0, 2, 0, 0 }, /* '?' */
+    { 2, 5, 7, 4, 3, 0, 0 }, /* '@' */
+    { 2, 5, 7, 5, 5, 0, 0 }, /* 'A' */
+    { 6, 5, 6, 5, 6, 0, 0 }, /* 'B' */
+    { 3, 4, 4, 4, 3, 0, 0 }, /* 'C' */
+    { 6, 5, 5, 5, 6, 0, 0 }, /* 'D' */
+    { 7, 4, 6, 4, 7, 0, 0 }, /* 'E' */
+    { 7, 4, 6, 4, 4, 0, 0 }, /* 'F' */
+    { 3, 4, 5, 5, 3, 0, 0 }, /* 'G' */
+    { 5, 5, 7, 5, 5, 0, 0 }, /* 'H' */
+    { 7, 2, 2, 2, 7, 0, 0 }, /* 'I' */
+    { 1, 1, 1, 5, 2, 0, 0 }, /* 'J' */
+    { 5, 5, 6, 5, 5, 0, 0 }, /* 'K' */
+    { 4, 4, 4, 4, 7, 0, 0 }, /* 'L' */
+    { 5, 7, 7, 5, 5, 0, 0 }, /* 'M' */
+    { 6, 5, 5, 5, 5, 0, 0 }, /* 'N' */
+    { 2, 5, 5, 5, 2, 0, 0 }, /* 'O' */
+    { 6, 5, 6, 4, 4, 0, 0 }, /* 'P' */
+    { 2, 5, 5, 6, 3, 0, 0 }, /* 'Q' */
+    { 6, 5, 6, 5, 5, 0, 0 }, /* 'R' */
+    { 3, 4, 2, 1, 6, 0, 0 }, /* 'S' */
+    { 7, 2, 2, 2, 2, 0, 0 }, /* 'T' */
+    { 5, 5, 5, 5, 7, 0, 0 }, /* 'U' */
+    { 5, 5, 5, 5, 2, 0, 0 }, /* 'V' */
+    { 5, 5, 7, 7, 5, 0, 0 }, /* 'W' */
+    { 5, 5, 2, 5, 5, 0, 0 }, /* 'X' */
+    { 5, 5, 2, 2, 2, 0, 0 }, /* 'Y' */
+    { 7, 1, 2, 4, 7, 0, 0 }, /* 'Z' */
+    { 6, 4, 4, 4, 6, 0, 0 }, /* '[' */
+    { 4, 4, 2, 1, 1, 0, 0 }, /* '\\' */
+    { 3, 1, 1, 1, 3, 0, 0 }, /* ']' */
+    { 2, 5, 0, 0, 0, 0, 0 }, /* '^' */
+    { 0, 0, 0, 0, 7, 0, 0 }, /* '_' */
+    { 4, 2, 0, 0, 0, 0, 0 }, /* '`' */
+    { 0, 6, 3, 5, 7, 0, 0 }, /* 'a' */
+    { 4, 4, 6, 5, 6, 0, 0 }, /* 'b' */
+    { 0, 3, 4, 4, 3, 0, 0 }, /* 'c' */
+    { 1, 1, 3, 5, 3, 0, 0 }, /* 'd' */
+    { 0, 2, 7, 4, 3, 0, 0 }, /* 'e' */
+    { 3, 4, 7, 4, 4, 0, 0 }, /* 'f' */
+    { 0, 3, 5, 5, 3, 1, 6 }, /* 'g' */
+    { 4, 4, 6, 5, 5, 0, 0 }, /* 'h' */
+    { 2, 0, 6, 2, 7, 0, 0 }, /* 'i' */
+    { 1, 0, 1, 1, 1, 5, 2 }, /* 'j' */
+    { 4, 5, 6, 6, 5, 0, 0 }, /* 'k' */
+    { 6, 2, 2, 2, 7, 0, 0 }, /* 'l' */
+    { 0, 6, 7, 5, 5, 0, 0 }, /* 'm' */
+    { 0, 6, 5, 5, 5, 0, 0 }, /* 'n' */
+    { 0, 2, 5, 5, 2, 0, 0 }, /* 'o' */
+    { 0, 6, 5, 5, 6, 4, 4 }, /* 'p' */
+    { 0, 3, 5, 5, 3, 1, 1 }, /* 'q' */
+    { 0, 5, 6, 4, 4, 0, 0 }, /* 'r' */
+    { 0, 3, 4, 1, 6, 0, 0 }, /* 's' */
+    { 2, 7, 2, 2, 1, 0, 0 }, /* 't' */
+    { 0, 5, 5, 5, 3, 0, 0 }, /* 'u' */
+    { 0, 5, 5, 5, 2, 0, 0 }, /* 'v' */
+    { 0, 5, 5, 7, 5, 0, 0 }, /* 'w' */
+    { 0, 5, 2, 2, 5, 0, 0 }, /* 'x' */
+    { 0, 5, 5, 5, 3, 1, 6 }, /* 'y' */
+    { 0, 7, 1, 2, 7, 0, 0 }, /* 'z' */
+    { 3, 2, 6, 2, 3, 0, 0 }, /* '{' */
+    { 2, 2, 2, 2, 2, 0, 0 }, /* '|' */
+    { 6, 2, 3, 2, 6, 0, 0 }, /* '}' */
+    { 0, 6, 3, 0, 0, 0, 0 }, /* '~' */
+};
+
+static void swDrawMiniGlyph(SWRenderer* r, uint16_t ch, float lx, float ly,
+                            uint32_t color, uint8_t alpha) {
+    const Matrix4f* m = &r->drawTransform;
+    SWTarget* t = swCurrentTarget(r);
+    SWColorState cs;
+    int32_t ix = (int32_t) ceilf(m->m[0] * lx + m->m[12] - 0.5f);
+    int32_t iy = (int32_t) ceilf(m->m[5] * ly + m->m[13] - 0.5f);
+
+    if (!t || !t->rgb || ch < 32 || ch > 126) return;
+    swColorStateInit(&cs, color, alpha);
+    for (int32_t row = 0; row < 7; row++) {
+        uint8_t bits = swMiniFont[ch - 32][row];
+        int32_t y = iy + row;
+
+        if (bits == 0 || y < r->clipY0 || y >= r->clipY1) continue;
+        for (int32_t col = 0; col < 3; col++) {
+            int32_t x = ix + col;
+
+            if ((bits & (4 >> col)) && x >= r->clipX0 && x < r->clipX1)
+                swBlendTexel(r, t, y * t->w + x, 0xFFFF, 255, &cs);
+        }
+    }
+}
+
 static void swDrawTextInternal(Renderer* renderer, const char* text, float x, float y,
                                float xscale, float yscale, float angleDeg, float lineSeparation,
                                uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4, float alpha) {
@@ -3902,16 +3986,15 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
     int32_t fontIndex = renderer->drawFont;
     if (0 > fontIndex || dw->font.count <= (uint32_t) fontIndex) return;
 
-    if (r->bubbleCount > 0 && swHalfScale(r)) {
-        for (int32_t i = r->bubbleCount - 1; i >= 0; i--) {
+    bool mini = false;
+    if (r->bubbleCount > 0 && angleDeg == 0.0f && swHalfScale(r) &&
+        xscale == 1.0f && yscale == 1.0f &&
+        dw->font.fonts[fontIndex].name != nullptr &&
+        strcmp(dw->font.fonts[fontIndex].name, "fnt_plain") == 0) {
+        for (int32_t i = 0; i < r->bubbleCount; i++) {
             const SWBubble* b = &r->bubbles[i];
-            if (x >= b->x0 && x < b->x1 && y >= b->y0 && y < b->y1) {
-                x = b->left + 2.0f * (x - b->x0);
-                y = b->top + 2.0f * (y - b->y0);
-                xscale *= 2.0f;
-                yscale *= 2.0f;
-                break;
-            }
+            if (x >= b->x0 && x < b->x1 && y >= b->y0 && y < b->y1)
+                mini = true;
         }
     }
 
@@ -3989,7 +4072,11 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                 }
 
                 bool drew = false;
-                if (glyph->sourceWidth != 0 && glyph->sourceHeight != 0) {
+                if (mini && ch >= 32 && ch <= 126) {
+                    swDrawMiniGlyph(r, ch, x + cursorX * sx,
+                                    y + cursorY * sy, cc1, alphaByte);
+                    drew = true;
+                } else if (glyph->sourceWidth != 0 && glyph->sourceHeight != 0) {
                     SWTexture* tex;
                     TexturePageItem* tpag;
                     float u0, v0, u1, v1, localX0, localY0;
