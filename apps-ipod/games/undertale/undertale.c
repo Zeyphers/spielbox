@@ -232,59 +232,50 @@ static void draw_fps(void)
 }
 
 #if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
-/* Looks for the LCD panel's tearing-effect line, which pulses once per
- * panel refresh: samples every GPIO port and the LCD interface status for
- * 200 ms and logs each bit that toggles at a refresh-like rate, with its
- * duty cycle. Also logs how long a full-screen update takes. */
-#define UT_PROBE_REGS (GPIO_N_GROUPS + 1)
-static void ut_probe_vsync(void)
+#include "lcd-s5l8702.h"
+
+/* GPIOs that pulsed at a refresh-like rate on a 6G: P6.7 and P4.3. */
+static const uint8_t ut_te_candidates[] = { 0x37, 0x23 };
+
+/* Returns the GPIO carrying the panel's tearing-effect line, or -1: the
+ * first candidate whose rising edges over 120 ms come at a steady 12-22 ms
+ * period, which is the panel refreshing. */
+static int ut_find_te_gpio(void)
 {
-    static uint16_t edges[UT_PROBE_REGS][32];
-    static uint32_t high[UT_PROBE_REGS][32];
-    uint32_t last[UT_PROBE_REGS];
-    uint32_t start, t0, samples = 0;
-    int i, b;
+    unsigned c;
 
-    t0 = USEC_TIMER;
-    lcd_update();
-    lcd_update();
-    ut_log("UNDERTALE: two full LCD updates took %u us\n",
-           (unsigned)(USEC_TIMER - t0));
-    sleep(HZ / 10);
-
-    memset(edges, 0, sizeof(edges));
-    memset(high, 0, sizeof(high));
-    for (i = 0; i < GPIO_N_GROUPS; i++)
-        last[i] = PDAT(i);
-    last[GPIO_N_GROUPS] = LCD_STATUS;
-    start = USEC_TIMER;
-    while (USEC_TIMER - start < 200000)
+    for (c = 0; c < sizeof(ut_te_candidates); c++)
     {
-        for (i = 0; i < UT_PROBE_REGS; i++)
-        {
-            uint32_t v = i < GPIO_N_GROUPS ? PDAT(i) : LCD_STATUS;
-            uint32_t d = v ^ last[i];
+        int n = ut_te_candidates[c];
+        uint32_t mask = 1u << (n & 7);
+        uint32_t edges[16];
+        uint32_t start = USEC_TIMER, lo = ~0u, hi = 0;
+        int count = 0, i;
+        bool last = PDAT(n >> 3) & mask;
 
-            last[i] = v;
-            for (b = 0; d >> b; b++)
-                if ((d >> b) & 1)
-                    edges[i][b]++;
-            for (b = 0; v >> b; b++)
-                if ((v >> b) & 1)
-                    high[i][b]++;
+        while (USEC_TIMER - start < 120000 && count < 16)
+        {
+            bool now = PDAT(n >> 3) & mask;
+
+            if (now && !last)
+                edges[count++] = USEC_TIMER;
+            last = now;
         }
-        samples++;
+        for (i = 1; i < count; i++)
+        {
+            uint32_t d = edges[i] - edges[i - 1];
+
+            if (d < lo)
+                lo = d;
+            if (d > hi)
+                hi = d;
+        }
+        ut_log("UNDERTALE: TE candidate P%d.%d: %d edges, period %u-%u us\n",
+               n >> 3, n & 7, count, (unsigned)lo, (unsigned)hi);
+        if (count >= 6 && lo >= 12000 && hi <= 22000 && hi - lo < 1000)
+            return n;
     }
-    ut_log("UNDERTALE: vsync probe %u samples in 200 ms\n",
-           (unsigned)samples);
-    for (i = 0; i < UT_PROBE_REGS; i++)
-        for (b = 0; b < 32; b++)
-            if (edges[i][b] >= 4)
-                ut_log("UNDERTALE: vsync probe %s%d bit %d: %u edges, "
-                       "high %u%%\n", i < GPIO_N_GROUPS ? "P" : "LCD_STATUS",
-                       i < GPIO_N_GROUPS ? i : 0, b,
-                       (unsigned)edges[i][b],
-                       (unsigned)(high[i][b] * 100u / samples));
+    return -1;
 }
 #endif
 
@@ -557,9 +548,6 @@ int undertale_screen(void)
     mkdir(UT_SAVE_DIR);
     splash(0, "Loading Undertale...");
     ut_log("UNDERTALE: splash shown\n");
-#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
-    ut_probe_vsync();
-#endif
 
     if (!pool_take())
     {
@@ -585,6 +573,15 @@ int undertale_screen(void)
 #endif
 
     screen_take();
+#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
+    {
+        int te = ut_find_te_gpio();
+
+        ut_log("UNDERTALE: frame sync %s\n", te >= 0 ? "on" : "off");
+        if (te >= 0)
+            lcd_set_te_gpio(te);
+    }
+#endif
     id = create_thread(ut_thread, s_stack, sizeof(s_stack), 0, "undertale"
                        IF_PRIO(, PRIORITY_USER_INTERFACE)
                        IF_COP(, CPU));
@@ -592,6 +589,9 @@ int undertale_screen(void)
     {
 #ifdef SIMULATOR
         ut_harness_stop();
+#endif
+#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
+        lcd_set_te_gpio(-1);
 #endif
         screen_give_back();
         ut_running = 0;
@@ -610,6 +610,9 @@ int undertale_screen(void)
 #endif
 #ifdef SIMULATOR
     ut_harness_stop();
+#endif
+#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
+    lcd_set_te_gpio(-1);
 #endif
 
     screen_give_back();

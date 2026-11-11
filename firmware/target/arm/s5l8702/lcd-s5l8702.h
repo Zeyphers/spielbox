@@ -92,4 +92,9 @@ void lcd_read_display_id(int mupiface, uint8_t *lcd_id);
 
 extern struct lcd_info_rec* lcd_target_get_info(void);
 
+/* Starts each lcd_update on the next rising edge of the panel's
+ * tearing-effect line on GPIO gpio_n (group * 8 + bit) instead of at once,
+ * so frames do not tear. A negative gpio_n turns it off; off by default. */
+void lcd_set_te_gpio(int gpio_n);
+
 #endif /* __LCD_S5L8702_H__ */

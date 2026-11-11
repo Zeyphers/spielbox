@@ -186,6 +186,9 @@
 /* The exact type of CPU */
 #define CONFIG_CPU S5L8702
 
+/* The PMU and the LCD's tearing-effect sync each take a GPIO interrupt. */
+#define EINT_MAX_HANDLERS 2
+
 /* I2C interface */
 #define CONFIG_I2C I2C_S5L8702
 

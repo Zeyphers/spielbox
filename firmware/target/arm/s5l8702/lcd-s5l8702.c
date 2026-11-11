@@ -37,6 +37,7 @@
 #include "dma-s5l8702.h"
 #include "lcd-s5l8702.h"
 #include "lcd-target.h"
+#include "gpio-s5l8702.h"
 #if defined(HAVE_COMPOSITE_VIDEO_OUT) && !defined(BOOTLOADER)
 #include "videoout.h"
 #endif
@@ -397,12 +398,77 @@ static void displaylcd_dma(int pixels)
             (void*)S5L8702_DADDR_PERI_LCD_WR, pixels*2, NULL);
 }
 
-// TODO: wait if there is a DMA transfer in progress
+/* Tearing-effect sync (lcd_set_te_gpio): an update copies its frame and
+ * leaves it armed; the TE line's next rising edge starts the transfer, so
+ * it begins at the panel's vertical blank and stays ahead of the scan. */
+static struct eic_handler te_eint;
+static bool te_on;
+static volatile bool te_armed;
+static long te_armed_tick;
+static int te_x, te_y, te_width, te_height;
+
+static void te_start(void) ICODE_ATTR;
+static void te_start(void)
+{
+    displaylcd_setup(te_x, te_y, te_width, te_height);
+    displaylcd_dma(te_width * te_height);
+    te_armed = false;
+}
+
+static void te_isr(struct eic_handler *h) ICODE_ATTR;
+static void te_isr(struct eic_handler *h)
+{
+    (void)h;
+    if (te_armed)
+        te_start();
+}
+
+/* Waits for an armed frame to start; a TE line that stops pulsing costs
+ * at most three ticks, after which the frame is sent here. */
+static void te_flush(void)
+{
+    while (te_armed)
+    {
+        if (TIME_AFTER(current_tick, te_armed_tick + 3))
+        {
+            int flags = disable_irq_save();
+            if (te_armed)
+                te_start();
+            restore_irq(flags);
+            break;
+        }
+        yield();
+    }
+}
+
 static void displaylcd_wait_dma(void) ICODE_ATTR;
 static void displaylcd_wait_dma(void)
 {
+    te_flush();
     while (dmac_ch_running(&lcd_dma_ch))
         yield();
+}
+
+void lcd_set_te_gpio(int gpio_n)
+{
+    mutex_lock(&lcd_mutex);
+    te_flush();
+    if (te_on)
+    {
+        eint_unregister(&te_eint);
+        te_on = false;
+    }
+    if (gpio_n >= 0)
+    {
+        te_eint.gpio_n = gpio_n;
+        te_eint.type = EIC_INTTYPE_EDGE;
+        te_eint.level = EIC_INTLEVEL_HIGH;
+        te_eint.autoflip = 0;
+        te_eint.isr = te_isr;
+        eint_register(&te_eint);
+        te_on = true;
+    }
+    mutex_unlock(&lcd_mutex);
 }
 
 /* Update a fraction of the display. */
@@ -428,7 +494,8 @@ void lcd_update_rect(int x, int y, int width, int height)
 
         displaylcd_wait_dma();
 
-        displaylcd_setup(x, y, width, height);
+        if (!te_on)
+            displaylcd_setup(x, y, width, height);
 
         /* Copy display bitmap to hardware */
         if (LCD_WIDTH == width) {
@@ -447,7 +514,22 @@ void lcd_update_rect(int x, int y, int width, int height)
         videoout_mirror_rgb565(lcd_dblbuf[0], x, y, width,
                                       original_height, width);
 #endif
-        displaylcd_dma(pixels);
+        if (te_on)
+        {
+            te_x = x;
+            te_y = y;
+            te_width = width;
+#if defined(HAVE_COMPOSITE_VIDEO_OUT) && !defined(BOOTLOADER)
+            te_height = original_height;
+#else
+            te_height = pixels / width;
+#endif
+            te_armed_tick = current_tick;
+            __asm__ __volatile__("" ::: "memory");
+            te_armed = true;
+        }
+        else
+            displaylcd_dma(pixels);
     }
     mutex_unlock(&lcd_mutex);
 }
