@@ -38,8 +38,9 @@
 #endif
 
 /* Diagnostic: every frame inside a battle, with the draw-path counters.
- * Set to 0 for normal builds. */
-#define UT_FIGHT_LOG 1
+ * Each log line is a disk write on the player, so this halves the fight's
+ * frame rate; keep it 0 except for a profiling run. */
+#define UT_FIGHT_LOG 0
 
 FileSystem *ut_file_system_create(const char *data_dir, const char *save_dir);
 void ut_file_system_destroy(FileSystem *fs);
