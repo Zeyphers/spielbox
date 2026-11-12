@@ -962,7 +962,9 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     size_t count, rgbBytes, planeBytes, need;
     uint16_t* rgb = nullptr;
     uint8_t* plane = nullptr;
+    uint8_t* rgbRow = nullptr;
     uint8_t* maskRow = nullptr;
+    uint8_t* alphaRow = nullptr;
     FILE* f;
     bool ok = false;
 
@@ -990,6 +992,13 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     if ((uint32_t) (sx + sw) > fw) sw = (int32_t) fw - sx;
     if ((uint32_t) (sy + sh) > fh) sh = (int32_t) fh - sy;
     if (sw <= 0 || sh <= 0) goto done;
+
+    /* A draw can sample the texel past its rect; keep one around it. */
+    if (sx > 0) { sx--; sw++; }
+    if (sy > 0) { sy--; sh++; }
+    if ((uint32_t) (sx + sw) < fw) sw++;
+    if ((uint32_t) (sy + sh) < fh) sh++;
+
     if (sx == 0 && sy == 0 && sw == (int32_t) fw && sh == (int32_t) fh)
         goto done;
 
@@ -1020,21 +1029,28 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
         ut_heap_clear_oom();
     }
 
+    /* Whole rows, read forward: a seek per row is seconds on a hard disk. */
+    rgbRow = (uint8_t*) malloc((size_t) fw * 2u);
+    if (!rgbRow) goto done;
+    if (fseek(f, (long) SW_TXTR_HEADER_BYTES +
+                 (long) sy * (long) fw * 2, SEEK_SET) != 0)
+        goto done;
+    for (int32_t y = 0; y < sh; y++) {
+        if (!swReadFull(f, rgbRow, (size_t) fw * 2u)) goto done;
+        memcpy(rgb + (size_t) y * (size_t) sw, rgbRow + (size_t) sx * 2u,
+               (size_t) sw * 2u);
+    }
+
     if (kind == SW_TXTR_ALPHA_MASK) {
         size_t rowBytes = ((size_t) fw + 7u) / 8u;
-        maskRow = (uint8_t*) swCacheMalloc(rowBytes);
+        maskRow = (uint8_t*) malloc(rowBytes);
         if (!maskRow) goto done;
         memset(plane, 0, planeBytes);
+        if (fseek(f, (long) SW_TXTR_HEADER_BYTES +
+                     (long) fw * (long) fh * 2 +
+                     (long) sy * (long) rowBytes, SEEK_SET) != 0)
+            goto done;
         for (int32_t y = 0; y < sh; y++) {
-            long row = (long) sy + y;
-            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + row * (long) fw * 2 +
-                         (long) sx * 2, SEEK_SET) != 0)
-                goto done;
-            if (!swReadFull(f, rgb + (size_t) y * (size_t) sw, (size_t) sw * 2))
-                goto done;
-            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + (long) fw * (long) fh * 2 +
-                         row * (long) rowBytes, SEEK_SET) != 0)
-                goto done;
             if (!swReadFull(f, maskRow, rowBytes)) goto done;
             for (int32_t x = 0; x < sw; x++) {
                 int32_t srcBit = sx + x;
@@ -1045,18 +1061,16 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
             }
         }
     } else {
+        alphaRow = (uint8_t*) malloc((size_t) fw);
+        if (!alphaRow) goto done;
+        if (fseek(f, (long) SW_TXTR_HEADER_BYTES +
+                     (long) fw * (long) fh * 2 +
+                     (long) sy * (long) fw, SEEK_SET) != 0)
+            goto done;
         for (int32_t y = 0; y < sh; y++) {
-            long row = (long) sy + y;
-            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + row * (long) fw * 2 +
-                         (long) sx * 2, SEEK_SET) != 0)
-                goto done;
-            if (!swReadFull(f, rgb + (size_t) y * (size_t) sw, (size_t) sw * 2))
-                goto done;
-            if (fseek(f, (long) SW_TXTR_HEADER_BYTES + (long) fw * (long) fh * 2 +
-                         row * (long) fw + (long) sx, SEEK_SET) != 0)
-                goto done;
-            if (!swReadFull(f, plane + (size_t) y * (size_t) sw, (size_t) sw))
-                goto done;
+            if (!swReadFull(f, alphaRow, (size_t) fw)) goto done;
+            memcpy(plane + (size_t) y * (size_t) sw, alphaRow + (size_t) sx,
+                   (size_t) sw);
         }
     }
 
@@ -1074,7 +1088,9 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     ok = true;
 
 done:
+    free(rgbRow);
     free(maskRow);
+    free(alphaRow);
     if (!ok) {
         free(rgb);
         free(plane);
@@ -1314,8 +1330,9 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
 
     ut_audio_pump();
     int32_t fw = 0, fh = 0;
-    if (sw > 0 && sh > 0 && swCacheDims(r, (uint32_t) pageId, &fw, &fh) &&
-        (size_t) fw * (size_t) fh >= 3u * 1024u * 1024u &&
+    if (sw > 0 && sh > 0 &&
+        swCacheDims(r, (uint32_t) pageId, &fw, &fh) &&
+        (size_t) fw * (size_t) fh >= 2u * 1024u * 1024u &&
         (size_t) sw * (size_t) sh <= (size_t) fw * (size_t) fh / 2u) {
         if (swLoadCacheRect(r, (uint32_t) pageId, sx, sy, sw, sh, t)) {
             r->stats.crop_loads++;
