@@ -172,6 +172,66 @@ static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
     DRAW(R_RECT, s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
 }
 
+/* The game's Instruction screen names PC keys. The player has no keyboard,
+ * so those tokens name the buttons it does have. */
+static const char *ut_button_text(const char *text)
+{
+    static char buf[512];
+    static const struct
+    {
+        const char *from;
+        const char *to;
+    } map[] =
+    {
+        { "[Z or ENTER]", "[Select]" },
+        { "[X or SHIFT]", "[Wheel back]" },
+        { "[C or CTRL]", "[Wheel forward]" },
+        { "[F4] - Fullscreen", "Always fullscreen" },
+        { "[Hold ESC] - Quit", "[Menu+Select] - Quit" },
+    };
+    const char *p = text;
+    size_t out = 0;
+
+    if (strstr(text, "[Z or ENTER]") == NULL &&
+        strstr(text, "[X or SHIFT]") == NULL &&
+        strstr(text, "[C or CTRL]") == NULL &&
+        strstr(text, "[F4]") == NULL &&
+        strstr(text, "[Hold ESC]") == NULL)
+        return text;
+
+    while (*p != '\0')
+    {
+        size_t i;
+        bool matched = false;
+
+        for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        {
+            size_t from = strlen(map[i].from);
+
+            if (strncmp(p, map[i].from, from) == 0)
+            {
+                size_t to = strlen(map[i].to);
+
+                if (out + to + 1 >= sizeof(buf))
+                    return text;
+                memcpy(buf + out, map[i].to, to);
+                out += to;
+                p += from;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched)
+        {
+            if (out + 2 >= sizeof(buf))
+                return text;
+            buf[out++] = *p++;
+        }
+    }
+    buf[out] = '\0';
+    return buf;
+}
+
 static void p_drawText(Renderer *r, const char *t, float x, float y, float xs,
                        float ys, float ang, float sep)
 {
@@ -183,6 +243,7 @@ static void p_drawText(Renderer *r, const char *t, float x, float y, float xs,
             return;
     }
 #endif
+    t = ut_button_text(t);
     DRAW(R_TEXT, s_raw.drawText(r, t, x, y, xs, ys, ang, sep));
 }
 
@@ -200,6 +261,7 @@ static void p_drawTextColor(Renderer *r, const char *t, float x, float y,
             return;
     }
 #endif
+    t = ut_button_text(t);
     DRAW(R_TEXT, s_raw.drawTextColor(r, t, x, y, xs, ys, ang, c1, c2, c3, c4, a,
                                sep));
 }
