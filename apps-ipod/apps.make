@@ -259,6 +259,9 @@ ASMDEFS_SRC += $(APPSDIR)/system/core_asmdefs.c
 # Optional hook for private N64 engines (simulator link only)
 -include $(ROOTDIR)/.build/n64/sm64/build/hook.make
 
+# Core-linked video player (libmad-mpeg link; engine objects are in SOURCES).
+include $(APPSDIR)/screens/video/video.make
+
 # Optional hook for private PS1 games (Silent Hill, etc.)
 -include $(ROOTDIR)/.build/ps1/sh1/build/hook.make
 

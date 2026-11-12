@@ -3,8 +3,8 @@
  *
  * Video. The player brings their own files: the MPEG-1/2 clips in /Video
  * are listed beside an info pane, the way the PS1 list sits beside its
- * cover. Milestone 1 is the list only -- choosing a file says playback
- * comes next, and the runtime and resolution rows wait for the decoder.
+ * cover. Choosing one plays it (see video_play.c); the runtime and
+ * resolution rows and the thumbnail fill in once the selection settles.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -30,12 +30,19 @@
 #include "widgets/keyboard.h"
 #include "events.h"
 #include "system/appevents.h"
+#include "core_alloc.h"
 #include "screens/video/video.h"
 #include "screens/video/video_test.h"
+#include "screens/video/video_play.h"
+#include "screens/video/video_info.h"
+#include "screens/video/video_resume.h"
 
 #define VIDEO_MAX       128
 #define VIDEO_FILTER_LEN 32
 #define INFO_PAD        4   /* around the thumbnail, inside its own viewport */
+/* The pane is only as wide as the square above it; the small fixed font is
+ * what fits "Resolution: 1920x1080" there. */
+#define INFO_FONT       FONT_SYSFIXED
 
 struct video_entry
 {
@@ -142,7 +149,7 @@ static const char *video_name(int item, void *data, char *buf, size_t len)
 static void layout(void)
 {
     struct viewport ui;
-    int fh = font_get(FONT_UI)->height;
+    int fh = font_get(INFO_FONT)->height;
 
     gui_synclist_set_viewport_defaults(&ui, SCREEN_MAIN);
     info_side = MIN(ui.width / 2 - 2 * INFO_PAD,
@@ -196,9 +203,9 @@ static const char *fit(char *buf, size_t size, const char *s, int maxw)
 
     if (len >= size)
         len = size - 1;
-    if (text_w(FONT_UI, buf) <= maxw)
+    if (text_w(INFO_FONT, buf) <= maxw)
         return buf;
-    while (len > 4 && text_w(FONT_UI, buf) > maxw)
+    while (len > 4 && text_w(INFO_FONT, buf) > maxw)
     {
         buf[--len] = '\0';
         if (len > 3)
@@ -211,13 +218,151 @@ static const char *fit(char *buf, size_t size, const char *s, int maxw)
     return buf;
 }
 
-/* The info pane for list row 'item', or an empty pane when there is no row.
- * The thumbnail is a placeholder box until milestone 2 decodes one, and so
- * are the runtime and resolution rows. */
+/* Info for one list row, filled in after the selection settles so scrolling
+ * never waits on the disk. 'item' is a shown[] index, or -1 for none. */
+static int info_item = -1;
+static uint32_t info_dur;
+static int info_w, info_h;
+static bool info_thumb_ok;
+static int info_tw, info_th, info_txo, info_tyo;
+static int thumb_handle;
+static uint16_t *thumb_bmp;
+static int thumb_box;
+
+#define THUMB_CACHE_DIR "/.rockbox/video_thumbs"
+#define THUMB_CACHE_MAGIC 0x42565456ul /* 'VTVB' */
+
+struct thumb_cache_header
+{
+    uint32_t magic;
+    uint16_t box, tw, th, xo, yo;
+};
+
+/* The thumbnail bitmap lives as long as the list, the way the PS1 cover
+ * does; a clip never sees it. */
+static void thumb_alloc(void)
+{
+    thumb_box = info_side;
+    if (thumb_handle <= 0)
+        thumb_handle = core_alloc((size_t)thumb_box * thumb_box * 2);
+    thumb_bmp = thumb_handle > 0 ? core_get_data(thumb_handle) : NULL;
+}
+
+static void thumb_free(void)
+{
+    if (thumb_handle > 0)
+        thumb_handle = core_free(thumb_handle);
+    thumb_bmp = NULL;
+    thumb_box = 0;
+}
+
+static void thumb_cache_path(const char *file, char *buf, size_t len)
+{
+    snprintf(buf, len, THUMB_CACHE_DIR "/%s.thumb", base_name(file));
+}
+
+static bool thumb_cache_load(const char *file)
+{
+    char cpath[MAX_PATH + 32];
+    struct thumb_cache_header hdr;
+    int fd;
+    ssize_t want;
+
+    if (!thumb_bmp)
+        return false;
+    thumb_cache_path(file, cpath, sizeof(cpath));
+    fd = open(cpath, O_RDONLY);
+    if (fd < 0)
+        return false;
+    want = (ssize_t)sizeof(hdr)
+         + (ssize_t)thumb_box * thumb_box * 2;
+    if (read(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)
+        || hdr.magic != THUMB_CACHE_MAGIC || hdr.box != thumb_box
+        || read(fd, thumb_bmp, (size_t)thumb_box * thumb_box * 2)
+           != (ssize_t)thumb_box * thumb_box * 2)
+    {
+        close(fd);
+        return false;
+    }
+    close(fd);
+    (void)want;
+    info_tw = hdr.tw;
+    info_th = hdr.th;
+    info_txo = hdr.xo;
+    info_tyo = hdr.yo;
+    return info_tw > 0 && info_th > 0;
+}
+
+static void thumb_cache_save(const char *file)
+{
+    char cpath[MAX_PATH + 32];
+    struct thumb_cache_header hdr;
+    int fd;
+
+    if (!thumb_bmp || !info_thumb_ok)
+        return;
+    mkdir(THUMB_CACHE_DIR);
+    thumb_cache_path(file, cpath, sizeof(cpath));
+    fd = open(cpath, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0)
+        return;
+    hdr.magic = THUMB_CACHE_MAGIC;
+    hdr.box = (uint16_t)thumb_box;
+    hdr.tw = (uint16_t)info_tw;
+    hdr.th = (uint16_t)info_th;
+    hdr.xo = (uint16_t)info_txo;
+    hdr.yo = (uint16_t)info_tyo;
+    if (write(fd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr))
+        write(fd, thumb_bmp, (size_t)thumb_box * thumb_box * 2);
+    close(fd);
+}
+
+/* Fill the info cache for 'item' from the disk: headers first, then the
+ * cached thumbnail, then a fresh decode. Nothing here starts playback. */
+static void compute_info(int item)
+{
+    const char *file = videos[shown[item]].file;
+
+    info_item = item;
+    info_dur = 0;
+    info_w = info_h = 0;
+    info_thumb_ok = false;
+    info_tw = info_th = info_txo = info_tyo = 0;
+    video_probe(file, &info_dur, &info_w, &info_h);
+    if (thumb_bmp)
+    {
+        if (thumb_cache_load(file))
+        {
+            info_thumb_ok = true;
+        }
+        else if (video_thumb(file, thumb_bmp, thumb_box, thumb_box,
+                             &info_tw, &info_th, &info_txo, &info_tyo))
+        {
+            info_thumb_ok = true;
+            thumb_cache_save(file);
+        }
+    }
+}
+
+/* Ticks as m:ss or h:mm:ss for the runtime row. */
+static void format_runtime(uint32_t ticks, char *buf, size_t len)
+{
+    unsigned total = ticks / 45000;
+    unsigned h = total / 3600, m = (total % 3600) / 60, s = total % 60;
+
+    if (h != 0)
+        snprintf(buf, len, "%u:%02u:%02u", h, m, s);
+    else
+        snprintf(buf, len, "%u:%02u", m, s);
+}
+
+/* The info pane for list row 'item', or an empty pane when there is no
+ * row. Rows the probe has not filled in yet show "--"; the thumbnail
+ * is an empty box until a settled row decodes one. */
 static void draw_info(int item)
 {
     const struct video_entry *v = NULL;
-    char sizebuf[24], namebuf[64];
+    char sizebuf[24], runbuf[40], resbuf[40], namebuf[64];
     const char *base = "", *name = "";
     int fh, side, y;
 
@@ -232,15 +377,45 @@ static void draw_info(int item)
     {
         strlcpy(sizebuf, "--", sizeof(sizebuf));
     }
+    if (item == info_item && info_dur > 0)
+    {
+        char t[24];
+
+        format_runtime(info_dur, t, sizeof(t));
+        snprintf(runbuf, sizeof(runbuf), "Runtime: %s", t);
+    }
+    else
+    {
+        strlcpy(runbuf, "Runtime: --", sizeof(runbuf));
+    }
+    if (item == info_item && info_w > 0 && info_h > 0)
+        snprintf(resbuf, sizeof(resbuf), "Resolution: %dx%d", info_w, info_h);
+    else
+        strlcpy(resbuf, "Resolution: --", sizeof(resbuf));
 
     lcd_set_viewport(&info_vp);
     lcd_clear_viewport();
-    lcd_setfont(FONT_UI);
-    fh = font_get(FONT_UI)->height;
+    lcd_setfont(INFO_FONT);
+    lcd_set_foreground(LCD_WHITE);
+    fh = font_get(INFO_FONT)->height;
 
-    /* Thumbnail placeholder: an empty box where the picture will go. */
+    /* The decoded frame, fitted and letterboxed, or the empty box. */
     side = info_side;
-    lcd_drawrect(INFO_PAD, INFO_PAD, side, side);
+    if (item == info_item && info_thumb_ok && thumb_bmp)
+    {
+        lcd_set_foreground(LCD_BLACK);
+        lcd_fillrect(INFO_PAD, INFO_PAD, side, side);
+        lcd_bitmap_part((const fb_data *)thumb_bmp, 0, 0, thumb_box,
+                        INFO_PAD + info_txo, INFO_PAD + info_tyo,
+                        info_tw, info_th);
+        /* The fill above turned the foreground black for the letterbox;
+         * the rows below the box are drawn in the pane's own colour. */
+        lcd_set_foreground(LCD_WHITE);
+    }
+    else
+    {
+        lcd_drawrect(INFO_PAD, INFO_PAD, side, side);
+    }
     y = INFO_PAD + side + INFO_PAD;
 
     name = fit(namebuf, sizeof(namebuf), base,
@@ -249,9 +424,9 @@ static void draw_info(int item)
     y += fh;
     lcd_putsxy(INFO_PAD, y, sizebuf);
     y += fh;
-    lcd_putsxy(INFO_PAD, y, "Runtime: --");
+    lcd_putsxy(INFO_PAD, y, runbuf);
     y += fh;
-    lcd_putsxy(INFO_PAD, y, "Resolution: --");
+    lcd_putsxy(INFO_PAD, y, resbuf);
 
     lcd_update_viewport();
     lcd_set_viewport(NULL);
@@ -302,17 +477,26 @@ static void info_theme_changed_cb(unsigned short id, void *event_data,
     (void)event_data;
     (void)user_data;
     layout();
+    /* The theme can resize the pane, and with it the thumbnail box. */
+    thumb_free();
+    thumb_alloc();
+    info_item = -1;
     if (active_lists)
         draw_info(gui_synclist_get_sel_pos(active_lists));
 }
 
 /* Shows the list until a file is picked, and returns its shown[] index: -1
- * when the player backs out, -2 when MENU or USB sends them to the root. */
+ * when the player backs out, -2 when MENU or USB sends them to the root.
+ * The runtime, resolution and thumbnail fill in once the selection
+ * settles, so scrolling never waits on the disk. */
+#define INFO_SETTLE_TICKS (HZ / 2)
+
 static int choose(int selection)
 {
     struct gui_synclist lists;
     char title[64];
     int action, sel, shown_sel = -1, result;
+    long sel_tick = 0;
 
     FOR_NB_SCREENS(i)
     {
@@ -320,6 +504,8 @@ static int choose(int selection)
         viewportmanager_theme_enable(i, true, NULL);
     }
     layout();
+    thumb_alloc();
+    info_item = -1;
     make_title(title, sizeof(title));
 
     gui_synclist_init(&lists, video_name, NULL, false, 1, list_vp);
@@ -337,13 +523,26 @@ static int choose(int selection)
     gui_synclist_draw_settled(&lists);
     draw_info(gui_synclist_get_sel_pos(&lists));
 
+    sel_tick = current_tick;
     while (1)
     {
         sel = gui_synclist_get_sel_pos(&lists);
         if (sel != shown_sel)
         {
-            draw_info(sel);
             shown_sel = sel;
+            sel_tick = current_tick;
+            /* A new row starts blank; the old row's info must not linger. */
+            if (sel != info_item)
+            {
+                info_item = -1;
+                draw_info(sel);
+            }
+        }
+        else if (sel != info_item && sel >= 0
+                 && current_tick - sel_tick >= INFO_SETTLE_TICKS)
+        {
+            compute_info(sel);
+            draw_info(sel);
         }
         list_do_action(CONTEXT_TREE, HZ / 10, &lists, &action);
         if (action == ACTION_STD_OK)
@@ -390,6 +589,8 @@ static int choose(int selection)
     remove_event_ex(GUI_EVENT_ACTIONUPDATE, info_actionupdate_cb, NULL);
     remove_event_ex(GUI_EVENT_THEME_CHANGED, info_theme_changed_cb, NULL);
     active_lists = NULL;
+    info_item = -1;
+    thumb_free();
 
     gui_synclist_scroll_stop(&lists);
     FOR_NB_SCREENS(i)
@@ -426,7 +627,11 @@ int video_screen(void)
         }
         if (sel < 0 || sel >= shown_count)
             break;
-        splash(HZ * 2, "Playback comes next");
+        if (video_play(videos[shown[sel]].file) == GO_TO_ROOT)
+        {
+            ret = GO_TO_ROOT;
+            break;
+        }
     }
 
     pop_current_activity();

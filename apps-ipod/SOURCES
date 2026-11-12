@@ -126,6 +126,36 @@ screens/browse/browser.c
 screens/browse/browser_disk.c
 screens/browse/browser_flat.c
 screens/video/video.c
+/* Core-linked MPEG-1/2 player (ported from the mpegplayer plugin). The
+ * ARM assembly stays on ARM targets; the simulator gets the C fallbacks. */
+screens/video/video_resume.c
+screens/video/video_info.c
+screens/video/video_play.c
+screens/video/mpeg/alloc.c
+screens/video/mpeg/disk_buf.c
+screens/video/mpeg/mpeg_misc.c
+screens/video/mpeg/mpeg_parser.c
+screens/video/mpeg/pcm_output.c
+screens/video/mpeg/stream_mgr.c
+screens/video/mpeg/video_out_rockbox.c
+screens/video/mpeg/video_thread.c
+screens/video/mpeg/audio_thread.c
+screens/video/mpeg/libmpeg2/decode.c
+screens/video/mpeg/libmpeg2/header.c
+screens/video/mpeg/libmpeg2/idct.c
+screens/video/mpeg/libmpeg2/motion_comp.c
+screens/video/mpeg/libmpeg2/slice.c
+#if defined(CPU_ARM_CLASSIC)
+#if ARM_ARCH >= 6
+screens/video/mpeg/libmpeg2/idct_armv6.S
+#else
+screens/video/mpeg/libmpeg2/idct_arm.S
+#endif
+screens/video/mpeg/libmpeg2/motion_comp_arm_c.c
+screens/video/mpeg/libmpeg2/motion_comp_arm_s.S
+#else
+screens/video/mpeg/libmpeg2/motion_comp_c.c
+#endif
 screens/context_menu.c
 screens/system/about.c
 screens/system/art_health.c
