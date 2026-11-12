@@ -1646,69 +1646,97 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
         if (tx1 < 0) tx1 = 0; else if (tx1 >= texW) tx1 = texW - 1;
         if (ty0 < 0) ty0 = 0; else if (ty0 >= texH) ty0 = texH - 1;
         if (ty1 < 0) ty1 = 0; else if (ty1 >= texH) ty1 = texH - 1;
-        if (tx0 == tx1 && ty0 == ty1 && (ix1 - ix0) * (iy1 - iy0) >= 256) {
-            int32_t srcIdx = ty0 * texW + tx0;
-            uint16_t s = srcRgb[srcIdx];
-            uint32_t a;
+        {
+            int32_t loX = tx0 < tx1 ? tx0 : tx1;
+            int32_t hiX = tx0 < tx1 ? tx1 : tx0;
+            int32_t loY = ty0 < ty1 ? ty0 : ty1;
+            int32_t hiY = ty0 < ty1 ? ty1 : ty0;
+            int32_t area = (ix1 - ix0) * (iy1 - iy0);
 
-            if (tex->alpha) {
-                uint32_t ta = tex->alpha[srcIdx];
-                a = drawA == 255 ? ta : swDiv255(ta * drawA);
-            } else if (tex->mask &&
-                       !(tex->mask[srcIdx >> 3] & (1u << (srcIdx & 7)))) {
-                a = 0;
-            } else {
-                a = drawA;
-            }
-            if (a == 0) return;
-            if (a == 255) {
-                for (int32_t y = iy0; y < iy1; y++) {
-                    swFillRGB565Row(dstRgb + y * dstW + ix0,
-                                    (size_t) (ix1 - ix0), s);
-                    if (dstAlpha)
-                        memset(dstAlpha + y * dstW + ix0, 255,
-                               (size_t) (ix1 - ix0));
-                }
-                return;
-            }
-            {
-                uint32_t invA = 255u - a;
-                uint16_t lr[32], lg[64], lb[32];
-                uint8_t la[256];
+            /* A source of up to 2x2 texels that all carry the same colour
+             * and coverage, as spr_pixwht's dust does: every sample blends
+             * the same colour, so the destination-only fill and tables below
+             * apply exactly as they do for one texel. */
+            if (hiX - loX <= 1 && hiY - loY <= 1) {
+                int32_t srcIdx = loY * texW + loX;
+                uint16_t s = srcRgb[srcIdx];
+                uint32_t ta = tex->alpha ? tex->alpha[srcIdx] : 255;
+                bool uniform = true;
 
-                for (int32_t d = 0; d < 32; d++) {
-                    lr[d] = (uint16_t) (swDiv255(((s >> 11) & 31) * a +
-                                                 (uint32_t) d * invA) << 11);
-                    lb[d] = (uint16_t) swDiv255((s & 31) * a +
-                                                (uint32_t) d * invA);
-                }
-                for (int32_t d = 0; d < 64; d++)
-                    lg[d] = (uint16_t) (swDiv255(((s >> 5) & 63) * a +
-                                                 (uint32_t) d * invA) << 5);
-                if (dstAlpha) {
-                    for (int32_t d = 0; d < 256; d++) {
-                        int32_t oa = (int32_t) a +
-                                     (int32_t) swDiv255((uint32_t) d * invA);
-                        la[d] = (uint8_t) (oa > 255 ? 255 : oa);
+                for (int32_t ty = loY; uniform && hiY >= ty; ty++) {
+                    for (int32_t tx = loX; hiX >= tx; tx++) {
+                        int32_t idx = ty * texW + tx;
+
+                        if (srcRgb[idx] != s ||
+                            (tex->alpha && tex->alpha[idx] != ta)) {
+                            uniform = false;
+                            break;
+                        }
+                        if (tex->mask &&
+                            !(tex->mask[idx >> 3] & (1u << (idx & 7)))) {
+                            uniform = false;
+                            break;
+                        }
                     }
                 }
-                for (int32_t y = iy0; y < iy1; y++) {
-                    uint16_t* dst = dstRgb + y * dstW + ix0;
-                    uint16_t* end = dst + (ix1 - ix0);
 
-                    for (; dst < end; dst++) {
-                        uint16_t d = *dst;
-                        *dst = lr[(d >> 11) & 31] | lg[(d >> 5) & 63] |
-                               lb[d & 31];
+                if (uniform && (drawA == 255 || area >= 256)) {
+                    uint32_t a = tex->alpha
+                                     ? (drawA == 255 ? ta
+                                                     : swDiv255(ta * drawA))
+                                     : drawA;
+
+                    if (a == 0) return;
+                    if (a == 255) {
+                        for (int32_t y = iy0; y < iy1; y++) {
+                            swFillRGB565Row(dstRgb + y * dstW + ix0,
+                                            (size_t) (ix1 - ix0), s);
+                            if (dstAlpha)
+                                memset(dstAlpha + y * dstW + ix0, 255,
+                                       (size_t) (ix1 - ix0));
+                        }
+                        return;
                     }
-                    if (dstAlpha) {
-                        uint8_t* da = dstAlpha + y * dstW + ix0;
-                        uint8_t* daEnd = da + (ix1 - ix0);
+                    {
+                        uint32_t invA = 255u - a;
+                        uint16_t lr[32], lg[64], lb[32];
+                        uint8_t la[256];
 
-                        for (; da < daEnd; da++) *da = la[*da];
+                        for (int32_t d = 0; d < 32; d++) {
+                            lr[d] = (uint16_t) (swDiv255(((s >> 11) & 31) * a +
+                                                         (uint32_t) d * invA) << 11);
+                            lb[d] = (uint16_t) swDiv255((s & 31) * a +
+                                                        (uint32_t) d * invA);
+                        }
+                        for (int32_t d = 0; d < 64; d++)
+                            lg[d] = (uint16_t) (swDiv255(((s >> 5) & 63) * a +
+                                                         (uint32_t) d * invA) << 5);
+                        if (dstAlpha) {
+                            for (int32_t d = 0; d < 256; d++) {
+                                int32_t oa = (int32_t) a +
+                                             (int32_t) swDiv255((uint32_t) d * invA);
+                                la[d] = (uint8_t) (oa > 255 ? 255 : oa);
+                            }
+                        }
+                        for (int32_t y = iy0; y < iy1; y++) {
+                            uint16_t* dst = dstRgb + y * dstW + ix0;
+                            uint16_t* end = dst + (ix1 - ix0);
+
+                            for (; dst < end; dst++) {
+                                uint16_t d = *dst;
+                                *dst = lr[(d >> 11) & 31] | lg[(d >> 5) & 63] |
+                                       lb[d & 31];
+                            }
+                            if (dstAlpha) {
+                                uint8_t* da = dstAlpha + y * dstW + ix0;
+                                uint8_t* daEnd = da + (ix1 - ix0);
+
+                                for (; da < daEnd; da++) *da = la[*da];
+                            }
+                        }
+                        return;
                     }
                 }
-                return;
             }
         }
     }
