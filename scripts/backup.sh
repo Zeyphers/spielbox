@@ -54,9 +54,10 @@ snapshot()
     rm -f "$idx"
     commit=$(git -C "$dir" commit-tree "$tree" -p HEAD \
              -m "Uncommitted work in $(basename "$dir") on $branch, $(date '+%Y-%m-%d %H:%M')")
-    if git -C "$dir" push -q -f origin "$commit:refs/heads/wip/$branch"; then
+    if out=$(git -C "$dir" push -q -f origin "$commit:refs/heads/wip/$branch" 2>&1); then
         echo "  $(basename "$dir"): uncommitted work saved as wip/$branch"
     else
+        echo "$out"
         echo "  $(basename "$dir"): FAILED to save uncommitted work"
         failed=1
     fi
