@@ -33,7 +33,16 @@
 #define SW_HEAP_RESERVE (16u * 1024u * 1024u)
 
 #define SW_TXTR_MAGIC 0x43585455u /* "UTXC" */
-#define SW_TXTR_VERSION 1u
+/* Version 2 keeps each plane in vertical strips SW_TXTR_STRIP texels wide,
+ * left to right, each strip's rows top to bottom, so a crop reads only its
+ * own columns instead of whole page rows. Version 1, still read, is the same
+ * layout with one strip as wide as the page. */
+#define SW_TXTR_VERSION 2u
+#define SW_TXTR_STRIP 64
+/* Buffers for strip reads and writes: a crop's is sized to the crop up to
+ * the first, so it rarely makes the heap evict anything. */
+#define SW_TXTR_CROP_IO 8192u
+#define SW_TXTR_PAGE_IO 65536u
 #define SW_TXTR_HEADER_BYTES 32u
 #define SW_TXTR_MAX_DIM 4096u
 #define SW_TXTR_ALPHA_MASK 1u
@@ -827,43 +836,148 @@ static bool swCachePath(SWRenderer* r, uint32_t pageId, const char* suffix,
     return n > 0 && (size_t) n < len;
 }
 
+static int32_t swStripWidth(uint32_t version, uint32_t fw) {
+    return version == 1u ? (int32_t) fw : SW_TXTR_STRIP;
+}
+
+/* Bytes in one row of a strip ws texels wide, at 16, 8 or 1 bit a texel. */
+static size_t swStripRowBytes(int32_t ws, int bits) {
+    return bits == 1 ? ((size_t) ws + 7u) / 8u
+                     : (size_t) ws * (size_t) (bits / 8);
+}
+
+static size_t swPlaneFileBytes(int32_t fw, int32_t fh, int32_t stripW,
+                               int bits) {
+    size_t total = 0;
+
+    for (int32_t x0 = 0; x0 < fw; x0 += stripW) {
+        int32_t ws = fw - x0 < stripW ? fw - x0 : stripW;
+
+        total += swStripRowBytes(ws, bits) * (size_t) fh;
+    }
+    return total;
+}
+
+/* Copies columns [sx, sx + sw) of rows [sy, sy + sh) of the plane that starts
+ * at base into dst, rows sw texels wide. A 1-bit dst must be zeroed. Reads
+ * only go forward, and buf is needed unless the rect is the whole of a
+ * one-strip page. */
+static bool swReadPlaneRect(FILE* f, long base, int32_t fw, int32_t fh,
+                            int32_t stripW, int bits,
+                            int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                            uint8_t* dst, uint8_t* buf, size_t bufBytes) {
+    size_t stripBytes = swStripRowBytes(stripW, bits) * (size_t) fh;
+
+    if (sx == 0 && sw == fw && stripW >= fw && (bits != 1 || fw % 8 == 0)) {
+        size_t rowBytes = swStripRowBytes(fw, bits);
+
+        return fseek(f, base + (long) sy * (long) rowBytes, SEEK_SET) == 0 &&
+               swReadFull(f, dst, rowBytes * (size_t) sh);
+    }
+    if (!buf) return false;
+    for (int32_t x0 = sx - sx % stripW; x0 < sx + sw; x0 += stripW) {
+        int32_t ws = fw - x0 < stripW ? fw - x0 : stripW;
+        size_t rowBytes = swStripRowBytes(ws, bits);
+        int32_t cx0 = sx > x0 ? sx : x0;
+        int32_t cx1 = sx + sw < x0 + ws ? sx + sw : x0 + ws;
+        int32_t perRead = (int32_t) (bufBytes / rowBytes);
+        long strip = base + (long) (x0 / stripW) * (long) stripBytes;
+
+        if (perRead < 1 ||
+            fseek(f, strip + (long) sy * (long) rowBytes, SEEK_SET) != 0)
+            return false;
+        for (int32_t y = 0; y < sh; y += perRead) {
+            int32_t rows = sh - y < perRead ? sh - y : perRead;
+
+            if (!swReadFull(f, buf, rowBytes * (size_t) rows)) return false;
+            for (int32_t i = 0; i < rows; i++) {
+                const uint8_t* src = buf + rowBytes * (size_t) i;
+                size_t d = (size_t) (y + i) * (size_t) sw +
+                           (size_t) (cx0 - sx);
+                int32_t x = cx0;
+
+                if (bits != 1) {
+                    size_t bpp = (size_t) (bits / 8);
+
+                    memcpy(dst + d * bpp, src + (size_t) (cx0 - x0) * bpp,
+                           (size_t) (cx1 - cx0) * bpp);
+                    continue;
+                }
+                /* Byte-aligned runs, as every row of a whole page is. */
+                if (((cx0 - x0) & 7) == 0 && (d & 7u) == 0) {
+                    size_t bytes = (size_t) (cx1 - cx0) / 8u;
+
+                    memcpy(dst + d / 8u, src + (size_t) (cx0 - x0) / 8u,
+                           bytes);
+                    x += (int32_t) (bytes * 8u);
+                    d += bytes * 8u;
+                }
+                for (; x < cx1; x++, d++) {
+                    int32_t b = x - x0;
+
+                    if (src[b >> 3] & (1u << (b & 7)))
+                        dst[d >> 3] |= (uint8_t) (1u << (d & 7));
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/* Reads a cache file's header; false unless it is a page this build can read
+ * for this data file. */
+static bool swReadCacheHeader(FILE* f, const Texture* txtr, uint32_t pageId,
+                              uint32_t* version, uint32_t* w, uint32_t* h,
+                              uint32_t* kind) {
+    uint8_t header[SW_TXTR_HEADER_BYTES];
+
+    if (!swReadFull(f, header, sizeof(header))) return false;
+    *version = swGetU32LE(header + 4);
+    *w = swGetU32LE(header + 12);
+    *h = swGetU32LE(header + 16);
+    *kind = swGetU32LE(header + 20);
+    return swGetU32LE(header + 0) == SW_TXTR_MAGIC &&
+           (*version == 1u || *version == SW_TXTR_VERSION) &&
+           swGetU32LE(header + 8) == pageId &&
+           *w != 0 && *h != 0 &&
+           *w <= SW_TXTR_MAX_DIM && *h <= SW_TXTR_MAX_DIM &&
+           (*kind == SW_TXTR_ALPHA_MASK || *kind == SW_TXTR_ALPHA_8BIT) &&
+           /* A version 1 mask packs its rows end to end. */
+           !(*version == 1u && *kind == SW_TXTR_ALPHA_MASK && *w % 8u) &&
+           swGetU32LE(header + 24) == txtr->blobOffset &&
+           swGetU32LE(header + 28) == txtr->blobSize;
+}
+
 // Reads a converted page if the file exists and matches the data file. Any
 // mismatch falls back to a decode; the caller never sees a partial page.
 static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
     DataWin* dw = r->base.dataWin;
     Texture* txtr = &dw->txtr.textures[pageId];
     char path[SW_TXTR_CACHE_PATH_BYTES];
-    uint8_t header[SW_TXTR_HEADER_BYTES];
-    uint32_t w, h, kind, keyOffset, keySize;
-    size_t count, rgbBytes, planeBytes, need;
+    uint32_t version, w, h, kind;
+    size_t count, rgbBytes, planeBytes, need, rgbFile, planeFile;
+    int32_t stripW;
+    int bits;
     uint16_t* rgb;
     uint8_t* plane;
+    uint8_t* buf = nullptr;
     FILE* f;
+    bool ok;
 
     if (txtr->blobOffset == 0 || txtr->blobSize == 0) return false;
     if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return false;
     f = fopen(path, "rb");
     if (!f) return false;
 
-    if (!swReadFull(f, header, sizeof(header))) goto reject;
-    if (swGetU32LE(header + 0) != SW_TXTR_MAGIC) goto reject;
-    if (swGetU32LE(header + 4) != SW_TXTR_VERSION) goto reject;
-    if (swGetU32LE(header + 8) != pageId) goto reject;
-    w = swGetU32LE(header + 12);
-    h = swGetU32LE(header + 16);
-    kind = swGetU32LE(header + 20);
-    keyOffset = swGetU32LE(header + 24);
-    keySize = swGetU32LE(header + 28);
-    if (w == 0 || h == 0 || w > SW_TXTR_MAX_DIM || h > SW_TXTR_MAX_DIM)
-        goto reject;
-    if (kind != SW_TXTR_ALPHA_MASK && kind != SW_TXTR_ALPHA_8BIT) goto reject;
-    if (keyOffset != txtr->blobOffset || keySize != txtr->blobSize)
+    if (!swReadCacheHeader(f, txtr, pageId, &version, &w, &h, &kind))
         goto reject;
 
     count = (size_t) w * (size_t) h;
     rgbBytes = count * sizeof(uint16_t);
     planeBytes = kind == SW_TXTR_ALPHA_MASK ? (count + 7u) / 8u : count;
     need = rgbBytes + planeBytes;
+    stripW = swStripWidth(version, w);
+    bits = kind == SW_TXTR_ALPHA_MASK ? 1 : 8;
 
     // Both targets are little-endian, so the planes are read as written.
     swEvictFor(r, need, pageId);
@@ -892,8 +1006,25 @@ static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
         }
         ut_heap_clear_oom();
     }
-    if (!swReadFull(f, rgb, rgbBytes) || !swReadFull(f, plane, planeBytes) ||
-        fgetc(f) != EOF) {
+    if (stripW < (int32_t) w) {
+        buf = (uint8_t*) malloc(SW_TXTR_PAGE_IO);
+        if (!buf) ut_heap_clear_oom();
+    }
+    if (bits == 1) memset(plane, 0, planeBytes);
+    rgbFile = swPlaneFileBytes((int32_t) w, (int32_t) h, stripW, 16);
+    planeFile = swPlaneFileBytes((int32_t) w, (int32_t) h, stripW, bits);
+    ok = swReadPlaneRect(f, (long) SW_TXTR_HEADER_BYTES, (int32_t) w,
+                         (int32_t) h, stripW, 16, 0, 0, (int32_t) w,
+                         (int32_t) h, (uint8_t*) rgb, buf, SW_TXTR_PAGE_IO) &&
+         swReadPlaneRect(f, (long) (SW_TXTR_HEADER_BYTES + rgbFile),
+                         (int32_t) w, (int32_t) h, stripW, bits, 0, 0,
+                         (int32_t) w, (int32_t) h, plane, buf,
+                         SW_TXTR_PAGE_IO) &&
+         fseek(f, (long) (SW_TXTR_HEADER_BYTES + rgbFile + planeFile),
+               SEEK_SET) == 0 &&
+         fgetc(f) == EOF;
+    free(buf);
+    if (!ok) {
         free(rgb);
         free(plane);
         goto reject;
@@ -934,28 +1065,17 @@ static bool swCacheDims(SWRenderer* r, uint32_t pageId, int32_t* outW, int32_t* 
     DataWin* dw = r->base.dataWin;
     Texture* txtr = &dw->txtr.textures[pageId];
     char path[SW_TXTR_CACHE_PATH_BYTES];
-    uint8_t header[SW_TXTR_HEADER_BYTES];
-    uint32_t w, h, keyOffset, keySize;
+    uint32_t version, w, h, kind;
     FILE* f;
+    bool ok;
 
     if (txtr->blobOffset == 0 || txtr->blobSize == 0) return false;
     if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return false;
     f = fopen(path, "rb");
     if (!f) return false;
-    if (!swReadFull(f, header, sizeof(header)) ||
-        swGetU32LE(header + 0) != SW_TXTR_MAGIC ||
-        swGetU32LE(header + 4) != SW_TXTR_VERSION ||
-        swGetU32LE(header + 8) != pageId) {
-        fclose(f);
-        return false;
-    }
-    w = swGetU32LE(header + 12);
-    h = swGetU32LE(header + 16);
-    keyOffset = swGetU32LE(header + 24);
-    keySize = swGetU32LE(header + 28);
+    ok = swReadCacheHeader(f, txtr, pageId, &version, &w, &h, &kind);
     fclose(f);
-    if (w == 0 || h == 0 || w > SW_TXTR_MAX_DIM || h > SW_TXTR_MAX_DIM ||
-        keyOffset != txtr->blobOffset || keySize != txtr->blobSize) return false;
+    if (!ok) return false;
     *outW = (int32_t) w;
     *outH = (int32_t) h;
     return true;
@@ -968,14 +1088,13 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     DataWin* dw = r->base.dataWin;
     Texture* txtr = &dw->txtr.textures[pageId];
     char path[SW_TXTR_CACHE_PATH_BYTES];
-    uint8_t header[SW_TXTR_HEADER_BYTES];
-    uint32_t fw, fh, kind, keyOffset, keySize;
-    size_t count, rgbBytes, planeBytes, need;
+    uint32_t version, fw, fh, kind;
+    size_t count, rgbBytes, planeBytes, need, rgbFile, rowBytes, bufBytes;
+    int32_t stripW;
+    int bits;
     uint16_t* rgb = nullptr;
     uint8_t* plane = nullptr;
-    uint8_t* rgbRow = nullptr;
-    uint8_t* maskRow = nullptr;
-    uint8_t* alphaRow = nullptr;
+    uint8_t* buf = nullptr;
     FILE* f;
     bool ok = false;
 
@@ -983,19 +1102,8 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     if (!swCachePath(r, pageId, "bin", path, sizeof(path))) return false;
     f = fopen(path, "rb");
     if (!f) return false;
-    if (!swReadFull(f, header, sizeof(header))) goto done;
-    if (swGetU32LE(header + 0) != SW_TXTR_MAGIC ||
-        swGetU32LE(header + 4) != SW_TXTR_VERSION ||
-        swGetU32LE(header + 8) != pageId) goto done;
-    fw = swGetU32LE(header + 12);
-    fh = swGetU32LE(header + 16);
-    kind = swGetU32LE(header + 20);
-    keyOffset = swGetU32LE(header + 24);
-    keySize = swGetU32LE(header + 28);
-    if (fw == 0 || fh == 0 || fw > SW_TXTR_MAX_DIM || fh > SW_TXTR_MAX_DIM)
+    if (!swReadCacheHeader(f, txtr, pageId, &version, &fw, &fh, &kind))
         goto done;
-    if (kind != SW_TXTR_ALPHA_MASK && kind != SW_TXTR_ALPHA_8BIT) goto done;
-    if (keyOffset != txtr->blobOffset || keySize != txtr->blobSize) goto done;
 
     if (sx < 0) { sw += sx; sx = 0; }
     if (sy < 0) { sh += sy; sy = 0; }
@@ -1039,51 +1147,26 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
         if (!rgb || !plane) goto done;
         ut_heap_clear_oom();
     }
-
-    /* Whole rows, read forward: a seek per row is seconds on a hard disk. */
-    rgbRow = (uint8_t*) malloc((size_t) fw * 2u);
-    if (!rgbRow) goto done;
-    if (fseek(f, (long) SW_TXTR_HEADER_BYTES +
-                 (long) sy * (long) fw * 2, SEEK_SET) != 0)
+    stripW = swStripWidth(version, fw);
+    bits = kind == SW_TXTR_ALPHA_MASK ? 1 : 8;
+    rowBytes = swStripRowBytes(stripW, 16);
+    bufBytes = rowBytes * (size_t) sh;
+    if (bufBytes > SW_TXTR_CROP_IO) bufBytes = SW_TXTR_CROP_IO;
+    if (bufBytes < rowBytes) bufBytes = rowBytes;
+    buf = (uint8_t*) malloc(bufBytes);
+    if (!buf) {
+        ut_heap_clear_oom();
         goto done;
-    for (int32_t y = 0; y < sh; y++) {
-        if (!swReadFull(f, rgbRow, (size_t) fw * 2u)) goto done;
-        memcpy(rgb + (size_t) y * (size_t) sw, rgbRow + (size_t) sx * 2u,
-               (size_t) sw * 2u);
     }
-
-    if (kind == SW_TXTR_ALPHA_MASK) {
-        size_t rowBytes = ((size_t) fw + 7u) / 8u;
-        maskRow = (uint8_t*) malloc(rowBytes);
-        if (!maskRow) goto done;
-        memset(plane, 0, planeBytes);
-        if (fseek(f, (long) SW_TXTR_HEADER_BYTES +
-                     (long) fw * (long) fh * 2 +
-                     (long) sy * (long) rowBytes, SEEK_SET) != 0)
-            goto done;
-        for (int32_t y = 0; y < sh; y++) {
-            if (!swReadFull(f, maskRow, rowBytes)) goto done;
-            for (int32_t x = 0; x < sw; x++) {
-                int32_t srcBit = sx + x;
-                if (maskRow[srcBit >> 3] & (1u << (srcBit & 7))) {
-                    size_t dstBit = (size_t) y * (size_t) sw + (size_t) x;
-                    plane[dstBit >> 3] |= (uint8_t) (1u << (dstBit & 7));
-                }
-            }
-        }
-    } else {
-        alphaRow = (uint8_t*) malloc((size_t) fw);
-        if (!alphaRow) goto done;
-        if (fseek(f, (long) SW_TXTR_HEADER_BYTES +
-                     (long) fw * (long) fh * 2 +
-                     (long) sy * (long) fw, SEEK_SET) != 0)
-            goto done;
-        for (int32_t y = 0; y < sh; y++) {
-            if (!swReadFull(f, alphaRow, (size_t) fw)) goto done;
-            memcpy(plane + (size_t) y * (size_t) sw, alphaRow + (size_t) sx,
-                   (size_t) sw);
-        }
-    }
+    rgbFile = swPlaneFileBytes((int32_t) fw, (int32_t) fh, stripW, 16);
+    if (bits == 1) memset(plane, 0, planeBytes);
+    if (!swReadPlaneRect(f, (long) SW_TXTR_HEADER_BYTES, (int32_t) fw,
+                         (int32_t) fh, stripW, 16, sx, sy, sw, sh,
+                         (uint8_t*) rgb, buf, bufBytes) ||
+        !swReadPlaneRect(f, (long) (SW_TXTR_HEADER_BYTES + rgbFile),
+                         (int32_t) fw, (int32_t) fh, stripW, bits,
+                         sx, sy, sw, sh, plane, buf, bufBytes))
+        goto done;
 
     t->rgb = rgb;
     t->alpha = kind == SW_TXTR_ALPHA_8BIT ? plane : NULL;
@@ -1099,15 +1182,48 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     ok = true;
 
 done:
-    free(rgbRow);
-    free(maskRow);
-    free(alphaRow);
+    free(buf);
     if (!ok) {
         free(rgb);
         free(plane);
     }
     fclose(f);
     return ok;
+}
+
+/* Writes one plane in strips; bits is 16, 8 or 1 a texel. */
+static bool swWritePlane(FILE* f, const uint8_t* src, int32_t w, int32_t h,
+                         int bits, uint8_t* buf) {
+    for (int32_t x0 = 0; x0 < w; x0 += SW_TXTR_STRIP) {
+        int32_t ws = w - x0 < SW_TXTR_STRIP ? w - x0 : SW_TXTR_STRIP;
+        size_t rowBytes = swStripRowBytes(ws, bits);
+        size_t used = 0;
+
+        for (int32_t y = 0; y < h; y++) {
+            uint8_t* row = buf + used;
+
+            if (bits == 1) {
+                memset(row, 0, rowBytes);
+                for (int32_t x = 0; x < ws; x++) {
+                    size_t b = (size_t) y * (size_t) w + (size_t) (x0 + x);
+
+                    if (src[b >> 3] & (1u << (b & 7)))
+                        row[x >> 3] |= (uint8_t) (1u << (x & 7));
+                }
+            } else {
+                size_t bpp = (size_t) (bits / 8);
+
+                memcpy(row, src + ((size_t) y * (size_t) w + (size_t) x0) * bpp,
+                       rowBytes);
+            }
+            used += rowBytes;
+            if (used + rowBytes > SW_TXTR_PAGE_IO || y == h - 1) {
+                if (!swWriteFull(f, buf, used)) return false;
+                used = 0;
+            }
+        }
+    }
+    return true;
 }
 
 // Writes a decoded page through a temporary name, so a reset mid-write leaves
@@ -1122,6 +1238,7 @@ static void swSaveCache(SWRenderer* r, uint32_t pageId, const SWTexture* t) {
     size_t rgbBytes = count * sizeof(uint16_t);
     size_t planeBytes = t->mask ? (count + 7u) / 8u : count;
     const uint8_t* plane = t->mask ? t->mask : t->alpha;
+    uint8_t* buf;
     FILE* f;
     bool ok;
 
@@ -1145,15 +1262,23 @@ static void swSaveCache(SWRenderer* r, uint32_t pageId, const SWTexture* t) {
     swPutU32LE(header + 24, txtr->blobOffset);
     swPutU32LE(header + 28, txtr->blobSize);
 
+    buf = (uint8_t*) malloc(SW_TXTR_PAGE_IO);
+    if (!buf) {
+        ut_heap_clear_oom();
+        return;
+    }
     f = fopen(tmp, "wb");
     if (!f) {
+        free(buf);
         r->cacheWriteFailed = true;
         logWarn("SW: Cannot write texture cache %s\n", tmp);
         return;
     }
     ok = swWriteFull(f, header, sizeof(header)) &&
-         swWriteFull(f, t->rgb, rgbBytes) &&
-         plane != NULL && swWriteFull(f, plane, planeBytes);
+         swWritePlane(f, (const uint8_t*) t->rgb, t->w, t->h, 16, buf) &&
+         plane != NULL &&
+         swWritePlane(f, plane, t->w, t->h, t->mask ? 1 : 8, buf);
+    free(buf);
     if (fclose(f) != 0) ok = false;
 
     if (ok && rename(tmp, path) == 0) {
@@ -1538,17 +1663,28 @@ static int32_t swCoverTexels(int32_t c, int32_t st, int32_t lo, int32_t hi,
     int32_t half = (st < 0 ? -st : st) / 2;
     int32_t first = (c - half) >> 16;
     int32_t last = (c + half - 1) >> 16;
-    int32_t n, span;
+    int32_t span;
 
     if (first < lo) first = lo;
     if (last > hi) last = hi;
     if (last < first) return 0;
     span = last - first;
-    n = span < 3 ? span + 1 : 4;
-    for (int32_t i = 0; i < n; i++)
-        out[i] = n == 1 ? first : first + (span * i) / (n - 1);
-    return n;
+    /* Up to three taps are the span's own texels; no division on the ARM. */
+    out[0] = first;
+    out[1] = first + 1;
+    out[2] = first + 2;
+    if (span < 3) return span + 1;
+    out[1] = first + span / 3;
+    out[2] = first + (span * 2) / 3;
+    out[3] = last;
+    return 4;
 }
+
+/* 65536 / n + 1: (x * it) >> 16 is x / n for every x a 4x4 window reaches. */
+static const uint32_t s_coverRecip[17] = {
+    0, 65537, 32769, 21846, 16385, 13108, 10923, 9363, 8193,
+    7282, 6554, 5958, 5462, 5042, 4682, 4370, 4097
+};
 
 static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                            int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
@@ -1580,19 +1716,16 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
             int32_t tx = u >> 16;
 
             if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+            uint32_t cover;
+            uint16_t s;
             {
                 int32_t idx = ty * texW + tx;
                 uint32_t ta = swTextureAlpha(tex, idx);
 
+                /* A shown texel is its own mean: colour and coverage as is. */
                 if (ta != 0) {
-                    sumA = ta;
-                    n = 1;
-                    {
-                        uint16_t c = tex->rgb[idx];
-                        sumR = ((c >> 11) & 31) * ta;
-                        sumG = ((c >> 5) & 63) * ta;
-                        sumB = (c & 31) * ta;
-                    }
+                    cover = ta;
+                    s = tex->rgb[idx];
                     goto blend;
                 }
             }
@@ -1601,9 +1734,10 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                 for (int32_t i = 0; i < ncols; i++) {
                     int32_t idx = rows[j] * texW + cols[i];
                     uint32_t ta = swTextureAlpha(tex, idx);
-                    uint16_t c = tex->rgb[idx];
 
                     n++;
+                    if (ta == 0) continue;
+                    uint16_t c = tex->rgb[idx];
                     sumA += ta;
                     sumR += ((c >> 11) & 31) * ta;
                     sumG += ((c >> 5) & 63) * ta;
@@ -1611,11 +1745,17 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                 }
             }
             if (n == 0 || sumA == 0) continue;
+            /* One division per pixel: x / sumA is (x * inv) >> 32, exact for
+             * every x and sumA a 4x4 window reaches. */
+            {
+                uint64_t inv = (uint64_t) (0xFFFFFFFFu / sumA) + 1u;
+
+                cover = (sumA + n / 2) * s_coverRecip[n] >> 16;
+                s = swPack((int32_t) (((sumR + sumA / 2) * inv) >> 32),
+                           (int32_t) (((sumG + sumA / 2) * inv) >> 32),
+                           (int32_t) (((sumB + sumA / 2) * inv) >> 32));
+            }
 blend:;
-            uint32_t cover = (sumA + n / 2) / n;
-            uint16_t s = swPack((int32_t) ((sumR + sumA / 2) / sumA),
-                                (int32_t) ((sumG + sumA / 2) / sumA),
-                                (int32_t) ((sumB + sumA / 2) / sumA));
             uint32_t a = drawA == 255 ? cover : swDiv255(cover * drawA);
             if (a == 0) continue;
             int32_t dstIdx = y * dstW + x;
@@ -5578,7 +5718,12 @@ int SWRenderer_prebuildCache(Renderer* renderer) {
     for (uint32_t i = 0; i < r->textureCount; i++) {
         SWTexture* t = NULL;
 
-        if (swEnsureTexture(r, (int32_t) i, &t)) pages++;
+        if (swEnsureTexture(r, (int32_t) i, &t)) {
+            /* Rewritten even when read from the cache, so an older
+             * layout comes out in the current one. */
+            swSaveCache(r, i, t);
+            pages++;
+        }
         /* The file is on disk, so a resident page only fragments the heap the
          * next decode needs. */
         while (swEvictOldest(r, UINT32_MAX, "cache prebuild")) {}
