@@ -9,7 +9,7 @@ is searched. Needs libzim, lxml and Pillow.
 Pack files (all little-endian):
   art.N   articles, each raw-deflated markup (below), split under 4 GB
   art.idx per article: u32 file, u32 offset, u32 packed size, u32 size
-  img.N   pictures, baseline JPEGs that fit 320x240
+  img.N   pictures, baseline JPEGs of at most 200 pixels a side
   img.idx per picture: u32 file, u32 offset, u32 size, u16 width, u16 height
   titles.txt  "key<TAB>title<TAB>article<TAB>target title", sorted by key;
               redirects carry the title they lead to, articles leave it empty
@@ -30,7 +30,8 @@ from PIL import Image
 SPLIT = 3_800_000_000
 MAX_MARKUP = 200_000                # longer articles are cut off
 MIN_PIC = 48                        # smaller pictures are icons and flags
-FIT = (320, 240)
+FIT = (200, 200)                    # longest side; the viewer scales it up
+QUALITY = 40
 
 SKIP_CLASS = re.compile(r"\b(navbox|reflist|references|mw-references-wrap|"
                         r"sidebar|metadata|ambox|hatnote|mw-editsection|"
@@ -190,7 +191,7 @@ def jpeg(blob):
         im = im.convert("RGB")
         im.thumbnail(FIT, Image.LANCZOS)
         b = io.BytesIO()
-        im.save(b, "JPEG", quality=78, optimize=True)  # baseline: no progressive
+        im.save(b, "JPEG", quality=QUALITY, optimize=True)  # baseline: no progressive
         return b.getvalue(), im.size
     except Exception:
         return None

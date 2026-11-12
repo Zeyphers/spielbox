@@ -43,6 +43,7 @@
 #include "games/doom/doom_podbox.h"
 #include "games/undertale/undertale.h"
 #include "bitmaps/podcraftbox.h"
+#include "bitmaps/wikipediabox.h"
 
 #ifdef SIMULATOR
 void test_save_screen(const char *filename)
@@ -122,15 +123,19 @@ struct native_game
     const char *title;
     const char *cover_id;
     const unsigned short *art;  /* built-in cover, used when no JPEG is found */
+    short art_w, art_h;
     int (*launch)(void);
     bool (*cover_draw)(int x, int y, int size);
 };
 
 static const struct native_game native_games[] = {
-    { "PodCraft", "podcraft", podcraftbox, podcraft_screen, NULL },
-    { "Wikipedia", "wikipedia", NULL, wiki_screen, NULL },
-    { "DOOM", "doom", NULL, doom_screen, doom_cover_draw },
-    { "Undertale", "undertale", NULL, undertale_screen, undertale_cover_draw },
+    { "PodCraft", "podcraft", podcraftbox, BMPWIDTH_podcraftbox,
+      BMPHEIGHT_podcraftbox, podcraft_screen, NULL },
+    { "Wikipedia", "wikipedia", wikipediabox, BMPWIDTH_wikipediabox,
+      BMPHEIGHT_wikipediabox, wiki_screen, NULL },
+    { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw },
+    { "Undertale", "undertale", NULL, 0, 0, undertale_screen,
+      undertale_cover_draw },
 };
 
 static struct row rows[ROW_MAX];
@@ -252,7 +257,7 @@ static void layout(void)
     struct viewport ui;
 
     gui_synclist_set_viewport_defaults(&ui, SCREEN_MAIN);
-    cover_side = MIN(ui.height - 2 * COVER_PAD, 120);
+    cover_side = MIN(ui.height - 2 * COVER_PAD, 128);
     cover_vp = ui;
     cover_vp.width = cover_side + 2 * COVER_PAD;
     cover_vp.x = ui.x + ui.width - cover_vp.width;
@@ -313,9 +318,9 @@ static void draw_cover(int item, bool force_reload)
                                        cover_side);
             if (!drawn && ng->art)
                 lcd_bitmap((const fb_data *)ng->art,
-                           (cover_vp.width - BMPWIDTH_podcraftbox) / 2,
-                           (cover_vp.height - BMPHEIGHT_podcraftbox) / 2,
-                           BMPWIDTH_podcraftbox, BMPHEIGHT_podcraftbox);
+                           (cover_vp.width - ng->art_w) / 2,
+                           (cover_vp.height - ng->art_h) / 2,
+                           ng->art_w, ng->art_h);
         }
     }
     else

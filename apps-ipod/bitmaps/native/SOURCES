@@ -17,4 +17,7 @@ podboxnoart.bmp
 /* PodCraft's cover in the Games menu */
 podcraftbox.bmp
 
+/* Wikipedia's cover in the Games menu */
+wikipediabox.bmp
+
 #endif /* BOOTLOADER */
