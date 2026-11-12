@@ -56,7 +56,7 @@ typedef struct {
  * the current crop takes its own slot instead of evicting the region other
  * draws are using. A battle with an enemy turning to dust uses more than 8
  * regions of one page, and each reload is a read from the cache file. */
-#define SW_PAGE_CROPS 32
+#define SW_PAGE_CROPS 96
 
 /* Blend tables for a solid source colour, shared by consecutive draws (the
  * dust's white particles differ only in alpha). */
