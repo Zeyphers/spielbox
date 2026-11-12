@@ -59,6 +59,14 @@ bool vo_show (bool show);
 bool vo_is_visible(void);
 void vo_setup (const mpeg2_sequence_t * sequence);
 void vo_set_clip_rect(const struct vo_rect *rc);
+
+/* How the picture meets the screen: the whole frame letterboxed, the frame
+ * zoomed until the screen is covered, or the frame pushed to fit. */
+#define VO_ASPECT_FIT     0
+#define VO_ASPECT_FILL    1
+#define VO_ASPECT_STRETCH 2
+void vo_set_aspect(int mode);
+int vo_get_aspect(void);
 bool vo_get_clip_rect(struct vo_rect *rc);
 void vo_dimensions(struct vo_ext *sz);
 void vo_cleanup (void);

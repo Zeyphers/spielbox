@@ -1,10 +1,14 @@
 /***************************************************************************
  * GNU General Public License (version 2+)
  *
- * Video playback: one clip on the screen, driven by the ported engine
- * in mpeg/. Music is stopped first and the engine's big buffer comes
- * from core_alloc, so playback gives everything back when it leaves.
- * There are no menus here; the buttons do one thing each.
+ * Video playback: one clip on the screen, driven by the ported engine in
+ * mpeg/. Music is stopped first and the engine's big buffer comes from
+ * core_alloc, so playback gives everything back when it leaves.
+ *
+ * Play pauses and resumes, the wheel is the volume, left and right step
+ * through 2x/4x/16x, Select cycles the aspect and a held Select opens the
+ * options. The bar along the bottom carries the clock and progress, and
+ * the .srt beside the clip is drawn over each frame as it is put up.
  ****************************************************************************/
 #include <stdio.h>
 #include <string.h>
@@ -27,10 +31,13 @@
 #include "draw/viewport.h"
 #include "skin/statusbar_skinned.h"
 #include "widgets/splash.h"
+#include "widgets/list.h"
 #include "root_menu.h"
 #include "screens/video/mpeg/mpegplayer.h"
 #include "screens/video/video_play.h"
 #include "screens/video/video_resume.h"
+#include "screens/video/video_opts.h"
+#include "screens/video/video_sub.h"
 
 /* The engine reads these; the old menus are gone, so both stay on. */
 struct mpeg_settings mpeg_settings = { 1, 1, 0 };
@@ -135,6 +142,17 @@ static void format_ts(char *buf, size_t len, uint32_t ticks)
         snprintf(buf, len, "%u:%02u", hms.min, hms.sec);
 }
 
+/* The options the clip plays with, and the state the per-frame callback
+ * reads: the clock it should draw subtitles for, and the rows the bar
+ * covers, so the text never lands under it. */
+static struct video_opts vopts;
+static volatile uint32_t frame_clock;
+static volatile int frame_bar;
+/* A held Select opened the menu, so its release is not a click; and a
+ * release whose press landed on the list is not one either. */
+static bool select_held;
+static bool select_down;
+
 /* Two filled triangles pointing 'dir' (>0 forward) and the rate text. */
 static void draw_ff_mark(int x, int y, int h, int dir, int rate)
 {
@@ -169,6 +187,11 @@ static void clear_ff_mark(void)
     lcd_update();
 }
 
+static int osd_rows(void)
+{
+    return 3 * font_get(FONT_SYSFIXED)->height + 10;
+}
+
 /* The bar owns the bottom rows while it is up, so the picture is clipped
  * above them: a frame arriving between two bar updates would erase it and
  * it would flash back once a second. Passing 0 gives the frame back to the
@@ -190,16 +213,32 @@ static void osd_exclude(int rows)
     vo_unlock();
 }
 
-/* Bottom status bar: the name, a progress bar and elapsed over total. */
+static const char *const aspect_names[VIDEO_ASPECT_COUNT] =
+{
+    "Fit", "Fill", "Stretch"
+};
+
+/* Hand the engine the aspect the options ask for. The clip the bar set
+ * has to go back on afterwards: vo_set_aspect recomputes the output rect
+ * from the whole screen. */
+static void apply_aspect(void)
+{
+    vo_lock();
+    vo_set_aspect(vopts.aspect);
+    vo_unlock();
+}
+
+/* Bottom status bar: the name, a progress bar and elapsed over total,
+ * with the aspect at the right of the clock and the menu hint above it. */
 static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
                      bool paused, int ff_rate, int ff_dir)
 {
     char tbuf[16], dbuf[16], line[64];
-    int fh, bh, y, bw, fill;
+    int fh, bh, y, bw, fill, w, i;
 
     lcd_setfont(FONT_SYSFIXED);
     fh = font_get(FONT_SYSFIXED)->height;
-    bh = 3 * fh + 10;
+    bh = osd_rows();
     y = LCD_HEIGHT - bh;
 
     lcd_set_drawmode(DRMODE_SOLID);
@@ -210,6 +249,10 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
     strlcpy(line, base_name(path), sizeof(line));
     lcd_putsxy(8, y + 2, line);
 
+    /* Three dots: a held Select opens the options. */
+    for (i = 0; i < 3; i++)
+        lcd_fillrect(LCD_WIDTH - 16 + i * 5, y + 3, 3, 3);
+
     format_ts(tbuf, sizeof(tbuf), shown);
     format_ts(dbuf, sizeof(dbuf), duration);
     if (paused && ff_rate == 0)
@@ -217,6 +260,9 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
     else
         snprintf(line, sizeof(line), "%s / %s", tbuf, dbuf);
     lcd_putsxy(8, y + 2 + 2 * fh, line);
+
+    lcd_getstringsize(aspect_names[vopts.aspect], &w, NULL);
+    lcd_putsxy(LCD_WIDTH - 8 - w, y + 2 + 2 * fh, aspect_names[vopts.aspect]);
 
     /* Progress bar between the name and the times. */
     bw = LCD_WIDTH - 16;
@@ -229,6 +275,8 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
         draw_ff_mark(LCD_WIDTH / 2 - 20, 8, 12, ff_dir, ff_rate);
 
     lcd_update();
+    /* Subtitles sit above the bar while it is up. */
+    frame_bar = bh;
     osd_exclude(bh);
 }
 
@@ -237,15 +285,115 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
  * would otherwise keep the last bar pixels forever. */
 static void hide_osd(void)
 {
-    int fh = font_get(FONT_SYSFIXED)->height;
-    int bh = 3 * fh + 10;
+    int bh = osd_rows();
     int y = LCD_HEIGHT - bh;
 
     lcd_set_drawmode(DRMODE_SOLID);
     lcd_set_foreground(LCD_BLACK);
     lcd_fillrect(0, y, LCD_WIDTH, bh);
     lcd_update();
+    frame_bar = 0;
     osd_exclude(0);
+}
+
+/* After every frame the engine puts up: the cue for the clock the player
+ * last looked at. Runs on the video thread, so it touches nothing but the
+ * snapshot globals above. */
+static void frame_drawn(void)
+{
+    if (!vopts.subs || !video_sub_present())
+        return;
+    video_sub_draw(frame_clock, vopts.sub_size, vopts.sub_colour,
+                   vopts.sub_pos, frame_bar);
+}
+
+/* ---- the options menu ---- */
+
+static const char *const size_names[VIDEO_SUB_SIZE_COUNT] =
+{
+    "Small", "Normal", "Large"
+};
+static const char *const pos_names[2] = { "Bottom", "Top" };
+static const char *const colour_names[VIDEO_SUB_COLOUR_COUNT] =
+{
+    "White", "Yellow", "Cyan", "Green", "Pink"
+};
+
+static const char *opt_name(int item, void *data, char *buf, size_t len)
+{
+    (void)data;
+    switch (item)
+    {
+    case 0:
+        snprintf(buf, len, "Aspect: %s", aspect_names[vopts.aspect]);
+        break;
+    case 1:
+        if (!video_sub_present())
+            strlcpy(buf, "Subtitles: None", len);
+        else
+            snprintf(buf, len, "Subtitles: %s", vopts.subs ? "On" : "Off");
+        break;
+    case 2:
+        snprintf(buf, len, "Subtitle size: %s", size_names[vopts.sub_size]);
+        break;
+    case 3:
+        snprintf(buf, len, "Subtitle colour: %s",
+                 colour_names[vopts.sub_colour]);
+        break;
+    default:
+        snprintf(buf, len, "Subtitle position: %s", pos_names[vopts.sub_pos]);
+        break;
+    }
+    return buf;
+}
+
+/* OK changes the row in place; MENU closes the menu rather than leaving
+ * the player, so this returns CANCEL for it. */
+static int opt_action(int action, struct gui_synclist *lists)
+{
+    int sel;
+
+    if (action == ACTION_STD_MENU || action == ACTION_STD_CANCEL)
+        return ACTION_STD_CANCEL;
+    if (action != ACTION_STD_OK)
+        return action;
+
+    sel = gui_synclist_get_sel_pos(lists);
+    switch (sel)
+    {
+    case 0:
+        vopts.aspect = (uint8_t)((vopts.aspect + 1) % VIDEO_ASPECT_COUNT);
+        break;
+    case 1:
+        if (video_sub_present())
+            vopts.subs = !vopts.subs;
+        break;
+    case 2:
+        vopts.sub_size = (uint8_t)((vopts.sub_size + 1) % VIDEO_SUB_SIZE_COUNT);
+        video_sub_set_size(vopts.sub_size);
+        break;
+    case 3:
+        vopts.sub_colour = (uint8_t)((vopts.sub_colour + 1)
+                                     % VIDEO_SUB_COLOUR_COUNT);
+        break;
+    default:
+        vopts.sub_pos = vopts.sub_pos == VIDEO_SUB_BOTTOM
+                        ? VIDEO_SUB_TOP : VIDEO_SUB_BOTTOM;
+        break;
+    }
+    video_opts_save(&vopts);
+    return ACTION_REDRAW;
+}
+
+static void options_menu(void)
+{
+    struct simplelist_info info;
+    char title[] = "Video Options";
+
+    simplelist_info_init(&info, title, 5, NULL);
+    info.get_name = opt_name;
+    info.action_callback = opt_action;
+    simplelist_show_list(&info);
 }
 
 int video_play(const char *path)
@@ -256,6 +404,8 @@ int video_play(const char *path)
     int ff_rate = 0, ff_dir = 1;
     int ret = GO_TO_PREVIOUS;
     bool opened = false, engine_up = false;
+
+    video_opts_load(&vopts);
 
     /* Music owns nearly all of core while it plays; stopping it frees
      * the heap the engine's buffer comes from. Playback reclaims the
@@ -283,6 +433,9 @@ int video_play(const char *path)
     }
     opened = true;
 
+    video_sub_open(path);
+    video_sub_set_size(vopts.sub_size);
+
     duration = stream_get_duration();
     resume = video_resume_get(path);
     if (resume >= duration && duration > 0)
@@ -296,6 +449,8 @@ int video_play(const char *path)
         goto out_file;
     }
     shown = resume;
+    frame_clock = resume;
+    stream_set_callback(VIDEO_SET_POST_FRAME_CALLBACK, (void *)frame_drawn);
 
     lcd_setfont(FONT_SYSFIXED);
     lcd_set_foreground(LCD_WHITE);
@@ -303,6 +458,7 @@ int video_play(const char *path)
     lcd_clear_display();
     lcd_update();
     stream_show_vo(true);
+    apply_aspect();
     draw_osd(path, shown, duration, false, 0, 1);
     osd_tick = current_tick;
     time_tick = current_tick;
@@ -311,8 +467,38 @@ int video_play(const char *path)
     {
         long btn = button_get_w_tmo(HZ / 10);
         long now = current_tick;
+        long plain = btn & ~(BUTTON_REL | BUTTON_REPEAT);
+        uint32_t clock_start;
 
-        if (btn & (BUTTON_REL | BUTTON_REPEAT))
+        /* Subtitles follow the clock whether or not the bar is up. The
+         * engine's clock stops with playback, so a paused picture keeps
+         * the time it was paused at. */
+        if (!paused && ff_rate == 0)
+            frame_clock = stream_get_seek_time(&clock_start) - clock_start;
+
+        /* Select acts on release, so a held one opens the menu rather than
+         * cycling the aspect on its way there. */
+        if (plain == BUTTON_SELECT && (btn & (BUTTON_REL | BUTTON_REPEAT)))
+        {
+            if (btn & BUTTON_REPEAT)
+            {
+                select_held = true;
+                btn = BUTTON_SELECT | BUTTON_REPEAT;
+            }
+            else
+            {
+                btn = (select_down && !select_held) ? BUTTON_SELECT
+                                                    : BUTTON_NONE;
+                select_held = select_down = false;
+            }
+        }
+        else if (plain == BUTTON_SELECT)
+        {
+            /* The press itself; the release decides what it was. */
+            select_down = true;
+            btn = BUTTON_NONE;
+        }
+        else if (btn & (BUTTON_REL | BUTTON_REPEAT))
         {
             /* The wheel repeats while it turns; anything else repeating
              * or coming up is not a click. */
@@ -325,7 +511,39 @@ int video_play(const char *path)
                 btn &= ~BUTTON_REPEAT;
         }
 
-        if (btn == BUTTON_SCROLL_FWD || btn == BUTTON_SCROLL_BACK)
+        if (btn == (BUTTON_SELECT | BUTTON_REPEAT))
+        {
+            bool playing = !paused && ff_rate == 0;
+            uint32_t start;
+
+            keyclick_click(true, BUTTON_SELECT);
+            if (playing)
+            {
+                stream_pause();
+                paused = true;
+            }
+            /* The bar is gone while the menu is up, so the picture gets the
+             * whole screen back; otherwise the rows it covered keep the
+             * menu's pixels. */
+            show_osd = false;
+            frame_bar = 0;
+            osd_exclude(0);
+            options_menu();
+            apply_aspect();
+            osd_exclude(0);
+            stream_draw_frame(false);
+            if (playing)
+            {
+                stream_resume();
+                paused = false;
+            }
+            shown = stream_get_seek_time(&start) - start;
+            frame_clock = shown;
+            show_osd = true;
+            osd_tick = now;
+            draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
+        }
+        else if (btn == BUTTON_SCROLL_FWD || btn == BUTTON_SCROLL_BACK)
         {
             adjust_volume(btn == BUTTON_SCROLL_FWD ? 1 : -1);
             show_osd = true;
@@ -351,9 +569,23 @@ int video_play(const char *path)
             }
             else
             {
+                shown = frame_clock;
                 stream_pause();
                 paused = true;
             }
+            show_osd = true;
+            osd_tick = now;
+            draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
+        }
+        else if (btn == BUTTON_SELECT)
+        {
+            /* The aspect gets the one button the player has to spare. */
+            keyclick_click(true, btn);
+            vopts.aspect = (uint8_t)((vopts.aspect + 1) % VIDEO_ASPECT_COUNT);
+            video_opts_save(&vopts);
+            apply_aspect();
+            if (paused || ff_rate != 0)
+                stream_draw_frame(false);
             show_osd = true;
             osd_tick = now;
             draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
@@ -393,22 +625,6 @@ int video_play(const char *path)
             osd_tick = now;
             draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
         }
-        else if (btn == BUTTON_SELECT)
-        {
-            keyclick_click(true, btn);
-            show_osd = !show_osd;
-            osd_tick = now;
-            if (show_osd)
-                draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
-            else
-            {
-                /* The still picture repaints its own rows; the bar
-                 * below it needs wiping by hand. */
-                hide_osd();
-                if (paused || ff_rate != 0)
-                    stream_draw_frame(false);
-            }
-        }
         else if (btn == BUTTON_MENU)
         {
             keyclick_click(true, btn);
@@ -439,6 +655,7 @@ int video_play(const char *path)
             if ((uint64_t)next >= duration && duration > 0)
                 next = duration > 0 ? (int64_t)duration - 1 : 0;
             shown = (uint32_t)next;
+            frame_clock = shown;
             stream_seek(shown, SEEK_SET);
             stream_draw_frame(false);
             draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
@@ -455,6 +672,7 @@ int video_play(const char *path)
                 shown = stream_get_seek_time(&s) - s;
                 if (shown > duration)
                     shown = duration;
+                frame_clock = shown;
                 draw_osd(path, shown, duration, paused, 0, 1);
             }
             if (now - osd_tick >= 3 * HZ)
@@ -471,6 +689,7 @@ int video_play(const char *path)
     osd_exclude(0);
     stream_stop();
     video_resume_set(path, stream_get_resume_time());
+    video_sub_close();
 
 out_file:
     if (opened)

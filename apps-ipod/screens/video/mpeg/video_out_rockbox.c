@@ -40,8 +40,12 @@ struct vo_data
     int output_width;
     int output_height;
     unsigned flags;
+    int aspect;
+    int src_x, src_y, src_w, src_h;  /* frame window the output shows */
     struct vo_rect rc_vid;
     struct vo_rect rc_clip;
+    fb_data *scaled;
+    int scaled_handle;
     void (*post_draw_callback)(void);
 };
 
@@ -139,6 +143,96 @@ static inline void yuv_blit(uint8_t * const * buf, int src_x, int src_y,
     video_unlock();
 }
 
+/* BT.601 limited range, the same coefficients the thumbnail sampler uses. */
+static inline fb_data vo_rgb565(int y, int u, int v)
+{
+    int c = y - 16, d = u - 128, e = v - 128;
+    int r = (298 * c + 409 * e + 128) >> 8;
+    int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
+    int b = (298 * c + 516 * d + 128) >> 8;
+
+    if (r < 0) r = 0; else if (r > 255) r = 255;
+    if (g < 0) g = 0; else if (g > 255) g = 255;
+    if (b < 0) b = 0; else if (b > 255) b = 255;
+    return (fb_data)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+/* Nearest-neighbour scale of the visible part of the frame onto the screen.
+ * Fill and Stretch come here; Fit blits the frame as it is. The cost is one
+ * converted pixel per screen pixel, which is the price of not having a
+ * scaler in the LCD driver. */
+static void vo_blit_scaled(uint8_t * const * buf)
+{
+    int ow, oh, dw, dh, sw, sh, sx0, sy0, ox, oy;
+    int stride = vo.image_width;
+    unsigned xstep, ystep, yacc = 0;
+    int x, y;
+
+    if (vo.scaled == NULL)
+    {
+        vo.scaled_handle = core_alloc((size_t)LCD_WIDTH * LCD_HEIGHT
+                                      * sizeof(fb_data));
+        if (vo.scaled_handle <= 0)
+        {
+            /* No scratch: show the frame as Fit rather than nothing. */
+            yuv_blit(buf, 0, 0, stride, vo.output_x, vo.output_y,
+                     vo.output_width, vo.output_height);
+            return;
+        }
+        vo.scaled = core_get_data(vo.scaled_handle);
+    }
+
+    video_lock();
+
+    ow = vo.output_width;
+    oh = vo.output_height;
+    ox = vo.output_x;
+    oy = vo.output_y;
+    dw = vo.rc_vid.r - vo.rc_vid.l;
+    dh = vo.rc_vid.b - vo.rc_vid.t;
+
+    if (ow <= 0 || oh <= 0 || dw <= 0 || dh <= 0)
+    {
+        video_unlock();
+        return;
+    }
+
+    /* The part of the frame the visible destination covers. */
+    sw = vo.src_w * ow / dw;
+    sh = vo.src_h * oh / dh;
+    sx0 = vo.src_x + (ox - vo.rc_vid.l) * vo.src_w / dw;
+    sy0 = vo.src_y + (oy - vo.rc_vid.t) * vo.src_h / dh;
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+
+    xstep = (unsigned)((sw << 16) / ow);
+    ystep = (unsigned)((sh << 16) / oh);
+
+    for (y = 0; y < oh; y++)
+    {
+        int srow = sy0 + (int)(yacc >> 16);
+        const uint8_t *sy = buf[0] + (size_t)srow * stride;
+        const uint8_t *su = buf[1] + (size_t)(srow >> 1) * (stride >> 1);
+        const uint8_t *sv = buf[2] + (size_t)(srow >> 1) * (stride >> 1);
+        fb_data *dst = vo.scaled + (size_t)y * LCD_WIDTH;
+        unsigned xacc = 0;
+
+        for (x = 0; x < ow; x++)
+        {
+            int scol = sx0 + (int)(xacc >> 16);
+
+            dst[x] = vo_rgb565(sy[scol], su[scol >> 1], sv[scol >> 1]);
+            xacc += xstep;
+        }
+        yacc += ystep;
+    }
+
+    video_unlock();
+
+    lcd_bitmap_part(vo.scaled, 0, 0, LCD_WIDTH, ox, oy, ow, oh);
+    lcd_update_rect(ox, oy, ow, oh);
+}
+
 void vo_draw_frame(uint8_t * const * buf)
 {
     if ((vo.flags & (VO_NON_NULL_RECT | VO_VISIBLE)) !=
@@ -154,11 +248,15 @@ void vo_draw_frame(uint8_t * const * buf)
         vo_draw_black(NULL);
         DEBUGF("vo no frame\n");
     }
-    else
+    else if (vo.aspect == VO_ASPECT_FIT)
     {
         yuv_blit(buf, 0, 0, vo.image_width,
                  vo.output_x, vo.output_y, vo.output_width,
                  vo.output_height);
+    }
+    else
+    {
+        vo_blit_scaled(buf);
     }
 
     if (vo.post_draw_callback)
@@ -451,6 +549,64 @@ no_thumb_exit:
     return false;
 }
 
+/* Where the picture goes and which part of the frame it shows. Fit keeps
+ * the frame's own size and letterboxes it; the other two take the screen
+ * and either crop the frame to the screen's shape or squeeze it to fit. */
+static void vo_set_rects(void)
+{
+    int dw = vo.display_width, dh = vo.display_height;
+
+    vo.src_x = vo.src_y = 0;
+    vo.src_w = dw;
+    vo.src_h = dh;
+
+    if (vo.aspect != VO_ASPECT_FIT && dw > 0 && dh > 0)
+    {
+        vo.rc_vid.l = 0;
+        vo.rc_vid.t = 0;
+        vo.rc_vid.r = SCREEN_WIDTH;
+        vo.rc_vid.b = SCREEN_HEIGHT;
+        if (vo.aspect == VO_ASPECT_FILL)
+        {
+            if ((long)dw * SCREEN_HEIGHT > (long)SCREEN_WIDTH * dh)
+            {
+                /* Wider than the screen: keep the height, lose the sides. */
+                vo.src_h = dh;
+                vo.src_w = dh * SCREEN_WIDTH / SCREEN_HEIGHT;
+            }
+            else
+            {
+                vo.src_w = dw;
+                vo.src_h = dw * SCREEN_HEIGHT / SCREEN_WIDTH;
+            }
+            if (vo.src_w > dw) vo.src_w = dw;
+            if (vo.src_h > dh) vo.src_h = dh;
+            vo.src_x = (dw - vo.src_w) / 2;
+            vo.src_y = (dh - vo.src_h) / 2;
+        }
+    }
+    else if (dw >= SCREEN_WIDTH || dh >= SCREEN_HEIGHT)
+    {
+        vo.rc_vid.l = 0;
+        vo.rc_vid.r = SCREEN_WIDTH;
+        vo.rc_vid.t = 0;
+        vo.rc_vid.b = SCREEN_HEIGHT;
+    }
+    else
+    {
+        vo.rc_vid.l = (SCREEN_WIDTH - dw) / 2;
+        vo.rc_vid.t = (SCREEN_HEIGHT - dh) / 2;
+#ifdef HAVE_LCD_COLOR
+        vo.rc_vid.l &= ~1;
+        vo.rc_vid.t &= ~1;
+#endif
+        vo.rc_vid.r = vo.rc_vid.l + dw;
+        vo.rc_vid.b = vo.rc_vid.t + dh;
+    }
+
+    vo_set_clip_rect(&vo.rc_clip);
+}
+
 void vo_setup(const mpeg2_sequence_t * sequence)
 {
     vo.image_width = sequence->width;
@@ -463,35 +619,20 @@ void vo_setup(const mpeg2_sequence_t * sequence)
     vo.image_chroma_x = vo.image_width / sequence->chroma_width;
     vo.image_chroma_y = vo.image_height / sequence->chroma_height;
 
-    if (sequence->display_width >= SCREEN_WIDTH)
-    {
-        vo.rc_vid.l = 0;
-        vo.rc_vid.r = SCREEN_WIDTH;
-    }
-    else
-    {
-        vo.rc_vid.l = (SCREEN_WIDTH - sequence->display_width) / 2;
-#ifdef HAVE_LCD_COLOR
-        vo.rc_vid.l &= ~1;
-#endif
-        vo.rc_vid.r = vo.rc_vid.l + sequence->display_width;
-    }
+    vo_set_rects();
+}
 
-    if (sequence->display_height >= SCREEN_HEIGHT)
-    {
-        vo.rc_vid.t = 0;
-        vo.rc_vid.b = SCREEN_HEIGHT;
-    }
-    else
-    {
-        vo.rc_vid.t = (SCREEN_HEIGHT - sequence->display_height) / 2;
-#ifdef HAVE_LCD_COLOR
-        vo.rc_vid.t &= ~1;
-#endif
-        vo.rc_vid.b = vo.rc_vid.t + sequence->display_height;
-    }
+void vo_set_aspect(int mode)
+{
+    if (mode < VO_ASPECT_FIT || mode > VO_ASPECT_STRETCH)
+        mode = VO_ASPECT_FIT;
+    vo.aspect = mode;
+    vo_set_rects();
+}
 
-    vo_set_clip_rect(&vo.rc_clip);
+int vo_get_aspect(void)
+{
+    return vo.aspect;
 }
 
 void vo_dimensions(struct vo_ext *sz)
@@ -503,6 +644,9 @@ void vo_dimensions(struct vo_ext *sz)
 bool vo_init(void)
 {
     vo.flags = 0;
+    vo.scaled = NULL;
+    vo.scaled_handle = -1;
+    vo.aspect = VO_ASPECT_FIT;
     vo_rect_set_ext(&vo.rc_clip, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
     video_lock_init();
     return true;
@@ -528,6 +672,9 @@ bool vo_is_visible(void)
 void vo_cleanup(void)
 {
     vo.flags = 0;
+    if (vo.scaled_handle > 0)
+        vo.scaled_handle = core_free(vo.scaled_handle);
+    vo.scaled = NULL;
 }
 
 void vo_set_clip_rect(const struct vo_rect *rc)
