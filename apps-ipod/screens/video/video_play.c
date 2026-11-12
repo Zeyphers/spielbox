@@ -5,10 +5,9 @@
  * mpeg/. Music is stopped first and the engine's big buffer comes from
  * core_alloc, so playback gives everything back when it leaves.
  *
- * Play pauses and resumes, the wheel is the volume, left and right step
- * through 2x/4x/16x, Select cycles the aspect and a held Select opens the
- * options. The bar along the bottom carries the clock and progress, and
- * the .srt beside the clip is drawn over each frame as it is put up.
+ * Play is play and pause, Select shows and hides the bar along the bottom,
+ * left and right step through 2x/4x/16x, and a held Select picks the
+ * aspect. The wheel is the volume and Menu leaves.
  ****************************************************************************/
 #include <stdio.h>
 #include <string.h>
@@ -37,7 +36,6 @@
 #include "screens/video/video_play.h"
 #include "screens/video/video_resume.h"
 #include "screens/video/video_opts.h"
-#include "screens/video/video_sub.h"
 
 /* The engine reads these; the old menus are gone, so both stay on. */
 struct mpeg_settings mpeg_settings = { 1, 1, 0 };
@@ -142,14 +140,10 @@ static void format_ts(char *buf, size_t len, uint32_t ticks)
         snprintf(buf, len, "%u:%02u", hms.min, hms.sec);
 }
 
-/* The options the clip plays with, and the state the per-frame callback
- * reads: the clock it should draw subtitles for, and the rows the bar
- * covers, so the text never lands under it. */
 static struct video_opts vopts;
-static volatile uint32_t frame_clock;
-static volatile int frame_bar;
-/* A held Select opened the menu, so its release is not a click; and a
- * release whose press landed on the list is not one either. */
+
+/* A held Select opened the aspect list, so its release is not a click;
+ * and a release whose press landed on the list is not one either. */
 static bool select_held;
 static bool select_down;
 
@@ -218,9 +212,39 @@ static const char *const aspect_names[VIDEO_ASPECT_COUNT] =
     "Fit", "Fill", "Stretch"
 };
 
-/* Hand the engine the aspect the options ask for. The clip the bar set
- * has to go back on afterwards: vo_set_aspect recomputes the output rect
- * from the whole screen. */
+/* In Fit the picture covers only its own rectangle and the engine paints
+ * nothing else, so the rows around it keep whatever was drawn there last:
+ * the bar, the aspect list, or a stretched frame. They are painted black
+ * here whenever the geometry changes. */
+static void clear_bars(void)
+{
+    struct vo_ext sz;
+    int x, y, w, h;
+
+    if (vopts.aspect != VIDEO_ASPECT_FIT)
+        return;
+    if (!stream_vo_get_size(&sz) || sz.w <= 0 || sz.h <= 0)
+        return;
+
+    w = sz.w < LCD_WIDTH ? sz.w : LCD_WIDTH;
+    h = sz.h < LCD_HEIGHT ? sz.h : LCD_HEIGHT;
+    x = sz.w < LCD_WIDTH ? ((LCD_WIDTH - sz.w) / 2) & ~1 : 0;
+    y = sz.h < LCD_HEIGHT ? ((LCD_HEIGHT - sz.h) / 2) & ~1 : 0;
+
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_set_foreground(LCD_BLACK);
+    if (y > 0)
+        lcd_fillrect(0, 0, LCD_WIDTH, y);
+    if (y + h < LCD_HEIGHT)
+        lcd_fillrect(0, y + h, LCD_WIDTH, LCD_HEIGHT - (y + h));
+    if (x > 0)
+        lcd_fillrect(0, y, x, h);
+    if (x + w < LCD_WIDTH)
+        lcd_fillrect(x + w, y, LCD_WIDTH - (x + w), h);
+    lcd_update();
+}
+
+/* Hand the engine the aspect the options ask for. */
 static void apply_aspect(void)
 {
     vo_lock();
@@ -229,7 +253,7 @@ static void apply_aspect(void)
 }
 
 /* Bottom status bar: the name, a progress bar and elapsed over total,
- * with the aspect at the right of the clock and the menu hint above it. */
+ * with the aspect at the right of the clock and the hint above it. */
 static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
                      bool paused, int ff_rate, int ff_dir)
 {
@@ -249,7 +273,7 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
     strlcpy(line, base_name(path), sizeof(line));
     lcd_putsxy(8, y + 2, line);
 
-    /* Three dots: a held Select opens the options. */
+    /* Three dots: a held Select picks the aspect. */
     for (i = 0; i < 3; i++)
         lcd_fillrect(LCD_WIDTH - 16 + i * 5, y + 3, 3, 3);
 
@@ -275,14 +299,12 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
         draw_ff_mark(LCD_WIDTH / 2 - 20, 8, 12, ff_dir, ff_rate);
 
     lcd_update();
-    /* Subtitles sit above the bar while it is up. */
-    frame_bar = bh;
     osd_exclude(bh);
 }
 
-/* Wipes the status bar area once the bar hides itself. The playing picture
+/* Wipes the status bar area once the bar hides. The playing picture
  * repaints its own rows on the next frame; the letterbox rows below it
- * would otherwise keep the last bar pixels forever. */
+ * would otherwise keep the last bar pixels. */
 static void hide_osd(void)
 {
     int bh = osd_rows();
@@ -292,107 +314,44 @@ static void hide_osd(void)
     lcd_set_foreground(LCD_BLACK);
     lcd_fillrect(0, y, LCD_WIDTH, bh);
     lcd_update();
-    frame_bar = 0;
     osd_exclude(0);
 }
 
-/* After every frame the engine puts up: the cue for the clock the player
- * last looked at. Runs on the video thread, so it touches nothing but the
- * snapshot globals above. */
-static void frame_drawn(void)
-{
-    if (!vopts.subs || !video_sub_present())
-        return;
-    video_sub_draw(frame_clock, vopts.sub_size, vopts.sub_colour,
-                   vopts.sub_pos, frame_bar);
-}
+/* ---- the aspect list ---- */
 
-/* ---- the options menu ---- */
-
-static const char *const size_names[VIDEO_SUB_SIZE_COUNT] =
-{
-    "Small", "Normal", "Large"
-};
-static const char *const pos_names[2] = { "Bottom", "Top" };
-static const char *const colour_names[VIDEO_SUB_COLOUR_COUNT] =
-{
-    "White", "Yellow", "Cyan", "Green", "Pink"
-};
-
-static const char *opt_name(int item, void *data, char *buf, size_t len)
+static const char *aspect_entry(int item, void *data, char *buf, size_t len)
 {
     (void)data;
-    switch (item)
-    {
-    case 0:
-        snprintf(buf, len, "Aspect: %s", aspect_names[vopts.aspect]);
-        break;
-    case 1:
-        if (!video_sub_present())
-            strlcpy(buf, "Subtitles: None", len);
-        else
-            snprintf(buf, len, "Subtitles: %s", vopts.subs ? "On" : "Off");
-        break;
-    case 2:
-        snprintf(buf, len, "Subtitle size: %s", size_names[vopts.sub_size]);
-        break;
-    case 3:
-        snprintf(buf, len, "Subtitle colour: %s",
-                 colour_names[vopts.sub_colour]);
-        break;
-    default:
-        snprintf(buf, len, "Subtitle position: %s", pos_names[vopts.sub_pos]);
-        break;
-    }
+    if (item < 0 || item >= VIDEO_ASPECT_COUNT)
+        return "";
+    snprintf(buf, len, "%s%s", item == vopts.aspect ? "* " : "  ",
+             aspect_names[item]);
     return buf;
 }
 
-/* OK changes the row in place; MENU closes the menu rather than leaving
- * the player, so this returns CANCEL for it. */
-static int opt_action(int action, struct gui_synclist *lists)
+/* Choosing an aspect closes the list; MENU closes it without changing
+ * anything rather than leaving the player. */
+static int aspect_action(int action, struct gui_synclist *lists)
 {
-    int sel;
-
     if (action == ACTION_STD_MENU || action == ACTION_STD_CANCEL)
         return ACTION_STD_CANCEL;
     if (action != ACTION_STD_OK)
         return action;
 
-    sel = gui_synclist_get_sel_pos(lists);
-    switch (sel)
-    {
-    case 0:
-        vopts.aspect = (uint8_t)((vopts.aspect + 1) % VIDEO_ASPECT_COUNT);
-        break;
-    case 1:
-        if (video_sub_present())
-            vopts.subs = !vopts.subs;
-        break;
-    case 2:
-        vopts.sub_size = (uint8_t)((vopts.sub_size + 1) % VIDEO_SUB_SIZE_COUNT);
-        video_sub_set_size(vopts.sub_size);
-        break;
-    case 3:
-        vopts.sub_colour = (uint8_t)((vopts.sub_colour + 1)
-                                     % VIDEO_SUB_COLOUR_COUNT);
-        break;
-    default:
-        vopts.sub_pos = vopts.sub_pos == VIDEO_SUB_BOTTOM
-                        ? VIDEO_SUB_TOP : VIDEO_SUB_BOTTOM;
-        break;
-    }
+    vopts.aspect = (uint8_t)gui_synclist_get_sel_pos(lists);
     video_opts_save(&vopts);
-    return ACTION_REDRAW;
+    return ACTION_STD_CANCEL;
 }
 
-static void options_menu(void)
+static void aspect_list(void)
 {
     struct simplelist_info info;
-    char title[] = "Video Options";
+    char title[] = "Aspect";
 
-    simplelist_info_init(&info, title, 5, NULL);
-    info.get_name = opt_name;
-    info.action_callback = opt_action;
+    simplelist_info_init(&info, title, VIDEO_ASPECT_COUNT, NULL);
+    info.get_name = aspect_entry;
+    info.action_callback = aspect_action;
+    info.selection = vopts.aspect;
     simplelist_show_list(&info);
 }
 
@@ -433,9 +392,6 @@ int video_play(const char *path)
     }
     opened = true;
 
-    video_sub_open(path);
-    video_sub_set_size(vopts.sub_size);
-
     duration = stream_get_duration();
     resume = video_resume_get(path);
     if (resume >= duration && duration > 0)
@@ -449,8 +405,6 @@ int video_play(const char *path)
         goto out_file;
     }
     shown = resume;
-    frame_clock = resume;
-    stream_set_callback(VIDEO_SET_POST_FRAME_CALLBACK, (void *)frame_drawn);
 
     lcd_setfont(FONT_SYSFIXED);
     lcd_set_foreground(LCD_WHITE);
@@ -468,16 +422,9 @@ int video_play(const char *path)
         long btn = button_get_w_tmo(HZ / 10);
         long now = current_tick;
         long plain = btn & ~(BUTTON_REL | BUTTON_REPEAT);
-        uint32_t clock_start;
 
-        /* Subtitles follow the clock whether or not the bar is up. The
-         * engine's clock stops with playback, so a paused picture keeps
-         * the time it was paused at. */
-        if (!paused && ff_rate == 0)
-            frame_clock = stream_get_seek_time(&clock_start) - clock_start;
-
-        /* Select acts on release, so a held one opens the menu rather than
-         * cycling the aspect on its way there. */
+        /* Select acts on release, so a held one opens the aspect list
+         * instead of hiding the bar on its way there. */
         if (plain == BUTTON_SELECT && (btn & (BUTTON_REL | BUTTON_REPEAT)))
         {
             if (btn & BUTTON_REPEAT)
@@ -522,15 +469,11 @@ int video_play(const char *path)
                 stream_pause();
                 paused = true;
             }
-            /* The bar is gone while the menu is up, so the picture gets the
-             * whole screen back; otherwise the rows it covered keep the
-             * menu's pixels. */
             show_osd = false;
-            frame_bar = 0;
             osd_exclude(0);
-            options_menu();
+            aspect_list();
             apply_aspect();
-            osd_exclude(0);
+            clear_bars();
             stream_draw_frame(false);
             if (playing)
             {
@@ -538,7 +481,6 @@ int video_play(const char *path)
                 paused = false;
             }
             shown = stream_get_seek_time(&start) - start;
-            frame_clock = shown;
             show_osd = true;
             osd_tick = now;
             draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
@@ -569,7 +511,6 @@ int video_play(const char *path)
             }
             else
             {
-                shown = frame_clock;
                 stream_pause();
                 paused = true;
             }
@@ -579,16 +520,17 @@ int video_play(const char *path)
         }
         else if (btn == BUTTON_SELECT)
         {
-            /* The aspect gets the one button the player has to spare. */
             keyclick_click(true, btn);
-            vopts.aspect = (uint8_t)((vopts.aspect + 1) % VIDEO_ASPECT_COUNT);
-            video_opts_save(&vopts);
-            apply_aspect();
-            if (paused || ff_rate != 0)
-                stream_draw_frame(false);
-            show_osd = true;
+            show_osd = !show_osd;
             osd_tick = now;
-            draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
+            if (show_osd)
+                draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
+            else
+            {
+                hide_osd();
+                if (paused || ff_rate != 0)
+                    stream_draw_frame(false);
+            }
         }
         else if (btn == BUTTON_LEFT || btn == BUTTON_RIGHT)
         {
@@ -655,7 +597,6 @@ int video_play(const char *path)
             if ((uint64_t)next >= duration && duration > 0)
                 next = duration > 0 ? (int64_t)duration - 1 : 0;
             shown = (uint32_t)next;
-            frame_clock = shown;
             stream_seek(shown, SEEK_SET);
             stream_draw_frame(false);
             draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
@@ -672,7 +613,6 @@ int video_play(const char *path)
                 shown = stream_get_seek_time(&s) - s;
                 if (shown > duration)
                     shown = duration;
-                frame_clock = shown;
                 draw_osd(path, shown, duration, paused, 0, 1);
             }
             if (now - osd_tick >= 3 * HZ)
@@ -689,7 +629,6 @@ int video_play(const char *path)
     osd_exclude(0);
     stream_stop();
     video_resume_set(path, stream_get_resume_time());
-    video_sub_close();
 
 out_file:
     if (opened)

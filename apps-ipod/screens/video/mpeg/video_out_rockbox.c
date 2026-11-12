@@ -585,23 +585,37 @@ static void vo_set_rects(void)
             vo.src_y = (dh - vo.src_h) / 2;
         }
     }
-    else if (dw >= SCREEN_WIDTH || dh >= SCREEN_HEIGHT)
-    {
-        vo.rc_vid.l = 0;
-        vo.rc_vid.r = SCREEN_WIDTH;
-        vo.rc_vid.t = 0;
-        vo.rc_vid.b = SCREEN_HEIGHT;
-    }
     else
     {
-        vo.rc_vid.l = (SCREEN_WIDTH - dw) / 2;
-        vo.rc_vid.t = (SCREEN_HEIGHT - dh) / 2;
+        /* Each axis on its own: a clip that fills the screen one way is
+         * still centred and letterboxed the other. */
+        if (dw >= SCREEN_WIDTH)
+        {
+            vo.rc_vid.l = 0;
+            vo.rc_vid.r = SCREEN_WIDTH;
+        }
+        else
+        {
+            vo.rc_vid.l = (SCREEN_WIDTH - dw) / 2;
 #ifdef HAVE_LCD_COLOR
-        vo.rc_vid.l &= ~1;
-        vo.rc_vid.t &= ~1;
+            vo.rc_vid.l &= ~1;
 #endif
-        vo.rc_vid.r = vo.rc_vid.l + dw;
-        vo.rc_vid.b = vo.rc_vid.t + dh;
+            vo.rc_vid.r = vo.rc_vid.l + dw;
+        }
+
+        if (dh >= SCREEN_HEIGHT)
+        {
+            vo.rc_vid.t = 0;
+            vo.rc_vid.b = SCREEN_HEIGHT;
+        }
+        else
+        {
+            vo.rc_vid.t = (SCREEN_HEIGHT - dh) / 2;
+#ifdef HAVE_LCD_COLOR
+            vo.rc_vid.t &= ~1;
+#endif
+            vo.rc_vid.b = vo.rc_vid.t + dh;
+        }
     }
 
     vo_set_clip_rect(&vo.rc_clip);

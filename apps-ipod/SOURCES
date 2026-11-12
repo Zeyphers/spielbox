@@ -132,7 +132,6 @@ screens/video/video_resume.c
 screens/video/video_info.c
 screens/video/video_play.c
 screens/video/video_opts.c
-screens/video/video_sub.c
 screens/video/mpeg/alloc.c
 screens/video/mpeg/disk_buf.c
 screens/video/mpeg/mpeg_misc.c
