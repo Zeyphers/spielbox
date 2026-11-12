@@ -642,6 +642,9 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
 #define UT_VAP_SCRIPT "gml_Object_obj_vaporized_new_Draw_0"
 #define UT_VAP_SCRIPT_LENGTH 1304u
 #define UT_VAP_PARTICLE 192 /* obj_whtpxlgrav */
+/* Particles only for the first rows; the body still dissolves, but the
+ * cloud stops growing and its per-instance step cost stays bounded. */
+#define UT_VAP_DUST_ROWS 8
 
 static int32_t fp_find_code(VMContext *ctx, const char *name);
 
@@ -837,6 +840,12 @@ static bool vap_native(VMContext *ctx, RValue *result)
                     RValue blk;
                     Instance *b;
 
+                    if (line >= UT_VAP_DUST_ROWS)
+                    {
+                        ww += (GMLReal) (c - 40) * 2;
+                        myread += 1;
+                        continue;
+                    }
                     vap_create(ctx, x + ww, y + line * 2, &blk);
                     Instance_setSelfVar(self, s_vv_blk, blk);
                     b = VM_findInstanceByTarget(ctx, RValue_toInt32(blk));
@@ -875,7 +884,8 @@ static bool vap_native(VMContext *ctx, RValue *result)
 
                     for (i = 0; i < c - 40; i++)
                     {
-                        vap_create(ctx, x + ww, y + line * 2 + 2, NULL);
+                        if (line < UT_VAP_DUST_ROWS)
+                            vap_create(ctx, x + ww, y + line * 2 + 2, NULL);
                         ww += 2;
                     }
                     Instance_setSelfVar(self, s_vv_i, RValue_makeReal(
