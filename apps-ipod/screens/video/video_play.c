@@ -169,6 +169,27 @@ static void clear_ff_mark(void)
     lcd_update();
 }
 
+/* The bar owns the bottom rows while it is up, so the picture is clipped
+ * above them: a frame arriving between two bar updates would erase it and
+ * it would flash back once a second. Passing 0 gives the frame back to the
+ * engine. */
+static void osd_exclude(int rows)
+{
+    struct vo_rect rc;
+
+    vo_lock();
+    if (rows > 0)
+    {
+        vo_rect_set_ext(&rc, 0, 0, LCD_WIDTH, LCD_HEIGHT - rows);
+        vo_set_clip_rect(&rc);
+    }
+    else
+    {
+        vo_set_clip_rect(NULL);
+    }
+    vo_unlock();
+}
+
 /* Bottom status bar: the name, a progress bar and elapsed over total. */
 static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
                      bool paused, int ff_rate, int ff_dir)
@@ -208,6 +229,7 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
         draw_ff_mark(LCD_WIDTH / 2 - 20, 8, 12, ff_dir, ff_rate);
 
     lcd_update();
+    osd_exclude(bh);
 }
 
 /* Wipes the status bar area once the bar hides itself. The playing picture
@@ -223,6 +245,7 @@ static void hide_osd(void)
     lcd_set_foreground(LCD_BLACK);
     lcd_fillrect(0, y, LCD_WIDTH, bh);
     lcd_update();
+    osd_exclude(0);
 }
 
 int video_play(const char *path)
@@ -377,12 +400,13 @@ int video_play(const char *path)
             osd_tick = now;
             if (show_osd)
                 draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
-            else if (paused || ff_rate != 0)
+            else
             {
                 /* The still picture repaints its own rows; the bar
                  * below it needs wiping by hand. */
                 hide_osd();
-                stream_draw_frame(false);
+                if (paused || ff_rate != 0)
+                    stream_draw_frame(false);
             }
         }
         else if (btn == BUTTON_MENU)
@@ -444,6 +468,7 @@ int video_play(const char *path)
     /* Stopping refreshes the engine's resume time to the picture that was
      * showing; leaving through the end of the file clears the entry, and
      * leaving anywhere else remembers it. */
+    osd_exclude(0);
     stream_stop();
     video_resume_set(path, stream_get_resume_time());
 
