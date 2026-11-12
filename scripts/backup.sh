@@ -7,7 +7,8 @@
 #
 # 1. Pushes every firmware branch to origin (Zeyphers/podbox).
 # 2. Saves each checkout's uncommitted work as a snapshot branch,
-#    wip/<branch>, overwritten on every run. Restore one with
+#    wip/<branch>, replaced on every run and removed once the checkout is
+#    clean. Restore from one with
 #    `git checkout origin/wip/<branch> -- <path>`.
 # 3. Copies the workspace's agent instructions into podbox-ports/workspace/,
 #    then commits and pushes podbox-ports and snapshots its own loose work.
@@ -31,12 +32,17 @@ failed=0
 snapshot()
 {
     dir=$1
-    # shellcheck disable=SC2086
-    if [ -z "$(git -C "$dir" status --porcelain -- . $SKIP)" ]; then
-        return
-    fi
     branch=$(git -C "$dir" rev-parse --abbrev-ref HEAD)
     [ "$branch" = HEAD ] && branch=detached-$(git -C "$dir" rev-parse --short HEAD)
+    # shellcheck disable=SC2086
+    if [ -z "$(git -C "$dir" status --porcelain -- . $SKIP)" ]; then
+        # clean now: a snapshot left from an earlier run is out of date
+        if git -C "$dir" ls-remote --exit-code -q origin "refs/heads/wip/$branch" >/dev/null; then
+            git -C "$dir" push -q origin ":refs/heads/wip/$branch" 2>/dev/null &&
+                echo "  $(basename "$dir"): clean, old wip/$branch removed"
+        fi
+        return
+    fi
     idx=$(mktemp)
     export GIT_INDEX_FILE="$idx"
     git -C "$dir" read-tree HEAD
