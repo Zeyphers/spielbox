@@ -37,6 +37,10 @@
 #include "ut_harness.h"
 #endif
 
+/* Diagnostic: every frame inside a battle, with the draw-path counters.
+ * Set to 0 for normal builds. */
+#define UT_FIGHT_LOG 1
+
 FileSystem *ut_file_system_create(const char *data_dir, const char *save_dir);
 void ut_file_system_destroy(FileSystem *fs);
 
@@ -372,6 +376,55 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                (unsigned)((s_sect_us[T_ROOM] - prev[T_ROOM]) / 1000u));
         Runner_logLastStepPhases();
     }
+#if UT_FIGHT_LOG
+    if (renderer != NULL && s_runner != NULL && s_runner->currentRoom != NULL &&
+        s_runner->currentRoom->name != NULL &&
+        strstr(s_runner->currentRoom->name, "battle") != NULL)
+    {
+        static int fight_frames;
+
+        if (fight_frames < 1800)
+        {
+            SWDrawStats st;
+            uint32_t step = (uint32_t) ((s_sect_us[T_STEP] - prev[T_STEP]) / 1000u);
+            uint32_t audio = (uint32_t) ((s_sect_us[T_AUDIO] - prev[T_AUDIO]) / 1000u);
+            uint32_t draw = (uint32_t) ((s_sect_us[T_DRAW] - prev[T_DRAW]) / 1000u);
+            uint32_t raster = (uint32_t) ((s_sect_us[T_RASTER] - prev[T_RASTER]) / 1000u);
+
+            fight_frames++;
+            SWRenderer_getDrawStats(renderer, &st);
+            ut_log("FIGHT %d %s total %u step %u audio %u draw %u raster %u drawn %d inst %u\n",
+                   ut_frames, s_runner->currentRoom->name,
+                   (unsigned) (frame_us / 1000u), step, audio, draw, raster,
+                   drawn ? 1 : 0, (unsigned) arrlenu(s_runner->instances));
+            ut_log("FIGHT draw fast %u (%u px) gen %u (%u px) alpha %u opaque %u scaled %u crop %u miss %u/%u/%u/%u/%u\n",
+                   (unsigned) st.axis_fast_calls,
+                   (unsigned) st.axis_fast_pixels,
+                   (unsigned) st.axis_generic_calls,
+                   (unsigned) st.axis_generic_pixels,
+                   (unsigned) st.axis_alpha_pixels,
+                   (unsigned) st.axis_opaque_pixels,
+                   (unsigned) st.axis_scaled_pixels,
+                   (unsigned) st.crop_loads,
+                   (unsigned) st.fast_miss[0], (unsigned) st.fast_miss[1],
+                   (unsigned) st.fast_miss[2], (unsigned) st.fast_miss[3],
+                   (unsigned) st.fast_miss[4]);
+            if (fight_frames % 10 == 0)
+            {
+                size_t used, peak, limit;
+
+                ut_heap_stats(&used, &peak, &limit);
+                ut_log("FIGHT heap %u/%u peak %u MB\n",
+                       (unsigned) (used >> 20), (unsigned) (limit >> 20),
+                       (unsigned) (peak >> 20));
+                if (s_runner->vmContext != NULL)
+                    VM_logEventProfile(s_runner->vmContext, 10);
+                Runner_logStepPhases(10);
+            }
+            SWRenderer_resetDrawStats(renderer);
+        }
+    }
+#endif
     memcpy(prev, s_sect_us, sizeof(prev));
 
     total_us += frame_us;
