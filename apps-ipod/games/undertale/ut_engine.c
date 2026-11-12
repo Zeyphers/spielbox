@@ -551,6 +551,9 @@ static int s_spawn_count;
  * its sprite, scale, angle and alpha. */
 static int32_t s_spawn_from = -1;
 static int32_t s_spawn_sprite = -1;
+/* A vapor object reads its particle table from mydata, which the death
+ * script fills in. The harness can supply a table to time the same cloud. */
+static int s_dust_rows, s_dust_cols, s_dust_wd = 1;
 
 static void ut_parse_spawns(DataWin *data_win)
 {
@@ -559,6 +562,15 @@ static void ut_parse_spawns(DataWin *data_win)
     char *save = NULL;
     char *tok;
 
+    {
+        const char *dust = getenv("UNDERTALE_SPAWN_DUST");
+
+        if (dust != NULL)
+            sscanf(dust, "%d:%d:%d", &s_dust_rows, &s_dust_cols,
+                   &s_dust_wd);
+        if (s_dust_rows > 0 && s_dust_cols <= 0)
+            s_dust_cols = s_dust_rows;
+    }
     if (!spec || !*spec)
         return;
     copy = strdup(spec);
@@ -659,6 +671,11 @@ static void ut_run_spawns(Runner *runner)
                 break;
             }
         }
+        if (s_dust_rows > 0 &&
+            strstr(runner->dataWin->objt.objects[s_spawn[i].object].name,
+                   "obj_vaporized") != NULL)
+            ut_fastpath_dust_table(runner, inst, s_dust_rows, s_dust_cols,
+                                   s_dust_wd);
         ut_log("UNDERTALE: spawned %s at frame %d sprite %d\n",
                runner->dataWin->objt.objects[s_spawn[i].object].name,
                ut_frames, inst->spriteIndex);

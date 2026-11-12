@@ -20,6 +20,10 @@ void ut_fastpath_after_execute(VMContext *ctx, int32_t code_index,
                                RValue result);
 #ifdef SIMULATOR
 void ut_fastpath_report(void);
+struct Instance;
+struct Runner;
+void ut_fastpath_dust_table(struct Runner *runner, struct Instance *self,
+                            int32_t rows, int32_t cols, int32_t wd);
 #endif
 
 #ifdef SIMULATOR

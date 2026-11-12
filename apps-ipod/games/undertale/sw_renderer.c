@@ -58,6 +58,17 @@ typedef struct {
  * regions of one page, and each reload is a read from the cache file. */
 #define SW_PAGE_CROPS 32
 
+/* Blend tables for a solid source colour, shared by consecutive draws (the
+ * dust's white particles differ only in alpha). */
+typedef struct {
+    bool valid;
+    bool withAlpha;
+    uint16_t s;
+    uint8_t a;
+    uint16_t lr[32], lg[64], lb[32];
+    uint8_t la[256];
+} SWBlendTables;
+
 typedef struct {
     SWTexture crop[SW_PAGE_CROPS];
     bool failed;
@@ -1670,11 +1681,11 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
             int32_t hiY = ty0 < ty1 ? ty1 : ty0;
             int32_t area = (ix1 - ix0) * (iy1 - iy0);
 
-            /* A source of up to 2x2 texels that all carry the same colour
-             * and coverage, as spr_pixwht's dust does: every sample blends
-             * the same colour, so the destination-only fill and tables below
-             * apply exactly as they do for one texel. */
-            if (hiX - loX <= 1 && hiY - loY <= 1) {
+            /* A small source whose texels all carry the same colour and
+             * coverage, as spr_pixwht's dust or a 4x4 fade does: every
+             * sample blends the same colour, so the destination-only fill
+             * and tables below apply exactly as they do for one texel. */
+            if ((hiX - loX + 1) * (hiY - loY + 1) <= 64) {
                 int32_t srcIdx = loY * texW + loX;
                 uint16_t s = srcRgb[srcIdx];
                 uint32_t ta = tex->alpha ? tex->alpha[srcIdx] : 255;
@@ -1715,24 +1726,41 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                         return;
                     }
                     {
+                        static SWBlendTables cache[4];
+                        static int next;
                         uint32_t invA = 255u - a;
-                        uint16_t lr[32], lg[64], lb[32];
-                        uint8_t la[256];
+                        bool wantAlpha = dstAlpha != NULL;
+                        SWBlendTables* bt = NULL;
 
-                        for (int32_t d = 0; d < 32; d++) {
-                            lr[d] = (uint16_t) (swDiv255(((s >> 11) & 31) * a +
-                                                         (uint32_t) d * invA) << 11);
-                            lb[d] = (uint16_t) swDiv255((s & 31) * a +
-                                                        (uint32_t) d * invA);
+                        for (int32_t i = 0; i < 4; i++) {
+                            if (cache[i].valid && cache[i].s == s &&
+                                cache[i].a == a &&
+                                cache[i].withAlpha == wantAlpha) {
+                                bt = &cache[i];
+                                break;
+                            }
                         }
-                        for (int32_t d = 0; d < 64; d++)
-                            lg[d] = (uint16_t) (swDiv255(((s >> 5) & 63) * a +
-                                                         (uint32_t) d * invA) << 5);
-                        if (dstAlpha) {
-                            for (int32_t d = 0; d < 256; d++) {
-                                int32_t oa = (int32_t) a +
-                                             (int32_t) swDiv255((uint32_t) d * invA);
-                                la[d] = (uint8_t) (oa > 255 ? 255 : oa);
+                        if (bt == NULL) {
+                            bt = &cache[next++ & 3];
+                            bt->valid = true;
+                            bt->s = s;
+                            bt->a = (uint8_t) a;
+                            bt->withAlpha = wantAlpha;
+                            for (int32_t d = 0; d < 32; d++) {
+                                bt->lr[d] = (uint16_t) (swDiv255(((s >> 11) & 31) * a +
+                                                                 (uint32_t) d * invA) << 11);
+                                bt->lb[d] = (uint16_t) swDiv255((s & 31) * a +
+                                                                (uint32_t) d * invA);
+                            }
+                            for (int32_t d = 0; d < 64; d++)
+                                bt->lg[d] = (uint16_t) (swDiv255(((s >> 5) & 63) * a +
+                                                                 (uint32_t) d * invA) << 5);
+                            if (wantAlpha) {
+                                for (int32_t d = 0; d < 256; d++) {
+                                    int32_t oa = (int32_t) a +
+                                                 (int32_t) swDiv255((uint32_t) d * invA);
+                                    bt->la[d] = (uint8_t) (oa > 255 ? 255 : oa);
+                                }
                             }
                         }
                         for (int32_t y = iy0; y < iy1; y++) {
@@ -1741,14 +1769,15 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
 
                             for (; dst < end; dst++) {
                                 uint16_t d = *dst;
-                                *dst = lr[(d >> 11) & 31] | lg[(d >> 5) & 63] |
-                                       lb[d & 31];
+                                *dst = bt->lr[(d >> 11) & 31] |
+                                       bt->lg[(d >> 5) & 63] |
+                                       bt->lb[d & 31];
                             }
                             if (dstAlpha) {
                                 uint8_t* da = dstAlpha + y * dstW + ix0;
                                 uint8_t* daEnd = da + (ix1 - ix0);
 
-                                for (; da < daEnd; da++) *da = la[*da];
+                                for (; da < daEnd; da++) *da = bt->la[*da];
                             }
                         }
                         return;

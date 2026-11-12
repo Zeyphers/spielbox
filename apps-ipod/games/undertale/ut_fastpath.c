@@ -830,7 +830,9 @@ static bool vap_native(VMContext *ctx, RValue *result)
             renderer->drawColor = 0xFFFFFF;
             if (c >= 39 && c <= 82)
             {
-                if (wd > 120 && spec == 0)
+                /* One scaled block per run instead of a particle per 2 px:
+                 * the same white coverage with far fewer instances. */
+                if (spec == 0)
                 {
                     RValue blk;
                     Instance *b;
@@ -905,6 +907,42 @@ static bool vap_native(VMContext *ctx, RValue *result)
     }
     return true;
 }
+
+#ifdef SIMULATOR
+/* Bench-only: give a spawned vapor object the same table the death code
+ * builds, using the fastpath's own variable slots. */
+void ut_fastpath_dust_table(Runner *runner, Instance *self, int32_t rows,
+                            int32_t cols, int32_t wd)
+{
+    size_t len = (size_t) rows * ((size_t) cols + 1) + 2;
+    char *data = malloc(len);
+    char *p = data;
+    int32_t r, c;
+
+    if (data == NULL || runner == NULL || runner->vmContext == NULL)
+        return;
+    for (r = 0; r < rows; r++)
+    {
+        for (c = 0; c < cols; c++)
+            *p++ = (char) ('0' + (c % 10));
+        *p++ = '}';
+    }
+    *p++ = '~';
+    *p = '\0';
+    if (s_vv_mydata >= 0)
+        Instance_setSelfVar(self, s_vv_mydata, RValue_makeOwnedString(data));
+    else
+        free(data);
+    if (s_vv_line >= 0) Instance_setSelfVar(self, s_vv_line, RValue_makeInt32(0));
+    if (s_vv_myread >= 0) Instance_setSelfVar(self, s_vv_myread, RValue_makeInt32(0));
+    if (s_vv_wd >= 0) Instance_setSelfVar(self, s_vv_wd, RValue_makeInt32(wd));
+    if (s_vv_spec >= 0) Instance_setSelfVar(self, s_vv_spec, RValue_makeInt32(0));
+    if (s_vv_myvapor >= 0) Instance_setSelfVar(self, s_vv_myvapor, RValue_makeInt32(2));
+    if (s_vv_finishedreading >= 0)
+        Instance_setSelfVar(self, s_vv_finishedreading, RValue_makeInt32(0));
+    if (s_vv_dn >= 0) Instance_setSelfVar(self, s_vv_dn, RValue_makeInt32(0));
+}
+#endif
 
 static void vap_init(VMContext *ctx)
 {
