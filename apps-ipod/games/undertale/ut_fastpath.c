@@ -642,9 +642,6 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
 #define UT_VAP_SCRIPT "gml_Object_obj_vaporized_new_Draw_0"
 #define UT_VAP_SCRIPT_LENGTH 1304u
 #define UT_VAP_PARTICLE 192 /* obj_whtpxlgrav */
-/* Particles only for the first rows; the body still dissolves, but the
- * cloud stops growing and its per-instance step cost stays bounded. */
-#define UT_VAP_DUST_ROWS 8
 
 static int32_t fp_find_code(VMContext *ctx, const char *name);
 
@@ -696,6 +693,36 @@ static RValue vap_call(VMContext *ctx, BuiltinFunc fn, RValue *args,
     for (i = 0; i < count; i++)
         RValue_free(&args[i]);
     return r;
+}
+
+#define UT_VAP_MAX_BLOCKS 160
+
+/* A vapor's cloud is capped in total blocks, not rows: the real object
+ * starts drawing partway through its sprite, so a row cutoff can remove
+ * every particle. */
+static bool vap_block_allowed(Instance *self)
+{
+    static struct { int32_t id; int32_t used; } q[8];
+    static int next;
+    int slot = -1, freeSlot = -1;
+
+    for (int32_t i = 0; i < 8; i++)
+    {
+        if (q[i].id == self->instanceId && q[i].used > 0)
+            slot = i;
+        else if (q[i].used == 0 && freeSlot < 0)
+            freeSlot = i;
+    }
+    if (slot < 0)
+    {
+        slot = freeSlot >= 0 ? freeSlot : (next++ & 7);
+        q[slot].id = self->instanceId;
+        q[slot].used = 0;
+    }
+    if (q[slot].used >= UT_VAP_MAX_BLOCKS)
+        return false;
+    q[slot].used++;
+    return true;
 }
 
 static void vap_create(VMContext *ctx, GMLReal x, GMLReal y, RValue *out)
@@ -837,44 +864,41 @@ static bool vap_native(VMContext *ctx, RValue *result)
                  * the same white coverage with far fewer instances. */
                 if (spec == 0)
                 {
-                    RValue blk;
-                    Instance *b;
-
-                    if (line >= UT_VAP_DUST_ROWS)
+                    if (vap_block_allowed(self))
                     {
-                        ww += (GMLReal) (c - 40) * 2;
-                        myread += 1;
-                        continue;
-                    }
-                    vap_create(ctx, x + ww, y + line * 2, &blk);
-                    Instance_setSelfVar(self, s_vv_blk, blk);
-                    b = VM_findInstanceByTarget(ctx, RValue_toInt32(blk));
-                    if (b != NULL && b->active)
-                    {
-                        Instance *saved = ctx->currentInstance;
-                        Instance *saved_other = ctx->otherInstance;
-                        RValue arg = RValue_makeInt32(0);
-                        RValue r;
+                        RValue blk;
+                        Instance *b;
 
-                        VMBuiltins_setVariable(ctx, b,
-                                               BUILTIN_VAR_IMAGE_XSCALE,
-                                               "image_xscale",
-                                               RValue_makeReal(c - 40), -1);
-                        buf[0] = mychar;
-                        buf[1] = '\0';
-                        Instance_setSelfVar(self, s_vv_ww,
-                                            RValue_makeReal(ww));
-                        Instance_setSelfVar(self, s_vv_myread,
-                                            RValue_makeReal(myread));
-                        Instance_setSelfVar(self, s_vv_mychar,
-                            RValue_makeOwnedString(safeStrdup(buf)));
-                        ctx->otherInstance = saved;
-                        Instance_syncSpeed(b);
-                        ctx->currentInstance = b;
-                        r = vap_call(ctx, s_b_event_user, &arg, 1);
-                        RValue_free(&r);
-                        ctx->currentInstance = saved;
-                        ctx->otherInstance = saved_other;
+                        vap_create(ctx, x + ww, y + line * 2, &blk);
+                        Instance_setSelfVar(self, s_vv_blk, blk);
+                        b = VM_findInstanceByTarget(ctx, RValue_toInt32(blk));
+                        if (b != NULL && b->active)
+                        {
+                            Instance *saved = ctx->currentInstance;
+                            Instance *saved_other = ctx->otherInstance;
+                            RValue arg = RValue_makeInt32(0);
+                            RValue r;
+
+                            VMBuiltins_setVariable(ctx, b,
+                                                   BUILTIN_VAR_IMAGE_XSCALE,
+                                                   "image_xscale",
+                                                   RValue_makeReal(c - 40), -1);
+                            buf[0] = mychar;
+                            buf[1] = '\0';
+                            Instance_setSelfVar(self, s_vv_ww,
+                                                RValue_makeReal(ww));
+                            Instance_setSelfVar(self, s_vv_myread,
+                                                RValue_makeReal(myread));
+                            Instance_setSelfVar(self, s_vv_mychar,
+                                RValue_makeOwnedString(safeStrdup(buf)));
+                            ctx->otherInstance = saved;
+                            Instance_syncSpeed(b);
+                            ctx->currentInstance = b;
+                            r = vap_call(ctx, s_b_event_user, &arg, 1);
+                            RValue_free(&r);
+                            ctx->currentInstance = saved;
+                            ctx->otherInstance = saved_other;
+                        }
                     }
                     ww += (GMLReal) (c - 40) * 2;
                 }
@@ -884,8 +908,7 @@ static bool vap_native(VMContext *ctx, RValue *result)
 
                     for (i = 0; i < c - 40; i++)
                     {
-                        if (line < UT_VAP_DUST_ROWS)
-                            vap_create(ctx, x + ww, y + line * 2 + 2, NULL);
+                        vap_create(ctx, x + ww, y + line * 2 + 2, NULL);
                         ww += 2;
                     }
                     Instance_setSelfVar(self, s_vv_i, RValue_makeReal(
