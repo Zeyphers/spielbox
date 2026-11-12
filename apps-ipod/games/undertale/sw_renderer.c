@@ -72,6 +72,8 @@ typedef struct {
 typedef struct {
     SWTexture crop[SW_PAGE_CROPS];
     bool failed;
+    bool fullOnly;      // crops thrashed; keep the whole page instead
+    uint32_t cropLoads;
 } SWTexturePage;
 
 typedef struct {
@@ -1341,12 +1343,16 @@ static bool swEnsureTextureRect(SWRenderer* r, int32_t pageId,
 
     ut_audio_pump();
     int32_t fw = 0, fh = 0;
-    if (sw > 0 && sh > 0 &&
+    if (!p->fullOnly && sw > 0 && sh > 0 &&
         swCacheDims(r, (uint32_t) pageId, &fw, &fh) &&
         (size_t) fw * (size_t) fh >= 2u * 1024u * 1024u &&
         (size_t) sw * (size_t) sh <= (size_t) fw * (size_t) fh / 2u) {
         if (swLoadCacheRect(r, (uint32_t) pageId, sx, sy, sw, sh, t)) {
             r->stats.crop_loads++;
+            /* A few crops on one page mean the slots are cycling; one full
+             * page read is cheaper than another seek per draw. */
+            if (++p->cropLoads >= 3)
+                p->fullOnly = true;
             *outTexture = t;
             return true;
         }
