@@ -5,7 +5,7 @@
 #
 #   scripts/backup.sh
 #
-# 1. Pushes every firmware branch to origin (Zeyphers/podbox).
+# 1. Pushes every firmware branch and tag to origin (Zeyphers/podbox).
 # 2. Saves each checkout's uncommitted work as a snapshot branch,
 #    wip/<branch>, replaced on every run and removed once the checkout is
 #    clean. Restore from one with
@@ -70,9 +70,9 @@ snapshot()
 }
 
 echo "Firmware branches -> $(git -C "$ROOT" remote get-url origin)"
-if ! git -C "$ROOT" push -q origin --all; then
-    echo "  some branches were not pushed (see above): a rewritten branch needs"
-    echo "  merging or an explicit force-push"
+if ! git -C "$ROOT" push -q origin --all || ! git -C "$ROOT" push -q origin --tags; then
+    echo "  some branches or tags were not pushed (see above): a rewritten"
+    echo "  branch or moved tag needs merging or an explicit force-push"
     failed=1
 fi
 list=$(mktemp)
