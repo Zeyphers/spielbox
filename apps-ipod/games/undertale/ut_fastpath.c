@@ -1014,6 +1014,139 @@ static void vap_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath %s (native)\n", UT_VAP_SCRIPT);
 }
 
+/* ---- projectile Steps ------------------------------------------------ */
+
+/* Every projectile a battle spawns runs a Step of its own, so the
+ * interpreter's per-call cost is paid once per bullet per frame. These two
+ * are the firestorm's: obj_genericfire's Step is a rectangle test against
+ * the heart and a speed decrement, and its parent's Step is one comparison
+ * that destroys the bullet when the enemy turn ends. Both are reimplemented
+ * with the same builtin calls in the same order. */
+
+#define UT_BUL_SCRIPT "gml_Object_obj_asgorebulparent_Step_2"
+#define UT_BUL_SCRIPT_LENGTH 32u
+/* Every bullet that inherits from blt_parent runs the same end-of-turn
+ * Step, so the same native code covers it. */
+#define UT_BLT_SCRIPT "gml_Object_blt_parent_Step_2"
+#define UT_BLT_SCRIPT_LENGTH 32u
+#define UT_FIRE_SCRIPT "gml_Object_obj_genericfire_Step_0"
+#define UT_FIRE_SCRIPT_LENGTH 120u
+#define UT_FIRE_TARGET 744 /* the heart, as the script's collision_rectangle names it */
+
+static int32_t s_bul_code = -1;
+static int32_t s_blt_code = -1;
+static int32_t s_fire_code = -1;
+static int32_t s_bul_turntimer = -1;
+static int32_t s_fire_speed = -1;
+static int32_t s_fire_negaspeed = -1;
+static BuiltinFunc s_pj_collision_rect;
+static BuiltinFunc s_pj_event_user;
+static BuiltinFunc s_pj_destroy;
+
+/* gml_Object_obj_asgorebulparent_Step_2:
+ *     if (global.turntimer < 0) instance_destroy(); */
+static bool bul_native(VMContext *ctx, RValue *result)
+{
+    Instance *global = ctx->globalScopeInstance;
+
+    *result = RValue_makeUndefined();
+    if (global == NULL || ctx->currentInstance == NULL ||
+        ctx->runner == NULL || s_pj_destroy == NULL)
+        return false;
+    if (RValue_toReal(Instance_getSelfVar(global, s_bul_turntimer)) < 0.0)
+    {
+        RValue r = s_pj_destroy(ctx, NULL, 0);
+        RValue_free(&r);
+    }
+    return true;
+}
+
+/* gml_Object_obj_genericfire_Step_0:
+ *     if (collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom,
+ *                             744, 0, 1))
+ *         event_user(0);
+ *     speed = speed - negaspeed; */
+static bool fire_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue args[7];
+    RValue hit;
+    bool struck;
+    GMLReal speed;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL || ctx->runner == NULL || s_pj_collision_rect == NULL ||
+        s_pj_event_user == NULL)
+        return false;
+
+    args[0] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_LEFT,
+                                      "bbox_left"));
+    args[1] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_TOP,
+                                      "bbox_top"));
+    args[2] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_RIGHT,
+                                      "bbox_right"));
+    args[3] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_BOTTOM,
+                                      "bbox_bottom"));
+    args[4] = RValue_makeInt32(UT_FIRE_TARGET);
+    args[5] = RValue_makeInt32(0);
+    args[6] = RValue_makeInt32(1);
+    hit = vap_call(ctx, s_pj_collision_rect, args, 7);
+    /* Conv.v.b, which is what the compiled script does with the result. */
+    struck = RValue_toBool(hit);
+    RValue_free(&hit);
+    if (struck)
+    {
+        RValue ev;
+
+        args[0] = RValue_makeInt32(0);
+        ev = vap_call(ctx, s_pj_event_user, args, 1);
+        RValue_free(&ev);
+    }
+
+    speed = vap_self(self, s_fire_speed) - vap_self(self, s_fire_negaspeed);
+    Instance_setSelfVar(self, s_fire_speed, RValue_makeReal(speed));
+    return true;
+}
+
+static void proj_init(VMContext *ctx)
+{
+    int32_t bul = fp_find_code(ctx, UT_BUL_SCRIPT);
+    int32_t blt = fp_find_code(ctx, UT_BLT_SCRIPT);
+    int32_t fire = fp_find_code(ctx, UT_FIRE_SCRIPT);
+
+    s_bul_code = -1;
+    s_blt_code = -1;
+    s_fire_code = -1;
+    if ((bul >= 0 &&
+         ctx->dataWin->code.entries[bul].length == UT_BUL_SCRIPT_LENGTH &&
+         ctx->dataWin->code.entries[bul].argumentsCount == 0) ||
+        (blt >= 0 &&
+         ctx->dataWin->code.entries[blt].length == UT_BLT_SCRIPT_LENGTH &&
+         ctx->dataWin->code.entries[blt].argumentsCount == 0))
+    {
+        s_pj_destroy = VM_findBuiltin(ctx, "instance_destroy");
+        s_bul_turntimer = fp_var(ctx, "turntimer");
+        if (s_pj_destroy != NULL)
+        {
+            s_bul_code = bul;
+            s_blt_code = blt;
+        }
+    }
+    if (fire >= 0 &&
+        ctx->dataWin->code.entries[fire].length == UT_FIRE_SCRIPT_LENGTH &&
+        ctx->dataWin->code.entries[fire].argumentsCount == 0)
+    {
+        s_pj_collision_rect = VM_findBuiltin(ctx, "collision_rectangle");
+        s_pj_event_user = VM_findBuiltin(ctx, "event_user");
+        s_fire_speed = vap_var(ctx, "speed");
+        s_fire_negaspeed = vap_var(ctx, "negaspeed");
+        if (s_pj_collision_rect != NULL && s_pj_event_user != NULL)
+            s_fire_code = fire;
+    }
+    if (s_bul_code >= 0 || s_blt_code >= 0 || s_fire_code >= 0)
+        ut_log("UNDERTALE: fastpath projectile steps (native)\n");
+}
+
 #ifdef SIMULATOR
 bool ut_fastpath_capture_active(void)
 {
@@ -1390,6 +1523,7 @@ void ut_fastpath_init(VMContext *ctx)
     if (ctx->dataWin->gen8.wadVersion != 16)
         return;
     vap_init(ctx);
+    proj_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -1455,6 +1589,11 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
 #endif
     if (code_index == s_vap_code && s_vap_code >= 0)
         return vap_native(ctx, result);
+    if ((code_index == s_bul_code && s_bul_code >= 0) ||
+        (code_index == s_blt_code && s_blt_code >= 0))
+        return bul_native(ctx, result);
+    if (code_index == s_fire_code && s_fire_code >= 0)
+        return fire_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
