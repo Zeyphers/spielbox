@@ -60,7 +60,7 @@
 #define RANDOM_TICKS    32
 
 struct cr_game cg;
-struct cr_settings cs;
+struct cr_settings crs;
 struct cr_art *cart;
 const int cr_distances[4] = { 16, 24, 32, 48 };
 
@@ -75,13 +75,13 @@ static bool usb_seen;           /* a screen opened from play met USB */
 
 static void prefs_default(void)
 {
-    memset(&cs, 0, sizeof(cs));
-    cs.version = SETTINGS_VER;
-    cs.detail = 0;
-    cs.distance = 1;
-    cs.turn = 3;
-    cs.autojump = 1;
-    cs.mobs = 1;
+    memset(&crs, 0, sizeof(crs));
+    crs.version = SETTINGS_VER;
+    crs.detail = 0;
+    crs.distance = 1;
+    crs.turn = 3;
+    crs.autojump = 1;
+    crs.mobs = 1;
 }
 
 static void prefs_load(void)
@@ -91,8 +91,8 @@ static void prefs_load(void)
     prefs_default();
     if (fd < 0)
         return;
-    if (read(fd, &cs, sizeof(cs)) != sizeof(cs) || cs.version != SETTINGS_VER
-        || cs.detail > 2 || cs.distance > 3 || cs.turn < 1 || cs.turn > 5)
+    if (read(fd, &crs, sizeof(crs)) != sizeof(crs) || crs.version != SETTINGS_VER
+        || crs.detail > 2 || crs.distance > 3 || crs.turn < 1 || crs.turn > 5)
         prefs_default();
     close(fd);
 }
@@ -102,7 +102,7 @@ static void prefs_save(void)
     int fd = open(CRAFT_SETTINGS, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0)
         return;
-    write(fd, &cs, sizeof(cs));
+    write(fd, &crs, sizeof(crs));
     close(fd);
 }
 
@@ -333,7 +333,7 @@ static int read_input(int *clicks)
 static void look(int clicks)
 {
     static const int per_click[6] = { 0, 4, 6, 8, 11, 14 };
-    int d = clicks * per_click[cs.turn];
+    int d = clicks * per_click[crs.turn];
 
     /* A fast spin turns further than a slow one. */
     if (iabs(clicks) > 6)
@@ -341,7 +341,7 @@ static void look(int clicks)
 
     if (cg.tilt)
     {
-        cg.pl.pitch += (cs.invert ? -d : d) * 3 / 4;
+        cg.pl.pitch += (crs.invert ? -d : d) * 3 / 4;
         cg.pl.pitch = clampi(cg.pl.pitch, -ANG_QUARTER + 16,
                              ANG_QUARTER - 16);
     }
@@ -705,7 +705,7 @@ static void player_turn(int dt)
         {
             if (b->in_water || b->in_lava)
                 b->vy = FIX_ONE * 45 / 10;
-            else if (b->on_ground && cs.autojump
+            else if (b->on_ground && crs.autojump
                      && cr_body_fits(b, b->x + fx * 45 / 100,
                                      b->y + FIX_ONE + FIX_ONE / 16,
                                      b->z + fz * 45 / 100)
@@ -858,7 +858,7 @@ static void world_turn(int dt)
         }
     }
 
-    cr_mobs_update(&cg.pl, dt, true, cs.mobs && !cg.creative, &cg.rs, &ev);
+    cr_mobs_update(&cg.pl, dt, true, crs.mobs && !cg.creative, &cg.rs, &ev);
     damage(ev.damage);
     if (ev.boom)
         explode(ev.boom_x, ev.boom_y, ev.boom_z, 3);
@@ -896,8 +896,8 @@ static void draw_frame(void)
     v.z = cg.pl.body.z;
     v.yaw = cg.pl.yaw;
     v.pitch = cg.pl.pitch;
-    v.scale = scales[cs.detail];
-    v.distance = cr_distances[cs.distance];
+    v.scale = scales[crs.detail];
+    v.distance = cr_distances[crs.distance];
     v.target = -1;
     if (cg.pick.hit && !(cg.mob_target >= 0 && cg.mob_dist < cg.pick.dist))
         v.target = cw_idx(cg.pick.x, cg.pick.y, cg.pick.z);
@@ -1190,7 +1190,7 @@ int podcraft_screen(void)
             cg.creative = false;
         }
 
-        if (!cs.seen_help)
+        if (!crs.seen_help)
         {
             ui_backdrop_take(backdrop_buf);
             if (!ui_help())
@@ -1198,7 +1198,7 @@ int podcraft_screen(void)
                 usb = true;
                 break;
             }
-            cs.seen_help = 1;
+            crs.seen_help = 1;
             prefs_save();
         }
 

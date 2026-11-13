@@ -597,25 +597,25 @@ static void set_text(int i, char *buf, int len)
     switch (i)
     {
         case 0:
-            snprintf(buf, len, "Detail: %s", detail_names[cs.detail]);
+            snprintf(buf, len, "Detail: %s", detail_names[crs.detail]);
             break;
         case 1:
-            snprintf(buf, len, "View distance: %d", cr_distances[cs.distance]);
+            snprintf(buf, len, "View distance: %d", cr_distances[crs.distance]);
             break;
         case 2:
-            snprintf(buf, len, "Turn speed: %d", cs.turn);
+            snprintf(buf, len, "Turn speed: %d", crs.turn);
             break;
         case 3:
-            snprintf(buf, len, "Invert look: %s", cs.invert ? "On" : "Off");
+            snprintf(buf, len, "Invert look: %s", crs.invert ? "On" : "Off");
             break;
         case 4:
-            snprintf(buf, len, "Auto-jump: %s", cs.autojump ? "On" : "Off");
+            snprintf(buf, len, "Auto-jump: %s", crs.autojump ? "On" : "Off");
             break;
         case 5:
-            snprintf(buf, len, "Monsters: %s", cs.mobs ? "On" : "Off");
+            snprintf(buf, len, "Monsters: %s", crs.mobs ? "On" : "Off");
             break;
         default:
-            snprintf(buf, len, "Show FPS: %s", cs.fps ? "On" : "Off");
+            snprintf(buf, len, "Show FPS: %s", crs.fps ? "On" : "Off");
             break;
     }
 }
@@ -638,13 +638,13 @@ static void set_change(int i, int d)
 {
     switch (i)
     {
-        case 0: cs.detail = (uint8_t)((cs.detail + 3 + d) % 3); break;
-        case 1: cs.distance = (uint8_t)((cs.distance + 4 + d) % 4); break;
-        case 2: cs.turn = (uint8_t)((cs.turn + 4 + d) % 5 + 1); break;
-        case 3: cs.invert = !cs.invert; break;
-        case 4: cs.autojump = !cs.autojump; break;
-        case 5: cs.mobs = !cs.mobs; break;
-        default: cs.fps = !cs.fps; break;
+        case 0: crs.detail = (uint8_t)((crs.detail + 3 + d) % 3); break;
+        case 1: crs.distance = (uint8_t)((crs.distance + 4 + d) % 4); break;
+        case 2: crs.turn = (uint8_t)((crs.turn + 4 + d) % 5 + 1); break;
+        case 3: crs.invert = !crs.invert; break;
+        case 4: crs.autojump = !crs.autojump; break;
+        case 5: crs.mobs = !crs.mobs; break;
+        default: crs.fps = !crs.fps; break;
     }
 }
 

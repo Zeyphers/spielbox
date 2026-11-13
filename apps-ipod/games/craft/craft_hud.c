@@ -299,7 +299,7 @@ void hud_draw(const struct cr_view *v)
             hud_text(x, 4, "FLYING", cr_rgb(150, 220, 255));
     }
 
-    if (cs.fps)
+    if (crs.fps)
     {
         snprintf(buf, sizeof(buf), "%d fps", cg.fps);
         hud_text(LCD_WIDTH - 90, 4, buf, 0xffff);

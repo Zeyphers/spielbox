@@ -65,7 +65,7 @@ struct cr_game
 };
 
 extern struct cr_game cg;
-extern struct cr_settings cs;
+extern struct cr_settings crs;
 extern struct cr_art *cart;
 extern const int cr_distances[4];
 
