@@ -41,6 +41,9 @@ typedef struct {
     uint32_t axis_generic_calls, axis_generic_pixels;
     uint32_t axis_opaque_pixels, axis_alpha_pixels;
     uint32_t axis_color_pixels, axis_scaled_pixels;
+    /* Of the opaque pixels, the ones a 1:1 row copy took instead of the
+     * sampling loop. */
+    uint32_t axis_copy_pixels;
     uint32_t affine_calls, affine_pixels;
     uint32_t triangle_calls, triangle_pixels;
     uint32_t fill_calls, fill_pixels;

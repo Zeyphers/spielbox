@@ -1780,6 +1780,10 @@ blend:;
     }
 }
 
+/* Pixels that took the 1:1 row copy below rather than the sampling loop, so
+ * the engine's ARM model can charge them what they cost. */
+static uint32_t s_copy_pixels;
+
 static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                        int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
                                        int32_t uStart, int32_t uStep, int32_t v, int32_t vStep,
@@ -2049,6 +2053,88 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
 
     const uint8_t* mask = tex->mask;
     if (drawA == 255) {
+        /* A 1:1 copy of an opaque page samples every texel once, so a
+         * destination row is a run of the texture. The room backgrounds,
+         * which are a full screen and so most of a house room's frame, come
+         * through here: the sampling loop costs about 22 cycles a pixel on
+         * the player, a row copy about four. */
+        int32_t w = ix1 - ix0;
+        int32_t u0 = uStart >> 16;
+        int32_t v0 = v >> 16;
+
+        if (uStep == 65536 && vStep == 65536 && w > 0 && iy1 > iy0 &&
+            u0 >= 0 && v0 >= 0 && u0 + w <= texW &&
+            v0 + (iy1 - iy0) <= texH) {
+            s_copy_pixels += (uint32_t) w * (uint32_t) (iy1 - iy0);
+            if (mask == NULL) {
+                if (u0 == 0 && ix0 == 0 && w == texW && w == dstW) {
+                    size_t bytes = (size_t) w * (size_t) (iy1 - iy0)
+                                   * sizeof(uint16_t);
+
+                    memcpy(dstRgb + (size_t) iy0 * dstW,
+                           srcRgb + (size_t) v0 * texW, bytes);
+                    if (dstAlpha)
+                        memset(dstAlpha + (size_t) iy0 * dstW, 255,
+                               bytes >> 1);
+                    return;
+                }
+                for (int32_t y = iy0; y < iy1; y++) {
+                    memcpy(dstRgb + (size_t) y * dstW + ix0,
+                           srcRgb + (size_t) (v0 + (y - iy0)) * texW + u0,
+                           (size_t) w * sizeof(uint16_t));
+                    if (dstAlpha)
+                        memset(dstAlpha + (size_t) y * dstW + ix0, 255,
+                               (size_t) w);
+                }
+                return;
+            }
+
+            /* The same where the page is masked: one bit a texel, so a whole
+             * mask byte copies eight of them, which is most of a page. */
+            for (int32_t y = iy0; y < iy1; y++) {
+                int32_t srcBase = (v0 + (y - iy0)) * texW + u0;
+                const uint16_t* src = srcRgb + srcBase;
+                uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
+                uint8_t* dstA = dstAlpha ? dstAlpha + (size_t) y * dstW + ix0
+                                         : NULL;
+                int32_t i = 0;
+                int32_t head = (8 - (srcBase & 7)) & 7;
+
+                if (head > w) head = w;
+                for (; i < head; i++) {
+                    int32_t idx = srcBase + i;
+
+                    if (mask[idx >> 3] & (1u << (idx & 7))) {
+                        dst[i] = src[i];
+                        if (dstA) dstA[i] = 255;
+                    }
+                }
+                for (; i + 8 <= w; i += 8) {
+                    uint32_t m = mask[(srcBase + i) >> 3];
+
+                    if (m == 0xFF) {
+                        memcpy(dst + i, src + i, 8 * sizeof(uint16_t));
+                        if (dstA) memset(dstA + i, 255, 8);
+                    } else if (m != 0) {
+                        for (int32_t k = 0; k < 8; k++) {
+                            if (m & (1u << k)) {
+                                dst[i + k] = src[i + k];
+                                if (dstA) dstA[i + k] = 255;
+                            }
+                        }
+                    }
+                }
+                for (; i < w; i++) {
+                    int32_t idx = srcBase + i;
+
+                    if (mask[idx >> 3] & (1u << (idx & 7))) {
+                        dst[i] = src[i];
+                        if (dstA) dstA[i] = 255;
+                    }
+                }
+            }
+            return;
+        }
         for (int32_t y = iy0; y < iy1; y++) {
             int32_t ty = v >> 16;
             if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -5746,11 +5832,13 @@ void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out) {
         return;
     }
     *out = swRenderer(renderer)->stats;
+    out->axis_copy_pixels = s_copy_pixels;
 }
 
 void SWRenderer_resetDrawStats(Renderer* renderer) {
     if (!renderer) return;
     memset(&swRenderer(renderer)->stats, 0, sizeof(swRenderer(renderer)->stats));
+    s_copy_pixels = 0;
 }
 
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight) {
