@@ -221,17 +221,22 @@ static uint16_t yuv_to_rgb565(int y, int u, int v)
  * data and cut slices short, which comes back as a torn frame with green
  * bands. The write cursor never overtakes the read one, so the window is
  * filtered without a second buffer. */
-static ssize_t thumb_strip_ps(uint8_t *buf, ssize_t len)
+static ssize_t thumb_strip_ps(uint8_t *buf, ssize_t len, ssize_t start_at)
 {
     ssize_t in = 0, out = 0;
 
+    if (start_at < 0 || start_at > len)
+        return 0;
+
     while (in + 4 <= len)
     {
-        ssize_t plen, hdr, end;
+        ssize_t plen, hdr, end, payload;
 
         if (buf[in] != 0 || buf[in + 1] != 0 || buf[in + 2] != 1)
         {
-            buf[out++] = buf[in++];
+            if (in >= start_at)
+                buf[out++] = buf[in];
+            in++;
             continue;
         }
 
@@ -264,8 +269,11 @@ static ssize_t thumb_strip_ps(uint8_t *buf, ssize_t len)
         {
             int k;
 
-            for (k = 0; k < 4; k++)
-                buf[out++] = buf[in + k];
+            if (in >= start_at)
+            {
+                for (k = 0; k < 4; k++)
+                    buf[out++] = buf[in + k];
+            }
             in += 4;
             continue;
         }
@@ -300,24 +308,39 @@ static ssize_t thumb_strip_ps(uint8_t *buf, ssize_t len)
         {
             hdr = 9 + buf[in + 8];
         }
-        else                                        /* mpeg-1 PES header */
+        else
         {
+            /* An mpeg-1 packet header is six bytes plus an optional STD
+             * buffer and timestamps, and files disagree about which they
+             * carry, so find the first start code in the packet instead of
+             * trusting the arithmetic. */
+            ssize_t j;
+
             hdr = 6;
-            if ((buf[in + 6] & 0xc0) == 0x40)       /* STD buffer */
-                hdr += 2;
-            if ((buf[in + 7] & 0x80) != 0)          /* PTS */
-                hdr += 5;
-            if ((buf[in + 7] & 0x40) != 0)          /* DTS */
-                hdr += 10;
-        }
-        if (hdr >= plen)
-        {
-            in += plen;
-            continue;
+            for (j = in + 6; j + 4 <= in + plen && j - in < 40; j++)
+            {
+                uint8_t sc = buf[j + 3];
+
+                if (buf[j] == 0 && buf[j + 1] == 0 && buf[j + 2] == 1
+                    && (sc <= 0xaf || sc == 0xb2 || sc == 0xb3
+                        || sc == 0xb5 || sc == 0xb8))
+                {
+                    hdr = j - in;
+                    break;
+                }
+            }
         }
         end = in + plen;
-        memmove(buf + out, buf + in + hdr, (size_t)(end - in - hdr));
-        out += end - in - hdr;
+        payload = in + hdr;
+        if (hdr >= plen || end <= start_at)
+        {
+            in = end;
+            continue;
+        }
+        if (payload < start_at)
+            payload = start_at;
+        memmove(buf + out, buf + payload, (size_t)(end - payload));
+        out += end - payload;
         in = end;
     }
 
@@ -374,24 +397,40 @@ bool video_thumb(const char *path, uint16_t *out, int box_w, int box_h,
     lseek(fd, start, SEEK_SET);
     {
         ssize_t n = read(fd, feed, THUMB_WINDOW);
-        ssize_t off = 0;
+        ssize_t seq = -1, pack = -1, off, p;
 
         if (n <= 0)
             goto out;
 
-        /* Start on a sequence header. The window opens mid-picture, and a
-         * picture entered part-way through loses its top slices - the
-         * decoder hands that back as a torn frame with green bars, so the
-         * thumbnail is only worth taking from a clean picture boundary. */
-        while (off + 4 <= n
-               && !(feed[off] == 0 && feed[off + 1] == 0
-                    && feed[off + 2] == 1 && feed[off + 3] == 0xb3))
-            off++;
-        if (off + 4 > n)
+        /* Anchor on the pack that carries a sequence header. A pack header
+         * is where the program stream's structure is known, so the demux
+         * follows packet lengths instead of hunting start codes through
+         * picture data, and the sequence header is where a picture can
+         * start without losing its top slices. */
+        for (p = 0; p + 4 <= n; p++)
+        {
+            if (feed[p] == 0 && feed[p + 1] == 0 && feed[p + 2] == 1
+                && feed[p + 3] == 0xb3)
+            {
+                seq = p;
+                break;
+            }
+        }
+        if (seq < 0)
             goto out;
+        for (p = seq; p >= 0; p--)
+        {
+            if (feed[p] == 0 && feed[p + 1] == 0 && feed[p + 2] == 1
+                && feed[p + 3] == 0xba)
+            {
+                pack = p;
+                break;
+            }
+        }
+        off = (pack >= 0 && seq - pack < 8192) ? pack : seq;
 
-        /* Hand the decoder the bare video stream from here on. */
-        fed = thumb_strip_ps(feed + off, n - off);
+        /* Hand the decoder the bare video stream from the sequence header. */
+        fed = thumb_strip_ps(feed + off, n - off, seq - off);
         if (fed <= 0)
             goto out;
         mpeg2_buffer(dec, feed + off, feed + off + fed);
