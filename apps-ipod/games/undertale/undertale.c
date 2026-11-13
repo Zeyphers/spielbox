@@ -93,11 +93,11 @@ static bool pool_take(void)
     ut_log("UNDERTALE: %u MB free, audio buffer %u MB\n",
            (unsigned)(avail >> 20), (unsigned)(audio_buffer_size() >> 20));
 
-    if (avail < UT_HEAP_MIN + UT_RESERVE && audio_status())
-    {
-        audio_stop();
-        avail = core_allocatable();
-    }
+    /* Music keeps nearly all of core in the playback buffer until it is
+     * handed back, and a paused track keeps it exactly the same -- stopping
+     * playback is not enough. */
+    audio_hard_stop();
+    avail = core_allocatable();
 
     if (avail <= UT_RESERVE)
         return false;

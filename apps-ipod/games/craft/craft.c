@@ -38,6 +38,7 @@
 #include "file.h"
 #include "dir.h"
 #include "core_alloc.h"
+#include "audio.h"
 #include "settings/settings.h"
 #include "system/activity.h"
 #include "system/shutdown.h"
@@ -138,6 +139,10 @@ static bool mem_take(void)
 {
     uint8_t *p;
     int bits;
+
+    /* The playback buffer keeps nearly all of core until it is handed back,
+     * playing or paused alike. */
+    audio_hard_stop();
 
     for (bits = 8; bits >= 7; bits--)
     {

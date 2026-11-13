@@ -4266,17 +4266,37 @@ void audio_pause(void)
 }
 
 /* This sends a stop message and the audio thread will dump all its
-   subsequent messages */
+   subsequent messages. The playback buffer goes back to core, which is what
+   a game's heap, a ROLO or a USB handover is waiting for. */
 void audio_hard_stop(void)
 {
+    int i;
+
     /* Stop playback */
     LOGFQUEUE("audio >| audio Q_AUDIO_STOP: 1");
     audio_queue_send(Q_AUDIO_STOP, 1);
+
+    /* A paused track stops here too, and the buffer is freed below: wait for
+     * the playback thread to take the stop first, or a pass it has not
+     * finished yet would be reading memory that no longer belongs to it. The
+     * wait is bounded because a caller is sitting on it; playback normally
+     * goes idle within a tick or two. */
+    for (i = 0; i < 100 && audio_status() != 0; i++)
+        sleep(1);
+
     voice_stop();
     /* Stopping the playback and voice paths does not idle the PCM sink,
      * and a late callback must not fire during a ROLO */
     pcm_play_stop();
-    audiobuf_handle = core_free(audiobuf_handle);
+
+    if (audiobuf_handle > 0)
+    {
+        /* Say the buffer is gone as well as free it: left saying it is laid
+         * out, the next play would fill freed memory instead of allocating
+         * it again. */
+        buffer_state = AUDIOBUF_STATE_TRASHED;
+        audiobuf_handle = core_free(audiobuf_handle);
+    }
 }
 
 /* Resume playback if paused */

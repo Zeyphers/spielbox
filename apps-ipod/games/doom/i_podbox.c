@@ -70,7 +70,6 @@ extern int messageToPrint;
 
 #define DOOM_DIR        "/DOOM"
 #define DOOM_ZONE_MAX   (8 * 1024 * 1024)
-#define DOOM_ZONE_MIN   (3 * 1024 * 1024)
 #define DOOM_RESERVE    (512 * 1024)
 #define DOOM_TURN_CLICK 682	/* one 96-position click, in <<16 angle units */
 
@@ -743,15 +742,17 @@ static bool zone_take(void)
     {
         8, 7, 6, 5, 4, 3,
     };
-    size_t avail;
     size_t i;
+
+    /* The playback buffer keeps nearly all of core until it is handed back,
+     * playing or paused alike. */
+    audio_hard_stop();
 
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
     {
         size_t need = (size_t)sizes[i] * 1024 * 1024;
 
-        avail = core_allocatable();
-        if (avail < need + DOOM_RESERVE)
+        if (core_allocatable() < need + DOOM_RESERVE)
             continue;
 
         zone_handle = core_alloc(need);
@@ -760,22 +761,6 @@ static bool zone_take(void)
             zone_data = core_get_data_pinned(zone_handle);
             zone_size = need;
             return true;
-        }
-    }
-
-    if (audio_status())
-    {
-        audio_stop();
-        avail = core_allocatable();
-        if (avail >= DOOM_ZONE_MIN + DOOM_RESERVE)
-        {
-            zone_handle = core_alloc(DOOM_ZONE_MIN);
-            if (zone_handle > 0)
-            {
-                zone_data = core_get_data_pinned(zone_handle);
-                zone_size = DOOM_ZONE_MIN;
-                return true;
-            }
         }
     }
 
@@ -1310,8 +1295,6 @@ int doom_screen(void)
     }
 
     mkdir(DOOM_DIR);
-    if (audio_status())
-        audio_pause();
     screen_take();
 
     if (!zone_take())
