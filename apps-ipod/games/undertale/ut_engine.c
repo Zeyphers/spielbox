@@ -323,6 +323,7 @@ static void profile_renderer(Renderer *r)
 #define SW_MODEL_AFFINE_SETUP 30000ull
 #define SW_MODEL_TRIANGLE_SETUP 30000ull
 #define SW_MODEL_OPAQUE_PIXEL 22ull
+#define SW_MODEL_COPY_PIXEL 4ull
 #define SW_MODEL_ALPHA_PIXEL 80ull
 #define SW_MODEL_COLOR_PIXEL 100ull
 #define SW_MODEL_SCALED_PIXEL 10ull
@@ -333,12 +334,19 @@ static void profile_renderer(Renderer *r)
 
 static unsigned sw_model_ms10(const SWDrawStats *st)
 {
+    /* The 1:1 copies are charged as the row copy they are, not as the
+     * sampling loop the other opaque pixels go through. */
+    uint32_t copy = st->axis_copy_pixels;
+
+    if (copy > st->axis_opaque_pixels)
+        copy = st->axis_opaque_pixels;
     uint64_t c =
         (uint64_t)st->axis_fast_calls * SW_MODEL_AXIS_FAST_SETUP +
         (uint64_t)st->axis_generic_calls * SW_MODEL_AXIS_GEN_SETUP +
         (uint64_t)st->affine_calls * SW_MODEL_AFFINE_SETUP +
         (uint64_t)st->triangle_calls * SW_MODEL_TRIANGLE_SETUP +
-        (uint64_t)st->axis_opaque_pixels * SW_MODEL_OPAQUE_PIXEL +
+        (uint64_t)(st->axis_opaque_pixels - copy) * SW_MODEL_OPAQUE_PIXEL +
+        (uint64_t)copy * SW_MODEL_COPY_PIXEL +
         (uint64_t)st->axis_alpha_pixels * SW_MODEL_ALPHA_PIXEL +
         (uint64_t)st->axis_color_pixels * SW_MODEL_COLOR_PIXEL +
         (uint64_t)st->axis_scaled_pixels * SW_MODEL_SCALED_PIXEL +
