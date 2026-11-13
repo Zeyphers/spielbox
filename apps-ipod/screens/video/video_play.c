@@ -259,7 +259,7 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
                      bool paused, int ff_rate, int ff_dir)
 {
     char tbuf[16], dbuf[16], line[64];
-    int fh, bh, y, bw, fill, w, i;
+    int fh, bh, y, bw, fill, w;
 
     lcd_setfont(FONT_SYSFIXED);
     fh = font_get(FONT_SYSFIXED)->height;
@@ -273,10 +273,6 @@ static void draw_osd(const char *path, uint32_t shown, uint32_t duration,
 
     strlcpy(line, base_name(path), sizeof(line));
     lcd_putsxy(8, y + 2, line);
-
-    /* Three dots: a held Select picks the aspect. */
-    for (i = 0; i < 3; i++)
-        lcd_fillrect(LCD_WIDTH - 16 + i * 5, y + 3, 3, 3);
 
     format_ts(tbuf, sizeof(tbuf), shown);
     format_ts(dbuf, sizeof(dbuf), duration);
