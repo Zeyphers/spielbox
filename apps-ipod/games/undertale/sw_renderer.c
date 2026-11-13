@@ -1494,12 +1494,18 @@ static bool swResolveTexture(SWRenderer* r, int32_t tpagIndex, TexturePageItem**
 
 // ===[ Blending ]===
 
+/* Fills the tint tables a non-white draw blends its texels through. A white
+ * draw never reads them (swBlendTexel skips the tables when cs->white), so it
+ * returns without building them: with a few hundred sprite and glyph draws a
+ * frame, the 128-entry fill was costing more than the small sprites it tints. */
 static void swColorStateInit(SWColorState* cs, uint32_t color, uint8_t alpha) {
     uint32_t cr = BGR_R(color);
     uint32_t cg = BGR_G(color);
     uint32_t cb = BGR_B(color);
+
     cs->alpha = alpha;
     cs->white = (cr == 255 && cg == 255 && cb == 255);
+    if (cs->white) return;
     for (int32_t i = 0; i < 32; i++) cs->r[i] = (uint8_t)((i * cr + 127u) / 255u);
     for (int32_t i = 0; i < 64; i++) cs->g[i] = (uint8_t)((i * cg + 127u) / 255u);
     for (int32_t i = 0; i < 32; i++) cs->b[i] = (uint8_t)((i * cb + 127u) / 255u);
