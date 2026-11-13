@@ -216,6 +216,114 @@ static uint16_t yuv_to_rgb565(int y, int u, int v)
     return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
 }
 
+/* Compact the video elementary stream out of the program stream, in place.
+ * libmpeg2 wants bare ES: the pack and packet headers sit inside the picture
+ * data and cut slices short, which comes back as a torn frame with green
+ * bands. The write cursor never overtakes the read one, so the window is
+ * filtered without a second buffer. */
+static ssize_t thumb_strip_ps(uint8_t *buf, ssize_t len)
+{
+    ssize_t in = 0, out = 0;
+
+    while (in + 4 <= len)
+    {
+        ssize_t plen, hdr, end;
+
+        if (buf[in] != 0 || buf[in + 1] != 0 || buf[in + 2] != 1)
+        {
+            buf[out++] = buf[in++];
+            continue;
+        }
+
+        if (buf[in + 3] == 0xba)                    /* pack header */
+        {
+            if (in + 14 > len)
+                return out;
+            if ((buf[in + 4] & 0xc0) == 0x40)       /* mpeg-2 */
+                in += 14 + (buf[in + 13] & 7);
+            else if ((buf[in + 4] & 0xf0) == 0x20)  /* mpeg-1 */
+                in += 12;
+            else
+                in += 5;
+            continue;
+        }
+        if (buf[in + 3] == 0xb9)                    /* program end */
+        {
+            in += 4;
+            continue;
+        }
+        if (buf[in + 3] == 0xbb || buf[in + 3] == 0xbe) /* system hdr, padding */
+        {
+            if (in + 6 > len)
+                return out;
+            in += 6 + ((buf[in + 4] << 8) | buf[in + 5]);
+            continue;
+        }
+
+        if (buf[in + 3] < 0xbd)                     /* elementary start code */
+        {
+            int k;
+
+            for (k = 0; k < 4; k++)
+                buf[out++] = buf[in + k];
+            in += 4;
+            continue;
+        }
+
+        if (in + 6 > len)
+            return out;
+        plen = (buf[in + 4] << 8) | buf[in + 5];
+        if (plen == 0)                              /* unbounded: next pack */
+        {
+            ssize_t nxt = in + 4;
+
+            while (nxt + 4 <= len
+                   && !(buf[nxt] == 0 && buf[nxt + 1] == 0 && buf[nxt + 2] == 1
+                        && (buf[nxt + 3] == 0xba || buf[nxt + 3] == 0xe0)))
+                nxt++;
+            in = nxt;
+            continue;
+        }
+        plen += 6;
+        if (in + plen > len)
+            plen = len - in;
+
+        if (buf[in + 3] < 0xe0)                     /* audio, private: drop */
+        {
+            in += plen;
+            continue;
+        }
+
+        if (in + 9 > len)
+            return out;
+        if ((buf[in + 6] & 0xc0) == 0x80)           /* mpeg-2 PES header */
+        {
+            hdr = 9 + buf[in + 8];
+        }
+        else                                        /* mpeg-1 PES header */
+        {
+            hdr = 6;
+            if ((buf[in + 6] & 0xc0) == 0x40)       /* STD buffer */
+                hdr += 2;
+            if ((buf[in + 7] & 0x80) != 0)          /* PTS */
+                hdr += 5;
+            if ((buf[in + 7] & 0x40) != 0)          /* DTS */
+                hdr += 10;
+        }
+        if (hdr >= plen)
+        {
+            in += plen;
+            continue;
+        }
+        end = in + plen;
+        memmove(buf + out, buf + in + hdr, (size_t)(end - in - hdr));
+        out += end - in - hdr;
+        in = end;
+    }
+
+    return out;
+}
+
 bool video_thumb(const char *path, uint16_t *out, int box_w, int box_h,
                  int *tw, int *th, int *xoff, int *yoff)
 {
@@ -266,10 +374,27 @@ bool video_thumb(const char *path, uint16_t *out, int box_w, int box_h,
     lseek(fd, start, SEEK_SET);
     {
         ssize_t n = read(fd, feed, THUMB_WINDOW);
+        ssize_t off = 0;
+
         if (n <= 0)
             goto out;
-        mpeg2_buffer(dec, feed, feed + n);
-        fed = n;
+
+        /* Start on a sequence header. The window opens mid-picture, and a
+         * picture entered part-way through loses its top slices - the
+         * decoder hands that back as a torn frame with green bars, so the
+         * thumbnail is only worth taking from a clean picture boundary. */
+        while (off + 4 <= n
+               && !(feed[off] == 0 && feed[off + 1] == 0
+                    && feed[off + 2] == 1 && feed[off + 3] == 0xb3))
+            off++;
+        if (off + 4 > n)
+            goto out;
+
+        /* Hand the decoder the bare video stream from here on. */
+        fed = thumb_strip_ps(feed + off, n - off);
+        if (fed <= 0)
+            goto out;
+        mpeg2_buffer(dec, feed + off, feed + off + fed);
     }
 
     while (fed < THUMB_SCAN_MAX && !got_frame)

@@ -230,7 +230,7 @@ static uint16_t *thumb_bmp;
 static int thumb_box;
 
 #define THUMB_CACHE_DIR "/.rockbox/video_thumbs"
-#define THUMB_CACHE_MAGIC 0x42565456ul /* 'VTVB' */
+#define THUMB_CACHE_MAGIC 0x32565456ul /* 'VTV2': thumbnails from a sequence-header start */
 
 struct thumb_cache_header
 {
