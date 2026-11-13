@@ -173,11 +173,12 @@ static void draw_ff_mark(int x, int y, int h, int dir, int rate)
  * own; the letterbox rows above it would otherwise keep the mark. */
 static void clear_ff_mark(void)
 {
-    int x0 = LCD_WIDTH / 2 - 20 - 2;
-
+    /* The triangles sit on either side of the anchor, so the box has to
+     * cover both directions: a rewind mark reaches 6 px further left than
+     * a forward one and would otherwise leave its tips behind. */
     lcd_set_drawmode(DRMODE_SOLID);
     lcd_set_foreground(LCD_BLACK);
-    lcd_fillrect(x0, 0, 64, 24);
+    lcd_fillrect(LCD_WIDTH / 2 - 28, 4, 52, 20);
     lcd_update();
 }
 
@@ -535,6 +536,7 @@ int video_play(const char *path)
         else if (btn == BUTTON_LEFT || btn == BUTTON_RIGHT)
         {
             int dir = (btn == BUTTON_RIGHT) ? 1 : -1;
+            int was_rate = ff_rate, was_dir = ff_dir;
 
             keyclick_click(true, btn);
             if (!stream_can_seek())
@@ -563,6 +565,18 @@ int video_play(const char *path)
                 stream_resume();
                 paused = false;
             }
+
+            /* A direction or rate change draws a different mark, so wipe
+             * the old one first: over the letterbox rows nothing else ever
+             * repaints that area and the two marks would sit on top of each
+             * other. The frame comes back before the new mark is drawn. */
+            if (ff_rate != 0 && was_rate != 0
+                && (was_dir != ff_dir || was_rate != ff_rate))
+            {
+                clear_ff_mark();
+                stream_draw_frame(false);
+            }
+
             show_osd = true;
             osd_tick = now;
             draw_osd(path, shown, duration, paused, ff_rate, ff_dir);
