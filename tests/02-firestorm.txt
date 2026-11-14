@@ -1,0 +1,7 @@
+# Toriel's firestorm: the projectile-heavy case the fastpaths target.
+# mnfight=2 arms her fight, three generators keep ~300 bullets on screen.
+room room_battle
+globals mnfight=2
+spawn 20:obj_firestormgen,22:obj_firestormgen,24:obj_firestormgen
+frames 240
+shots 30,120,239
