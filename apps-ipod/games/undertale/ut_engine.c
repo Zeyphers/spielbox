@@ -455,16 +455,22 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
         static uint64_t last_underruns;
         struct ut_audio_stats as;
 
+        size_t inst_total = arrlenu(s_runner->instances), inst_live = 0;
+        for (size_t ii = 0; ii < inst_total; ii++)
+            if (s_runner->instances[ii]->active)
+                inst_live++;
+
         ut_heap_stats(&used, &peak, &limit);
         ut_audio_get_stats(&as);
         ut_log("UNDERTALE: frame %d, drawn %u/%d, work mean %u ms worst %u "
-               "ms, heap %u/%u MB (peak %u), underruns %u\n", ut_frames,
+               "ms, heap %u/%u MB (peak %u), underruns %u, inst %u/%u\n", ut_frames,
                drawn_count, s_stats_every,
                (unsigned)(total_us / (1000u * div)),
                (unsigned)(worst_us / 1000u),
                (unsigned)(used >> 20), (unsigned)(limit >> 20),
                (unsigned)(peak >> 20),
-               (unsigned)(as.underruns - last_underruns));
+               (unsigned)(as.underruns - last_underruns),
+               (unsigned) inst_live, (unsigned) inst_total);
         last_underruns = as.underruns;
         ut_log("UNDERTALE: us/frame step %u, audio %u, draw %u (raster %u), "
                "present %u, room %u\n",

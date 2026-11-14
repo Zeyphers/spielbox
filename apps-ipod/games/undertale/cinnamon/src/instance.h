@@ -83,17 +83,6 @@ struct Instance {
     float timelineSpeed; // default 1.0
     bool timelineLoop;
     bool timelineRunning;
-
-    /* Collision_computeBBox runs several times a frame for an instance (the
-     * outside room and outside view passes, collision queries, the spatial
-     * grid sync), and a rotated sprite costs two soft-float trig calls every
-     * time. The box is a function of the collision sprite and the five values
-     * below alone, so a matching key means the stored box is still right. */
-    const void* bboxCacheSprite;
-    float bboxCacheX, bboxCacheY;
-    float bboxCacheAngle, bboxCacheXScale, bboxCacheYScale;
-    GMLReal bboxCacheLeft, bboxCacheRight, bboxCacheTop, bboxCacheBottom;
-    bool bboxCacheValid;
 };
 
 Instance* Instance_create(uint32_t instanceId, int32_t objectIndex, GMLReal x, GMLReal y);
