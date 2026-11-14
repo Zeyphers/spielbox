@@ -363,7 +363,8 @@ static unsigned sw_model_ms10(const SWDrawStats *st)
 
 /* Logs the game's own work per frame, sleep excluded, every 150 frames.
  * Section times are per game frame, skipped draws included. */
-static int s_stats_every = 150;
+#define UT_STATS_EVERY 150
+static int s_stats_every = UT_STATS_EVERY;
 
 static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 {
@@ -595,7 +596,8 @@ static const struct
 #include "ut_devtest.h"
 /* Rockbox has no strdup, and the bench parsers below only need a copy of a
  * line they then tokenise. Test builds serve the bench knobs from a script
- * instead of the environment, so getenv is answered by the test module. */
+ * instead of the environment, so getenv is answered by the test module; in
+ * a normal build it answers nothing and no knob is ever set. */
 static char *ut_strdup(const char *s)
 {
     size_t len = strlen(s) + 1;
@@ -614,10 +616,8 @@ static char *ut_strdup(const char *s)
 #define UT_QUIT_FRAMES  30      /* one second at 30 fps */
 #define UT_MAX_SKIP     4       /* at least one frame in five is drawn */
 
-#if 1 /* tests on the player use these too */
 static bool s_bench_freeze_room;
 
-#if 1
 /* Bench-only: create an object at a frame so one effect can be timed without
  * playing up to it. Coordinates default to the middle of the room. */
 #define UT_SPAWN_MAX 4
@@ -762,10 +762,9 @@ static void ut_run_spawns(Runner *runner)
 #endif
         ut_log("UNDERTALE: spawned %s at frame %d sprite %d\n",
                runner->dataWin->objt.objects[s_spawn[i].object].name,
-               ut_frames, inst->spriteIndex);
+               ut_frames, (int)inst->spriteIndex);
     }
 }
-#endif
 
 /* Room jumps scripted at a frame, through the same transition a door or an
  * encounter uses. Up to four; names are resolved once. */
@@ -776,7 +775,6 @@ static struct
     int32_t room;
 } s_room_at[UT_ROOM_AT_MAX];
 static int s_room_at_count;
-#endif
 
 static uint32_t s_prev_bits;
 static int s_x_frames;
@@ -906,7 +904,6 @@ static DataWin *ut_parse_data_win(const char *path)
     return DataWin_parse(path, options);
 }
 
-#if 1
 /* Sets GML globals from UNDERTALE_GLOBALS="name=value,..." before a step,
  * so a bench can trigger an encounter (global.encounter) or pick a battle
  * group (global.battlegroup) the way a scripted encounter does. */
@@ -941,7 +938,6 @@ static void ut_apply_globals(Runner *runner)
     }
     free(copy);
 }
-#endif
 
 int ut_engine_run(const char *dir)
 {
@@ -1070,7 +1066,6 @@ int ut_engine_run(const char *dir)
     ut_log("UNDERTALE: first room %s\n",
            runner->currentRoom ? runner->currentRoom->name : "(none)");
 
-#if 1
     /* One session's bench state must not reach the next game. */
     s_bench_freeze_room = false;
     s_spawn_count = 0;
@@ -1102,7 +1097,7 @@ int ut_engine_run(const char *dir)
                 Runner_startRoomForBench(runner, index);
                 s_bench_freeze_room = !(allow && *allow && *allow != '0');
                 ut_log("UNDERTALE: start room %s (room %d), room changes %s\n",
-                       start_room, index,
+                       start_room, (int)index,
                        s_bench_freeze_room ? "frozen" : "allowed");
             }
             else if (index < 0)
@@ -1220,7 +1215,6 @@ int ut_engine_run(const char *dir)
                        name);
         }
     }
-#endif
     ut_log_heap("after first room");
 
     s_quit = 0;
@@ -1229,14 +1223,17 @@ int ut_engine_run(const char *dir)
     s_c_frames = 0;
     s_quit_frames = 0;
     next_frame = ut_now_us();
+    {
+        const char *stats = getenv("UNDERTALE_STATS_EVERY");
+        int every = stats ? atoi(stats) : 0;
+
+        s_stats_every = every > 0 ? every : UT_STATS_EVERY;
+    }
 #ifdef SIMULATOR
     {
         const char *every = getenv("UNDERTALE_DRAW_EVERY");
-        const char *stats = getenv("UNDERTALE_STATS_EVERY");
 
         draw_every = every ? atoi(every) : 0;
-        if (stats && atoi(stats) > 0)
-            s_stats_every = atoi(stats);
     }
 #endif
 
@@ -1398,7 +1395,7 @@ int ut_engine_run(const char *dir)
         if (ut_harness_should_quit())
             s_quit = 1;
 #else
-        if (ut_devtest_should_quit() || ut_devtest_abort())
+        if (ut_devtest_should_quit())
             s_quit = 1;
 #endif
     }

@@ -64,6 +64,7 @@ The player as a disk, a keyboard, a sound card or an iAP accessory's host.
 | File | What changed | Why |
 | --- | --- | --- |
 | `usbstack/usb_storage.c`, `.h`; `usbstack/usb_core.c`; `export/usb_core.h` | `host_wrote`, set by `WRITE_10`/`WRITE_16`, reached as `usb_core_host_wrote_storage()` | The app layer skips the database and dircache rebuild after a host that only read. Windows disconnects and reconnects on every connect. |
+| `usbstack/usb_storage.c`; `export/usb.h` | A host's eject is broadcast as `SYS_USB_LUN_LOCKED` with `USB_LUN_EJECTED` | The USB screen can leave by itself once the host is done, which is what starts queued Undertale tests with the cable still in. |
 | `usbstack/usb_storage.c` | The LUN is bounds-checked; `set_transfer_range()` makes the LBA arithmetic overflow-safe; a zero `block_size_mult` is refused | Host-supplied values upstream uses unchecked. |
 
 ### Buffers claimed at boot

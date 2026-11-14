@@ -90,6 +90,9 @@ bool ut_heap_init(void *pool, size_t size)
 
     s_pool = (void *)start;
     s_limit = size - adjust;
+    /* TLSF takes a pool that still carries its signature as already set
+     * up, and a game cut short by a reset leaves one at this address. */
+    memset(s_pool, 0, sizeof(uint32_t));
     if (init_memory_pool(s_limit, s_pool) == (size_t)-1)
     {
         s_pool = NULL;
