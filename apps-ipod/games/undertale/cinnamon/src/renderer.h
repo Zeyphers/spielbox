@@ -118,9 +118,9 @@ typedef struct {
     void (*gpuSetFog)(Renderer* renderer, bool enable, uint32_t color);
     // Optional: platform-specific tile rendering (nullptr = use default drawSpritePart path)
     void (*drawTile)(Renderer* renderer, RoomTile* tile, float offsetX, float offsetY);
-    /* Optional. Right after a drawTile: how many of the tiles that follow the
-     * renderer has already drawn as part of the same cached run, so the caller
-     * can step past them; 0 otherwise. */
+    /* Optional. Right after a drawTile: when the renderer has already drawn
+     * the tiles that follow as part of the same cached run, the index of the
+     * first drawable after them, where the caller continues; -1 otherwise. */
     int32_t (*drawTileRunRest)(Renderer* renderer);
     void (*drawSpriteTiled)(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale, float yscale, bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha);
     // Surface Functions

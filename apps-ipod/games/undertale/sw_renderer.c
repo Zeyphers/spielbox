@@ -125,6 +125,8 @@ typedef struct {
 typedef struct {
     int32_t firstTile;      /* index into SWTileCache.indices */
     int32_t tileCount;
+    int32_t endDrawable;    /* the drawable after its last tile, at the last
+                             * walk that matched */
     uint16_t* rgb;
     SWTileSpan* spans;
     int32_t spanCount;
@@ -3664,6 +3666,7 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
     int32_t k = 0;
+    int32_t run = 0;
 
     if (!c->haveSet) return false;
     for (int32_t i = 0; drawableCount > i; i++) {
@@ -3680,6 +3683,12 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
                  !swTileCacheLayerUsable(runner, &room->tiles[index])))
                 return false;
             k++;
+            while (run < c->runCount &&
+                   k >= c->runs[run].firstTile + c->runs[run].tileCount) {
+                if (k == c->runs[run].firstTile + c->runs[run].tileCount)
+                    c->runs[run].endDrawable = i + 1;
+                run++;
+            }
         } else if (d->type == DRAWABLE_INSTANCE) {
             if (d->instance == nullptr || !d->instance->active ||
                 !d->instance->visible)
@@ -3693,12 +3702,20 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
     return k == c->count;
 }
 
+/* A run's tiles come in depth order, so a layer is looked up once for each
+ * depth rather than once for each tile. */
 static bool swTileCacheRunLayersUsable(Runner* runner, const SWTileCache* c,
                                        const SWTileCacheRun* run) {
+    bool known = false;
+    int32_t depth = 0;
+
     for (int32_t i = 0; run->tileCount > i; i++) {
-        if (!swTileCacheLayerUsable(runner,
-                                    &c->tiles[run->firstTile + i]))
-            return false;
+        const RoomTile* tile = &c->tiles[run->firstTile + i];
+
+        if (known && tile->tileDepth == depth) continue;
+        if (!swTileCacheLayerUsable(runner, tile)) return false;
+        known = true;
+        depth = tile->tileDepth;
     }
     return true;
 }
@@ -4354,19 +4371,18 @@ static void swDrawTile(Renderer* renderer, RoomTile* tile, float offsetX,
 }
 
 /* The rest of a built run accepted at its first tile: its tiles are already
- * on the screen (or need not be), so the runner steps past them instead of
- * handing each one in. Walking a 1200-tile room tile by tile cost some 5 ms
- * a frame on the player. */
+ * on the screen (or need not be), so the runner continues from the drawable
+ * after the run, found by the walk that accepted it, instead of handing each
+ * tile in. Walking a 1200-tile room tile by tile cost some 5 ms a frame on
+ * the player. */
 static int32_t swDrawTileRunRest(Renderer* renderer) {
     SWTileCache* c = &swRenderer(renderer)->tileCache;
-    int32_t rest;
 
     if (c->nextTile >= c->acceptedEnd || c->nextRun >= c->runCount ||
         !c->runs[c->nextRun].built)
-        return 0;
-    rest = c->acceptedEnd - c->nextTile;
+        return -1;
     c->nextTile = c->acceptedEnd;
-    return rest;
+    return c->runs[c->nextRun].endDrawable;
 }
 
 static void swDrawSpritePos(Renderer* renderer, int32_t tpagIndex,
