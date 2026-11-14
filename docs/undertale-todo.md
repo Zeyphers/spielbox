@@ -24,17 +24,16 @@
 - [ ] **The collision box's float path** (about 1000 ARM926 instructions,
   360 boxes a frame in the firestorm). Integer products where the scales are
   whole numbers would remove four software multiplies per box.
-- [ ] **The firestorm overlay fill** is about 10 cycles a pixel over the
-  whole screen; two overlapping fills a frame could be merged when nothing
-  is drawn between them.
-
-- [x] **The text tables at launch** (32000 ds_map_add calls) now keep the
-  game's own strings instead of copying them: half a second off every
-  launch (1.7 s to 1.2 s from parsing to the first room).
-- [x] **A hitch every second while walking** was the log: each line opened,
-  appended and closed log.txt (about 6 ms), and the stats block is a dozen
-  lines. Lines are now buffered and written at loads and exits, and a
-  normal build no longer writes the stats.
+- [x] **The firestorm overlay fills**: three stacked full-screen fills are
+  now one pass (about 35 ms to 1 ms per drawn frame at the storm's peak).
+- [ ] **Bullet sprites cost about 140 us each** on a drawn frame at the
+  firestorm's peak (some 370 bullets, 53 ms a drawn frame), far more than
+  their pixels: most of it is per-sprite setup. Profile swDrawSprite's path
+  for software-float work (transforms, bounds) and do it in fixed point.
+- [ ] **Game logic for 370 bullets is 23 ms a frame**, which alone leaves
+  the storm at about 10 of 30 frames drawn: motion 13 us a bullet, the fire
+  step 12, outside-room checks, the end step and alarms. Per-instance
+  dispatch overhead is the next thing to measure.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
