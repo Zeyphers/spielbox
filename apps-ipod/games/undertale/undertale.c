@@ -630,7 +630,9 @@ static int undertale_run_once(bool quiet)
 
     screen_give_back();
     ut_running = 0;
-    button_clear_queue();
+    /* Presses only: a cable plugged in during the game still has to reach
+     * USB mode once it is over. */
+    button_clear_pressed();
 
     ut_heap_deinit();
     pool_give();
@@ -654,12 +656,15 @@ int undertale_screen(void)
 }
 
 /* Unattended: every script in /Undertale/tests runs in turn, each with its
- * own engine session, so a queue of tests finishes in one boot. */
+ * own engine session, so a queue of tests finishes in one go. */
 int undertale_tests_run(void)
 {
-    int count = ut_devtest_script_count();
+    int count;
     int i;
 
+    if (ut_running || !ut_devtest_take_queue())
+        return 0;
+    count = ut_devtest_script_count();
     if (count <= 0)
         return 0;
     ut_log("--- tests: %d script(s) ---\n", count);
@@ -673,12 +678,11 @@ int undertale_tests_run(void)
         splashf(HZ / 2, "Test %d/%d", i + 1, count);
         s_result = undertale_run_once(true);
         ut_devtest_script_end(s_result);
-        if (button_hold())
-        {
-            ut_log("UNDERTALE: tests stopped by the hold switch\n");
+        if (ut_devtest_abort())
             break;
-        }
     }
     ut_devtest_report();
+    splash(HZ * 3, ut_devtest_abort() ? "Tests stopped"
+                                      : "Tests done: plug in");
     return count;
 }
