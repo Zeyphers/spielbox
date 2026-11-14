@@ -4099,7 +4099,7 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
 }
 
 /* Logs the six costliest entries of a profile as microseconds and calls per
- * game frame, then resets it. */
+ * game frame, and the total of every entry, then resets it. */
 static void logTopProfile(VMContext* ctx, const char* label, uint32_t* us,
                           uint32_t* calls, int32_t count, bool events,
                           uint32_t frames) {
@@ -4107,10 +4107,12 @@ static void logTopProfile(VMContext* ctx, const char* label, uint32_t* us,
     int32_t top[TOP];
     char line[400];
     int len;
+    uint64_t total = 0;
 
     for (int32_t k = 0; TOP > k; k++) top[k] = -1;
     for (int32_t i = 0; count > i; i++) {
         if (us[i] == 0) continue;
+        total += us[i];
         for (int32_t k = 0; TOP > k; k++) {
             if (top[k] < 0 || us[i] > us[top[k]]) {
                 for (int32_t j = TOP - 1; j > k; j--) top[j] = top[j - 1];
@@ -4132,7 +4134,7 @@ static void logTopProfile(VMContext* ctx, const char* label, uint32_t* us,
                         (unsigned) (calls[top[k]] / frames));
         if (len >= (int) sizeof(line)) break;
     }
-    ut_log("%s\n", line);
+    ut_log("%s; total %u\n", line, (unsigned) (total / frames));
     memset(us, 0, (size_t) count * sizeof(uint32_t));
     memset(calls, 0, (size_t) count * sizeof(uint32_t));
 }

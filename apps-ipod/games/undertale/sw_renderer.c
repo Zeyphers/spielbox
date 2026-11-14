@@ -143,6 +143,9 @@ typedef struct {
     SWTileCacheRun* runs;
     int32_t nextTile;
     int32_t nextRun;
+    /* One past the last tile of the run accepted at its first tile this
+     * frame, or 0. */
+    int32_t acceptedEnd;
     int32_t pixelsUsed;
     bool haveSet;
     bool contentTried;
@@ -3412,6 +3415,7 @@ static void swTileCacheReset(SWTileCache* c) {
     c->runCount = 0;
     c->nextTile = 0;
     c->nextRun = 0;
+    c->acceptedEnd = 0;
     c->haveSet = false;
     c->contentTried = false;
     c->room = nullptr;
@@ -3707,6 +3711,7 @@ static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
     swTileCacheSetRoom(c, room);
     c->nextTile = 0;
     c->nextRun = 0;
+    c->acceptedEnd = 0;
     if (room == nullptr || runner == nullptr) return;
     if (c->built && !swTileCacheScaleMatches(r, c)) swTileCacheFreeBuffers(c);
     if (c->contentTried && !swTileCacheContentScaleMatches(r, c))
@@ -4272,6 +4277,16 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
         r->tileCacheBuildTried = true;
         swTileCacheBuildAll(r, renderer);
     }
+
+    /* The rest of a run accepted at its first tile: the run's tiles are
+     * consecutive drawables, so no code has run since those checks and they
+     * still hold. Each tile was paying for them again, in software float on
+     * the player: a 1200-tile room spent 10 ms a frame here. */
+    if (c->nextTile < c->acceptedEnd && room != nullptr &&
+        tile == &room->tiles[c->indices[c->nextTile]]) {
+        c->nextTile++;
+        return c->runs[c->nextRun].built;
+    }
     if (!swTileCacheCanBlit(r)) {
         swTileCacheReject(c, room, "draw state changed after the build");
         return false;
@@ -4307,6 +4322,7 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
             return false;
         }
     }
+    if (k == run->firstTile) c->acceptedEnd = run->firstTile + run->tileCount;
     c->nextTile++;
     if (!run->built) return false;
     if (k == run->firstTile) swTileCacheBlitRun(r, run);

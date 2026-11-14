@@ -865,6 +865,12 @@ void Runner_draw(Runner* runner) {
     // Draw interleaved tiles and instances
     int32_t i = 0;
     DrawKey lastProcessedDrawKey;
+    /* Consecutive tiles share a depth, so the layer lookup is reused until
+     * the depth changes or any instance's code has run (which can change the
+     * tile layers). */
+    bool tileLayerKnown = false;
+    int32_t tileLayerDepth = 0;
+    ptrdiff_t tileLayerIdx = -1;
 
     while (true) {
         if (runner->drawableListSortDirty || runner->drawableListStructureDirty) {
@@ -916,7 +922,12 @@ void Runner_draw(Runner* runner) {
             if (runner->renderer != nullptr) {
                 RoomTile* tile = &room->tiles[d->tileIndex];
                 // Skip tiles whose layer was hidden via tile_layer_hide(). Filtered here (not in the cache) so toggling layer visibility doesn't invalidate.
-                ptrdiff_t layerIdx = hmgeti(runner->tileLayerMap, tile->tileDepth);
+                if (!tileLayerKnown || tileLayerDepth != tile->tileDepth) {
+                    tileLayerIdx = hmgeti(runner->tileLayerMap, tile->tileDepth);
+                    tileLayerDepth = tile->tileDepth;
+                    tileLayerKnown = true;
+                }
+                ptrdiff_t layerIdx = tileLayerIdx;
                 if (layerIdx >= 0 && !runner->tileLayerMap[layerIdx].value.visible) continue;
                 float offsetX = 0.0f, offsetY = 0.0f;
                 if (layerIdx >= 0) {
@@ -953,6 +964,7 @@ void Runner_draw(Runner* runner) {
                 Renderer_drawTile(runner->renderer, tile, offsetX, offsetY);
             }
         } else if (d->type == DRAWABLE_INSTANCE) {
+            tileLayerKnown = false;
             Instance* inst = d->instance;
             // Filter inactive/invisible instances at draw time so the cache doesn't need invalidation when those flags toggle.
             if (!inst->active || !inst->visible) continue;
@@ -964,6 +976,7 @@ void Runner_draw(Runner* runner) {
                 Renderer_drawSelf(runner->renderer, inst);
             }
         } else if (d->type == DRAWABLE_LAYER) {
+            tileLayerKnown = false;
             // Re-resolve every iteration: a previous instance's Draw event may have called layer_create/layer_destroy and reallocated runner->runtimeLayers.
             RuntimeLayer* runtimeLayer = Runner_findRuntimeLayerById(runner, d->runtimeLayerId);
             if (runtimeLayer == nullptr || !runtimeLayer->visible) continue;
