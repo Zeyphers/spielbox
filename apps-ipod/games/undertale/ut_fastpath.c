@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "collision.h"
 #include "instance.h"
 #include "math_compat.h"
 #include "renderer.h"
@@ -1073,20 +1074,36 @@ static bool fire_native(VMContext *ctx, RValue *result)
     RValue hit;
     bool struck;
     GMLReal speed;
+    InstanceBBox bbox;
 
     *result = RValue_makeUndefined();
     if (self == NULL || ctx->runner == NULL || s_pj_collision_rect == NULL ||
         s_pj_event_user == NULL)
         return false;
 
-    args[0] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_LEFT,
-                                      "bbox_left"));
-    args[1] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_TOP,
-                                      "bbox_top"));
-    args[2] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_RIGHT,
-                                      "bbox_right"));
-    args[3] = RValue_makeReal(vap_get(ctx, self, BUILTIN_VAR_BBOX_BOTTOM,
-                                      "bbox_bottom"));
+    /* The four bbox_* reads each recompute the box, and for a rotated
+     * fireball that is four corners through sin and cos. One box serves all
+     * four edges; the compatibility-mode and invalid-sprite results are the
+     * ones the getters return. */
+    bbox = Collision_computeBBox(ctx->runner, self);
+    if (bbox.valid)
+    {
+        args[0] = RValue_makeReal(bbox.left);
+        args[1] = RValue_makeReal(bbox.top);
+        args[2] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
+                                      ? bbox.right - 1
+                                      : bbox.right);
+        args[3] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
+                                      ? bbox.bottom - 1
+                                      : bbox.bottom);
+    }
+    else
+    {
+        args[0] = RValue_makeReal(self->x);
+        args[1] = RValue_makeReal(self->y);
+        args[2] = RValue_makeReal(self->x);
+        args[3] = RValue_makeReal(self->y);
+    }
     args[4] = RValue_makeInt32(UT_FIRE_TARGET);
     args[5] = RValue_makeInt32(0);
     args[6] = RValue_makeInt32(1);
@@ -1103,8 +1120,18 @@ static bool fire_native(VMContext *ctx, RValue *result)
         RValue_free(&ev);
     }
 
-    speed = vap_self(self, s_fire_speed) - vap_self(self, s_fire_negaspeed);
-    Instance_setSelfVar(self, s_fire_speed, RValue_makeReal(speed));
+    /* speed is an instance builtin, not a self var: it has to be read and
+     * written through the builtin table or the motion the engine steps never
+     * sees the new value. */
+    {
+        RValue cur = VMBuiltins_getVariable(ctx, self,
+                                            (int16_t) s_fire_speed, "speed", -1);
+
+        speed = RValue_toReal(cur) - vap_self(self, s_fire_negaspeed);
+        RValue_free(&cur);
+    }
+    VMBuiltins_setVariable(ctx, self, (int16_t) s_fire_speed, "speed",
+                           RValue_makeReal(speed), -1);
     return true;
 }
 
@@ -1138,9 +1165,10 @@ static void proj_init(VMContext *ctx)
     {
         s_pj_collision_rect = VM_findBuiltin(ctx, "collision_rectangle");
         s_pj_event_user = VM_findBuiltin(ctx, "event_user");
-        s_fire_speed = vap_var(ctx, "speed");
+        s_fire_speed = VMBuiltins_resolveBuiltinVarId("speed");
         s_fire_negaspeed = vap_var(ctx, "negaspeed");
-        if (s_pj_collision_rect != NULL && s_pj_event_user != NULL)
+        if (s_pj_collision_rect != NULL && s_pj_event_user != NULL &&
+            s_fire_speed != BUILTIN_VAR_UNKNOWN)
             s_fire_code = fire;
     }
     if (s_bul_code >= 0 || s_blt_code >= 0 || s_fire_code >= 0)
