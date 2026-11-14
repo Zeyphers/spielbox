@@ -46,6 +46,21 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
         return ret;
     }
 
+    /* The box depends on the collision sprite and these five values; a match
+     * is the same box this call would compute, so reuse it. */
+    if (inst->bboxCacheValid && inst->bboxCacheSprite == (const void*) spr &&
+        inst->bboxCacheX == inst->x && inst->bboxCacheY == inst->y &&
+        inst->bboxCacheAngle == inst->imageAngle &&
+        inst->bboxCacheXScale == inst->imageXscale &&
+        inst->bboxCacheYScale == inst->imageYscale) {
+        ret.left = inst->bboxCacheLeft;
+        ret.right = inst->bboxCacheRight;
+        ret.top = inst->bboxCacheTop;
+        ret.bottom = inst->bboxCacheBottom;
+        ret.valid = true;
+        return ret;
+    }
+
     VM_BBOX_SOFT(runner, bbox_calls);
     GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
     GMLReal marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
@@ -154,6 +169,18 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     ret.top = top;
     ret.bottom = bottom;
     ret.valid = true;
+
+    inst->bboxCacheSprite = (const void*) spr;
+    inst->bboxCacheX = inst->x;
+    inst->bboxCacheY = inst->y;
+    inst->bboxCacheAngle = inst->imageAngle;
+    inst->bboxCacheXScale = inst->imageXscale;
+    inst->bboxCacheYScale = inst->imageYscale;
+    inst->bboxCacheLeft = left;
+    inst->bboxCacheRight = right;
+    inst->bboxCacheTop = top;
+    inst->bboxCacheBottom = bottom;
+    inst->bboxCacheValid = true;
     return ret;
 }
 
