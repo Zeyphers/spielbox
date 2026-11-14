@@ -54,7 +54,7 @@ void ut_log(const char *fmt, ...);
 #define UT_TEST_SCRIPTS 16
 #define UT_TEST_NAME    32
 #define UT_TEST_FILE    4096
-#define UT_TEST_KEYS    64
+#define UT_TEST_KEYS    128
 #define UT_TEST_SHOTS   32
 #define UT_TEST_MAX_W   640
 
