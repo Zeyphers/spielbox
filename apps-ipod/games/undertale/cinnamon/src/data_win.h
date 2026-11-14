@@ -897,6 +897,7 @@ struct DataWin {
     uint8_t* strgBuffer;        // owned copy of STRG chunk raw data
     // Absolute file offset of strgBuffer[0], we need this because data.win stores absolute offsets (from the beginning of the data.win file) instead of relative offsets
     size_t strgBufferBase;
+    size_t strgBufferSize;
 
     uint8_t* bytecodeBuffer;     // owned copy of CODE bytecode blob
     // Absolute file offset of bytecodeBuffer[0], we need this because data.win stores absolute offsets (from the beginning of the data.win file) instead of relative offsets
@@ -961,5 +962,18 @@ void GamePath_computeInternal(GamePath* path);
 PathPositionResult GamePath_getPosition(GamePath* path, float t);
 void DataWin_loadTxtrIfNeeded(DataWin* dw, uint32_t textureId);
 void DataWin_loadAudoIfNeeded(DataWin* dw, uint32_t audioEntryId);
+
+/* True for a string in the game's own string table, which lives as long as
+ * the DataWin and never changes: a ds_map can hold it without a copy. */
+static inline bool DataWin_isStrgString(const DataWin* dw, const char* s) {
+    return dw != nullptr && dw->strgBuffer != nullptr && s != nullptr &&
+           (const uint8_t*) s >= dw->strgBuffer &&
+           (const uint8_t*) s < dw->strgBuffer + dw->strgBufferSize;
+}
+
+/* Frees a ds_map key unless it is one of those borrowed strings. */
+static inline void DataWin_freeMapKey(const DataWin* dw, char* key) {
+    if (!DataWin_isStrgString(dw, key)) free(key);
+}
 
 #endif /* _BS_DATA_WIN_H_ */

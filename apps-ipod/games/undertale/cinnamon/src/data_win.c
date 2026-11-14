@@ -2793,6 +2793,7 @@ DataWin* DataWin_parse(const char* filePath, DataWinParserOptions options) {
 
         if (options.parseStrg && memcmp(chunkName, "STRG", 4) == 0) {
             dw->strgBufferBase = chunkDataStart;
+            dw->strgBufferSize = chunkLength;
             if (dw->mappedFile)
                 dw->strgBuffer = dw->mappedFile + chunkDataStart;
             else
