@@ -204,6 +204,14 @@ typedef struct SWRenderer {
     bool axisAligned;
     bool hostClearPending;
     uint16_t hostClearColor;
+    /* A translucent solid fill not yet applied (swFillRectFb): a following
+     * fill of the same rectangle and target folds into its tables, so the
+     * firestorm's three stacked screen overlays are one pass, not three. Any
+     * other use of the pixels applies it first (swFlushFill). */
+    bool fillPending;
+    SWTarget* fillTarget;
+    int32_t fillX0, fillY0, fillX1, fillY1;
+    SWBlendTables fillTables;
     int32_t axisFastX, axisFastY;
     int32_t axisScaleXFix, axisScaleYFix;
     int32_t axisScaleTxFix, axisScaleTyFix;
@@ -393,6 +401,68 @@ static void swHostSettle(SWRenderer* r) {
     if (r->host.alpha) memset(r->host.alpha, 255, count);
 }
 
+/* Applies one solid fill's channel tables to a rectangle of a target. */
+static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
+                              int32_t x1, int32_t y1,
+                              const SWBlendTables* bt) {
+    for (int32_t y = y0; y < y1; y++) {
+        uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
+        int32_t x = x0;
+
+        if (t->alpha) {
+            uint8_t* da = t->alpha + (size_t) y * (size_t) t->w + (size_t) x0;
+
+            for (; x < x1; x++, dst++, da++) {
+                uint16_t d = *dst;
+
+                *dst = bt->lr[(d >> 11) & 31] | bt->lg[(d >> 5) & 63] |
+                       bt->lb[d & 31];
+                *da = bt->la[*da];
+            }
+            continue;
+        }
+        /* Two pixels a store while the row allows it: the curves' RGB565
+         * halves go out as one 32-bit write, half the memory traffic of two.
+         * memcpy is the load and store, without the aliasing rules a cast
+         * would break. */
+        if (((((size_t) y * (size_t) t->w) + (size_t) x0) & 1u) != 0 &&
+            x < x1) {
+            uint16_t d = *dst;
+
+            *dst++ = bt->lr[(d >> 11) & 31] | bt->lg[(d >> 5) & 63] |
+                     bt->lb[d & 31];
+            x++;
+        }
+        for (; x + 1 < x1; x += 2, dst += 2) {
+            uint32_t two, out;
+            uint16_t d0, d1;
+
+            memcpy(&two, dst, sizeof(two));
+            d0 = (uint16_t) two;
+            d1 = (uint16_t) (two >> 16);
+            out = (uint32_t) (bt->lr[(d0 >> 11) & 31] |
+                              bt->lg[(d0 >> 5) & 63] | bt->lb[d0 & 31]) |
+                  ((uint32_t) (bt->lr[(d1 >> 11) & 31] |
+                               bt->lg[(d1 >> 5) & 63] | bt->lb[d1 & 31])
+                   << 16);
+            memcpy(dst, &out, sizeof(out));
+        }
+        if (x < x1) {
+            uint16_t d = *dst;
+
+            *dst = bt->lr[(d >> 11) & 31] | bt->lg[(d >> 5) & 63] |
+                   bt->lb[d & 31];
+        }
+    }
+}
+
+static void swFlushFill(SWRenderer* r) {
+    if (!r->fillPending) return;
+    r->fillPending = false;
+    swApplyFillTables(r->fillTarget, r->fillX0, r->fillY0, r->fillX1,
+                      r->fillY1, &r->fillTables);
+}
+
 /* The current target for its size and scale only: the pixels may still owe
  * a deferred clear. */
 static SWTarget* swCurrentTargetInfo(SWRenderer* r) {
@@ -407,6 +477,7 @@ static SWTarget* swCurrentTargetInfo(SWRenderer* r) {
 static SWTarget* swCurrentTarget(SWRenderer* r) {
     SWTarget* t = swCurrentTargetInfo(r);
 
+    swFlushFill(r);
     if (t == &r->host) swHostSettle(r);
     return t;
 }
@@ -2910,7 +2981,10 @@ static void swDrawTextureRectRaw(SWRenderer* r, const SWTexture* tex,
 
 static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                          uint32_t color, uint8_t alpha) {
-    SWTarget* t = swCurrentTarget(r);
+    /* Not swCurrentTarget: that would apply a pending fill this one may
+     * fold into. */
+    SWTarget* t = swCurrentTargetInfo(r);
+    if (t == &r->host) swHostSettle(r);
     if (!t || !t->rgb || alpha == 0) return;
     if (x0 < r->clipX0) x0 = r->clipX0;
     if (y0 < r->clipY0) y0 = r->clipY0;
@@ -2927,6 +3001,7 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
         r->colorWriteR && r->colorWriteG && r->colorWriteB && r->colorWriteA) {
         int32_t width = x1 - x0;
         if (alpha == 255) {
+            swFlushFill(r);
             for (int32_t y = y0; y < y1; y++) {
                 size_t idx = (size_t) y * (size_t) t->w + (size_t) x0;
                 swFillRGB565Row(t->rgb + idx, (size_t) width, src);
@@ -2940,7 +3015,7 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
              * channel, so a table per channel replaces the divides. The
              * firestorm's three screen-sized overlays are most of a frame's
              * fill pixels, and each pixel was costing six multiplies. */
-            static SWBlendTables bt;
+            SWBlendTables bt;
 
             for (int32_t d = 0; d < 32; d++)
                 bt.lr[d] = (uint16_t) (swDiv255(((src >> 11) & 31) * a +
@@ -2958,59 +3033,39 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
                     bt.la[d] = (uint8_t) (oa > 255 ? 255 : oa);
                 }
             }
-            for (int32_t y = y0; y < y1; y++) {
-                uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
-                int32_t x = x0;
+            if (r->fillPending && r->fillTarget == t && r->fillX0 == x0 &&
+                r->fillY0 == y0 && r->fillX1 == x1 && r->fillY1 == y1) {
+                /* Same rectangle, nothing drawn since: each channel of the
+                 * result depends only on that channel of the pixel under it,
+                 * so applying the pending tables and then these is one
+                 * table, built here once instead of a second pass. */
+                SWBlendTables* p = &r->fillTables;
 
+                for (int32_t d = 0; d < 32; d++)
+                    p->lr[d] = bt.lr[p->lr[d] >> 11];
+                for (int32_t d = 0; d < 64; d++)
+                    p->lg[d] = bt.lg[(p->lg[d] >> 5) & 63];
+                for (int32_t d = 0; d < 32; d++)
+                    p->lb[d] = bt.lb[p->lb[d]];
                 if (t->alpha) {
-                    uint8_t* da = t->alpha + (size_t) y * (size_t) t->w + (size_t) x0;
-
-                    for (; x < x1; x++, dst++, da++) {
-                        uint16_t d = *dst;
-
-                        *dst = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
-                               bt.lb[d & 31];
-                        *da = bt.la[*da];
-                    }
-                    continue;
+                    for (int32_t d = 0; d < 256; d++)
+                        p->la[d] = bt.la[p->la[d]];
                 }
-                /* Two pixels a store while the row allows it: the curves'
-                 * RGB565 halves go out as one 32-bit write, half the memory
-                 * traffic of two. memcpy is the load and store, without the
-                 * aliasing rules a cast would break. */
-                if (((((size_t) y * (size_t) t->w) + (size_t) x0) & 1u) != 0 &&
-                    x < x1) {
-                    uint16_t d = *dst;
-
-                    *dst++ = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
-                             bt.lb[d & 31];
-                    x++;
-                }
-                for (; x + 1 < x1; x += 2, dst += 2) {
-                    uint32_t two, out;
-                    uint16_t d0, d1;
-
-                    memcpy(&two, dst, sizeof(two));
-                    d0 = (uint16_t) two;
-                    d1 = (uint16_t) (two >> 16);
-                    out = (uint32_t) (bt.lr[(d0 >> 11) & 31] |
-                                      bt.lg[(d0 >> 5) & 63] | bt.lb[d0 & 31]) |
-                          ((uint32_t) (bt.lr[(d1 >> 11) & 31] |
-                                       bt.lg[(d1 >> 5) & 63] | bt.lb[d1 & 31])
-                           << 16);
-                    memcpy(dst, &out, sizeof(out));
-                }
-                if (x < x1) {
-                    uint16_t d = *dst;
-
-                    *dst = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
-                           bt.lb[d & 31];
-                }
+                return;
             }
+            swFlushFill(r);
+            r->fillPending = true;
+            r->fillTarget = t;
+            r->fillX0 = x0;
+            r->fillY0 = y0;
+            r->fillX1 = x1;
+            r->fillY1 = y1;
+            r->fillTables = bt;
         }
         return;
     }
 
+    swFlushFill(r);
     for (int32_t y = y0; y < y1; y++) {
         int32_t idx = y * t->w + x0;
         for (int32_t x = x0; x < x1; x++) {
@@ -5055,6 +5110,7 @@ static int32_t swEnsureApplicationSurface(Renderer* renderer, int32_t width, int
 }
 
 static void swSurfaceResize(Renderer* renderer, int32_t surfaceID, int32_t width, int32_t height) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (!swSurfaceExists(renderer, surfaceID) || width <= 0 || height <= 0) return;
     SWSurface* s = &r->surfaces[surfaceID];
@@ -5068,6 +5124,7 @@ static void swSurfaceResize(Renderer* renderer, int32_t surfaceID, int32_t width
 }
 
 static void swSurfaceFree(Renderer* renderer, int32_t surfaceID) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (!swSurfaceExists(renderer, surfaceID)) return;
     if (surfaceID == renderer->runner->applicationSurfaceId) return;
@@ -5160,6 +5217,7 @@ static void swDrawSurface(Renderer* renderer, int32_t surfaceID,
                           int32_t srcLeft, int32_t srcTop, int32_t srcWidth, int32_t srcHeight,
                           float x, float y, float xscale, float yscale, float angleDeg,
                           uint32_t color, float alpha) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (!swSurfaceExists(renderer, surfaceID)) return;
     SWSurface* s = &r->surfaces[surfaceID];
@@ -5211,6 +5269,7 @@ static void swDrawSurface(Renderer* renderer, int32_t surfaceID,
 static void swDrawSurfaceTiled(Renderer* renderer, int32_t surfaceID,
                                float x, float y, float xscale, float yscale,
                                float roomW, float roomH, uint32_t color, float alpha) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (!swSurfaceExists(renderer, surfaceID)) return;
     SWSurface* s = &r->surfaces[surfaceID];
@@ -5232,6 +5291,7 @@ static void swDrawSurfaceTiled(Renderer* renderer, int32_t surfaceID,
 static void swSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t destX, int32_t destY,
                           int32_t srcSurfaceID, int32_t srcX, int32_t srcY,
                           int32_t srcW, int32_t srcH, bool part) {
+    swFlushFill(swRenderer(renderer));
     if (!swSurfaceExists(renderer, destSurfaceID) || !swSurfaceExists(renderer, srcSurfaceID)) return;
     SWRenderer* r = swRenderer(renderer);
     SWSurface* dst = &r->surfaces[destSurfaceID];
@@ -5265,6 +5325,7 @@ static void swSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t des
 }
 
 static bool swSurfaceGetPixels(Renderer* renderer, int32_t surfaceID, uint8_t* outRGBA) {
+    swFlushFill(swRenderer(renderer));
     if (!swSurfaceExists(renderer, surfaceID) || !outRGBA) return false;
     SWRenderer* r = swRenderer(renderer);
     SWSurface* s = &r->surfaces[surfaceID];
@@ -5343,6 +5404,7 @@ static void swBeginFrame(Renderer* renderer, int32_t gameW, int32_t gameH, int32
 }
 
 static void swEndFrameInit(Renderer* renderer) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (renderer->runner->usingAppSurface && !renderer->runner->appSurfaceAutoDraw) {
         r->targetSurface = -1;
@@ -5355,6 +5417,7 @@ static void swEndFrameInit(Renderer* renderer) {
 }
 
 static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
+    swFlushFill(r);
     if (!s->target.rgb) return;
 
     int32_t logW = s->target.logicalW > 0 ? s->target.logicalW : r->gameW;
@@ -5416,6 +5479,7 @@ static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
 }
 
 static void swEndFrameEnd(Renderer* renderer) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (renderer->runner->usingAppSurface && !renderer->runner->appSurfaceAutoDraw) return;
 
@@ -5790,6 +5854,7 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
 }
 
 static void swDestroy(Renderer* renderer) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (s_cacheOwner == r) {
         ut_heap_set_release_hook(nullptr);
@@ -5940,6 +6005,7 @@ int SWRenderer_prebuildCache(Renderer* renderer) {
 }
 
 void SWRenderer_clearFrameBuffer(Renderer* renderer, uint32_t color) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (!r || !r->host.rgb) return;
     r->hostClearColor = swRGB565FromBGR(color);
@@ -5964,6 +6030,7 @@ void SWRenderer_resetDrawStats(Renderer* renderer) {
 }
 
 const uint16_t* SWRenderer_getFrameBuffer(Renderer* renderer, int32_t* outWidth, int32_t* outHeight) {
+    swFlushFill(swRenderer(renderer));
     SWRenderer* r = swRenderer(renderer);
     if (!r || !r->host.rgb) return nullptr;
     swHostSettle(r);
