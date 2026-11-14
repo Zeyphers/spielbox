@@ -681,7 +681,8 @@ int undertale_tests_run(void)
             continue;
         }
         splashf(HZ / 2, "Test %d/%d", i + 1, count);
-        s_result = undertale_run_once(true);
+        /* The engine's own result: run_once returns a menu code. */
+        undertale_run_once(true);
         ut_devtest_script_end(s_result);
         if (ut_devtest_stopped())
             break;
