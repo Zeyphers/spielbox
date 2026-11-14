@@ -64,7 +64,9 @@ run)
     if ! diskutil eject "$DEV" >/dev/null 2>&1; then
         umount "$DEV" || true
     fi
-    echo "waiting for the player to come back with results..."
+    echo "unplug the player now: it reboots, runs the queue on its own, and"
+    echo "the results are on the disk the next time it is plugged in."
+    echo "waiting for it to come back..."
     i=0
     while [ $i -lt 180 ]; do
         if [ -f "$DEV/Undertale/tests/results.txt" ] &&
@@ -75,7 +77,7 @@ run)
         i=$((i + 1))
         sleep 2
     done
-    echo "$0: the player has not come back; unplug and replug it, then" >&2
+    echo "$0: still waiting; the player has to be plugged in again, then" >&2
     echo "     $0 pull" >&2
     exit 1
     ;;
