@@ -65,7 +65,8 @@ run)
         umount "$DEV" || true
     fi
     echo "unplug the player now: it reboots, runs the queue on its own, and"
-    echo "the results are on the disk the next time it is plugged in."
+    echo "the results are on the disk the next time it is plugged in. If it"
+    echo "stays dark, power-cycle it by hand; the queue runs at boot."
     echo "waiting for it to come back..."
     i=0
     while [ $i -lt 180 ]; do
