@@ -82,6 +82,9 @@ static void ut_log_heap(const char *label)
 enum { T_STEP, T_AUDIO, T_DRAW, T_RASTER, T_PRESENT, T_ROOM, T_COUNT };
 static uint32_t s_sect_us[T_COUNT];
 static uint32_t s_sect_t0;
+/* Inside T_DRAW: the room's views (each instance's Draw events and their
+ * raster), and the GUI layer. The rest is the frame's set-up and finish. */
+static uint32_t s_draw_views_us, s_draw_gui_us;
 
 static void sect_start(void)
 {
@@ -488,6 +491,11 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
                (unsigned)(s_sect_us[T_RASTER] / div),
                (unsigned)(s_sect_us[T_PRESENT] / div),
                (unsigned)(s_sect_us[T_ROOM] / div));
+        ut_log("UNDERTALE: draw us/frame views %u (raster in them), gui %u\n",
+               (unsigned)(s_draw_views_us / div),
+               (unsigned)(s_draw_gui_us / div));
+        s_draw_views_us = 0;
+        s_draw_gui_us = 0;
 #ifdef SIMULATOR
         if (s_runner && s_runner->vmContext)
         {
@@ -1355,12 +1363,22 @@ int ut_engine_run(const char *dir)
                                   UT_SCREEN_H, UT_SCREEN_W, UT_SCREEN_H);
                 Runner_updateMousePosition(runner, UT_SCREEN_W, UT_SCREEN_H,
                                            0, 0);
-                Runner_drawViews(runner, game_w, game_h, false);
+                {
+                    uint32_t v0 = ut_usec();
+
+                    Runner_drawViews(runner, game_w, game_h, false);
+                    s_draw_views_us += ut_usec() - v0;
+                }
                 renderer->vtable->endFrameInit(renderer);
                 Runner_drawPost(runner, UT_SCREEN_W, UT_SCREEN_H);
                 renderer->vtable->endFrameEnd(renderer);
-                Runner_drawGUI(runner, UT_SCREEN_W, UT_SCREEN_H, game_w,
-                               game_h);
+                {
+                    uint32_t g0 = ut_usec();
+
+                    Runner_drawGUI(runner, UT_SCREEN_W, UT_SCREEN_H, game_w,
+                                   game_h);
+                    s_draw_gui_us += ut_usec() - g0;
+                }
 
                 sect_end(T_DRAW);
                 s_discard = false;
