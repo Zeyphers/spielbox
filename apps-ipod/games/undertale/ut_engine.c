@@ -362,8 +362,14 @@ static unsigned sw_model_ms10(const SWDrawStats *st)
 #endif
 
 /* Logs the game's own work per frame, sleep excluded, every 150 frames.
- * Section times are per game frame, skipped draws included. */
+ * Section times are per game frame, skipped draws included. A test build
+ * reports every 30: a script is a few hundred frames, and the windows then
+ * show where a fight's time goes while it is happening. */
 #define UT_STATS_EVERY 150
+#ifdef UNDERTALE_DEVTEST
+#undef UT_STATS_EVERY
+#define UT_STATS_EVERY 30
+#endif
 static int s_stats_every = UT_STATS_EVERY;
 
 static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
