@@ -175,7 +175,9 @@ int main(void)
      * the last one finishes, so a session of tests needs nobody at the
      * player and a later boot is a normal one again. */
 #ifndef SIMULATOR
-    if (file_exists("/Undertale/tests/queue"))
+    /* Only on battery: with the cable in, the boot belongs to USB mode, or a
+     * queued test would hold the screen and the drive would never appear. */
+    if (usb_detect() == USB_EXTRACTED && file_exists("/Undertale/tests/queue"))
         undertale_tests_run();
 #endif
 
