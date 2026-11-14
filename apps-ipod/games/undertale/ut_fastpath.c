@@ -1063,10 +1063,13 @@ static bool bul_native(VMContext *ctx, RValue *result)
     return true;
 }
 
-/* Half the sprite's width plus half its height, in room units: the radius of
- * a circle that holds the whole rotated box, so two instances whose centres
- * are farther apart than the sum cannot collide. Cached per sprite and
- * scale; a firestorm draws one kind of bullet hundreds of times a frame. */
+/* The farthest the collision box reaches from the instance position, along
+ * each axis, summed: the box is offset from the origin, so its nearest and
+ * farthest corners are not half its size. A corner is at (ax, ay) with
+ * sqrt(ax^2 + ay^2) <= ax + ay, so a circle of this radius holds the whole
+ * rotated box and two instances farther apart than the sum cannot collide.
+ * Cached per sprite and scale; a firestorm draws one kind of bullet hundreds
+ * of times a frame. */
 static bool fp_radius(VMContext *ctx, Instance *inst, GMLReal *out)
 {
     static struct {
@@ -1075,7 +1078,8 @@ static bool fp_radius(VMContext *ctx, Instance *inst, GMLReal *out)
     } cache[8];
     static int next;
     Sprite *spr = Collision_getSprite(ctx->dataWin, inst);
-    GMLReal ax, ay, r;
+    GMLReal marginL, marginR, marginT, marginB;
+    GMLReal ox, oy, l, rgt, t, b, ax, ay, r;
 
     if (spr == NULL)
         return false;
@@ -1088,9 +1092,26 @@ static bool fp_radius(VMContext *ctx, Instance *inst, GMLReal *out)
             return true;
         }
     }
-    ax = inst->imageXscale < 0.0f ? -inst->imageXscale : inst->imageXscale;
-    ay = inst->imageYscale < 0.0f ? -inst->imageYscale : inst->imageYscale;
-    r = ((GMLReal) spr->width * ax + (GMLReal) spr->height * ay) * 0.5f;
+    /* The same box Collision_computeBBox builds, before rotation. */
+    marginL = (spr->bboxMode == 1) ? 0.0f : (GMLReal) spr->marginLeft;
+    marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width
+                                   : (GMLReal) (spr->marginRight + 1);
+    marginT = (spr->bboxMode == 1) ? 0.0f : (GMLReal) spr->marginTop;
+    marginB = (spr->bboxMode == 1) ? (GMLReal) spr->height
+                                   : (GMLReal) (spr->marginBottom + 1);
+    ox = (GMLReal) spr->originX;
+    oy = (GMLReal) spr->originY;
+    l = (marginL - ox) * inst->imageXscale;
+    rgt = (marginR - ox) * inst->imageXscale;
+    t = (marginT - oy) * inst->imageYscale;
+    b = (marginB - oy) * inst->imageYscale;
+    if (l < 0.0f) l = -l;
+    if (rgt < 0.0f) rgt = -rgt;
+    if (t < 0.0f) t = -t;
+    if (b < 0.0f) b = -b;
+    ax = l > rgt ? l : rgt;
+    ay = t > b ? t : b;
+    r = ax + ay;
     {
         int32_t slot = next++ & 7;
 
