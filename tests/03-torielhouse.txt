@@ -1,0 +1,8 @@
+# Toriel's house: the main hall with the staircase. 63 instances, a tiled
+# floor and the dialogue box, and the room that ran at about 36 ms a frame
+# in real play. The player walks up the stairs from frame 120 so the moving
+# case is measured as well as standing still.
+room room_torhouse1
+frames 240
+keys 120:SCROLL_FWD:50,175:SCROLL_FWD+RIGHT:45
+shots 10,120,239
