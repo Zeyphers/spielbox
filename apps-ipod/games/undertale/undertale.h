@@ -13,6 +13,7 @@
 /* Plays until the player quits. Returns a root menu code; the Games list is
  * always returned to, whatever happened. */
 int undertale_screen(void);
+int undertale_tests_run(void);
 
 /* Draws a square cover at x,y, from /Undertale/cover.jpg when it exists and
  * otherwise from the game's own title sprite. False means no cover was

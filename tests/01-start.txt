@@ -1,0 +1,4 @@
+# Boot check: the opening room renders and the framework writes frames.
+room room_start
+frames 90
+shots 0,45,89

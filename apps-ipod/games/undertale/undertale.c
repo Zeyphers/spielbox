@@ -33,6 +33,7 @@
 #include "root_menu.h"
 
 #include "games/undertale/undertale.h"
+#include "games/undertale/ut_devtest.h"
 #include "games/undertale/ut_engine.h"
 #include "games/undertale/ut_input.h"
 #ifdef SIMULATOR
@@ -300,12 +301,17 @@ void ut_present_frame(const uint16_t *fb, int w, int h)
     if (UT_SHOW_FPS)
         draw_fps();
     lcd_update();
+    ut_devtest_shot(fb, w, h);
 }
 
 uint32_t ut_buttons(void)
 {
-    int rb = button_status();
+    int rb;
     uint32_t b = 0;
+
+    if (ut_devtest_active())
+        return ut_devtest_buttons();
+    rb = button_status();
 
     if (rb & BUTTON_MENU)
         b |= UT_BTN_MENU;
@@ -530,7 +536,7 @@ bool undertale_cover_draw(int x, int y, int size)
     return true;
 }
 
-int undertale_screen(void)
+static int undertale_run_once(bool quiet)
 {
     char path[64];
     unsigned int id;
@@ -540,25 +546,31 @@ int undertale_screen(void)
 
     if (!data_path(path, sizeof(path)))
     {
-        splash(HZ * 2, "Put game.ios in /Undertale");
+        if (!quiet)
+            splash(HZ * 2, "Put game.ios in /Undertale");
         return GO_TO_PREVIOUS;
     }
 
     mkdir(UT_DIR);
     mkdir(UT_SAVE_DIR);
-    splash(0, "Loading Undertale...");
-    ut_log("UNDERTALE: splash shown\n");
+    if (!quiet)
+    {
+        splash(0, "Loading Undertale...");
+        ut_log("UNDERTALE: splash shown\n");
+    }
 
     if (!pool_take())
     {
-        splash(HZ * 2, "Not enough memory for Undertale");
+        if (!quiet)
+            splash(HZ * 2, "Not enough memory for Undertale");
         return GO_TO_PREVIOUS;
     }
 
     if (!ut_heap_init(s_pool_data, s_pool_size))
     {
         pool_give();
-        splash(HZ * 2, "Not enough memory for Undertale");
+        if (!quiet)
+            splash(HZ * 2, "Not enough memory for Undertale");
         return GO_TO_PREVIOUS;
     }
 
@@ -597,7 +609,8 @@ int undertale_screen(void)
         ut_running = 0;
         ut_heap_deinit();
         pool_give();
-        splash(HZ * 2, "Cannot start Undertale");
+        if (!quiet)
+            splash(HZ * 2, "Cannot start Undertale");
         return GO_TO_PREVIOUS;
     }
 
@@ -622,12 +635,44 @@ int undertale_screen(void)
     ut_heap_deinit();
     pool_give();
 
-    if (s_result == UT_ERR_NO_MEMORY)
-        splash(HZ * 2, "Not enough memory for Undertale");
-    else if (s_result == UT_ERR_NO_DATA)
-        splash(HZ * 2, "Put game.ios in /Undertale");
-    else if (s_result != UT_OK)
-        splash(HZ * 2, "Cannot load Undertale data");
+    if (!quiet)
+    {
+        if (s_result == UT_ERR_NO_MEMORY)
+            splash(HZ * 2, "Not enough memory for Undertale");
+        else if (s_result == UT_ERR_NO_DATA)
+            splash(HZ * 2, "Put game.ios in /Undertale");
+        else if (s_result != UT_OK)
+            splash(HZ * 2, "Cannot load Undertale data");
+    }
 
     return GO_TO_PREVIOUS;
+}
+
+int undertale_screen(void)
+{
+    return undertale_run_once(false);
+}
+
+/* Unattended: every script in /Undertale/tests runs in turn, each with its
+ * own engine session, so a queue of tests finishes in one boot. */
+int undertale_tests_run(void)
+{
+    int count = ut_devtest_script_count();
+    int i;
+
+    if (count <= 0)
+        return 0;
+    ut_log("--- tests: %d script(s) ---\n", count);
+    for (i = 0; i < count; i++)
+    {
+        if (!ut_devtest_script_begin(i))
+        {
+            ut_log("UNDERTALE: test %d could not be read\n", i);
+            continue;
+        }
+        s_result = undertale_run_once(true);
+        ut_devtest_script_end(s_result);
+    }
+    ut_devtest_report();
+    return count;
 }

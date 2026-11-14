@@ -82,6 +82,7 @@
 #include "system/usb_log_file.h"
 
 #include "audio/audio_thread.h"
+#include "games/undertale/undertale.h"
 #include "audio/playback.h"
 #include "tdspeed.h"
 
@@ -167,6 +168,15 @@ int main(void)
     allocate_playback_log();
 #if defined(USB_ENABLE_IAP) || defined(IPOD_ACCESSORY_PROTOCOL)
     iap_player_name_load();
+#endif
+
+    /* Unattended Undertale tests: a queue left in /Undertale/tests/ runs
+     * here, at boot, each script in turn, and the queue file is removed when
+     * the last one finishes, so a session of tests needs nobody at the
+     * player and a later boot is a normal one again. */
+#ifndef SIMULATOR
+    if (file_exists("/Undertale/tests/queue"))
+        undertale_tests_run();
 #endif
 
     global_status.last_volume_change = 0;

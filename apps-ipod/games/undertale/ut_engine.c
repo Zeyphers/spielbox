@@ -591,14 +591,33 @@ static const struct
     { UT_BTN_HOLD,   'C' },
 };
 
+#ifndef SIMULATOR
+#include "ut_devtest.h"
+/* Rockbox has no strdup, and the bench parsers below only need a copy of a
+ * line they then tokenise. Test builds serve the bench knobs from a script
+ * instead of the environment, so getenv is answered by the test module. */
+static char *ut_strdup(const char *s)
+{
+    size_t len = strlen(s) + 1;
+    char *copy = (char *) malloc(len);
+
+    if (copy != NULL)
+        memcpy(copy, s, len);
+    return copy;
+}
+
+#define strdup(s) ut_strdup(s)
+#define getenv(name) ut_devtest_setting(name)
+#endif
+
 #define UT_WHEEL_FRAMES 6       /* ~200 ms at 30 fps */
 #define UT_QUIT_FRAMES  30      /* one second at 30 fps */
 #define UT_MAX_SKIP     4       /* at least one frame in five is drawn */
 
-#ifdef SIMULATOR
+#if 1 /* tests on the player use these too */
 static bool s_bench_freeze_room;
 
-#ifdef SIMULATOR
+#if 1
 /* Bench-only: create an object at a frame so one effect can be timed without
  * playing up to it. Coordinates default to the middle of the room. */
 #define UT_SPAWN_MAX 4
@@ -733,11 +752,14 @@ static void ut_run_spawns(Runner *runner)
                 break;
             }
         }
+#ifdef SIMULATOR
+        /* The dust cloud is a bench feature of the simulator's fastpath. */
         if (s_dust_rows > 0 &&
             strstr(runner->dataWin->objt.objects[s_spawn[i].object].name,
                    "obj_vaporized") != NULL)
             ut_fastpath_dust_table(runner, inst, s_dust_rows, s_dust_cols,
                                    s_dust_wd);
+#endif
         ut_log("UNDERTALE: spawned %s at frame %d sprite %d\n",
                runner->dataWin->objt.objects[s_spawn[i].object].name,
                ut_frames, inst->spriteIndex);
@@ -884,7 +906,7 @@ static DataWin *ut_parse_data_win(const char *path)
     return DataWin_parse(path, options);
 }
 
-#ifdef SIMULATOR
+#if 1
 /* Sets GML globals from UNDERTALE_GLOBALS="name=value,..." before a step,
  * so a bench can trigger an encounter (global.encounter) or pick a battle
  * group (global.battlegroup) the way a scripted encounter does. */
@@ -1048,7 +1070,7 @@ int ut_engine_run(const char *dir)
     ut_log("UNDERTALE: first room %s\n",
            runner->currentRoom ? runner->currentRoom->name : "(none)");
 
-#ifdef SIMULATOR
+#if 1
     ut_apply_globals(runner);
 
     /* A bench can start directly in a named room instead of scripting its way
@@ -1227,18 +1249,14 @@ int ut_engine_run(const char *dir)
         RunnerGamepad_beginFrame(runner->gamepads);
         RunnerMouse_beginFrame(runner->mouse);
         input_frame(runner);
-#ifdef SIMULATOR
         ut_run_spawns(runner);
-#endif
         sect_start();
 
         speed = (runner->currentRoom && runner->currentRoom->speed > 0)
                     ? (int)runner->currentRoom->speed : 30;
         runner->deltaTime = 1000000.0 / (double)speed;
 
-#ifdef SIMULATOR
         ut_apply_globals(runner);
-#endif
         Runner_step(runner);
         sect_end(T_STEP);
         audio->vtable->update(audio, (float)(runner->deltaTime / 1000000.0));
@@ -1378,6 +1396,9 @@ int ut_engine_run(const char *dir)
 
 #ifdef SIMULATOR
         if (ut_harness_should_quit())
+            s_quit = 1;
+#else
+        if (ut_devtest_should_quit())
             s_quit = 1;
 #endif
     }
