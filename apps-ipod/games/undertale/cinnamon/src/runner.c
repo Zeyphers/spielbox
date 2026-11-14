@@ -1866,7 +1866,7 @@ static void cleanupState(Runner* runner) {
         DsMapEntry* map = runner->dsMapPool[i];
         if (map != nullptr) {
             repeat(shlen(map), j) {
-                free(map[j].key);
+                DataWin_freeMapKey(runner->dataWin, map[j].key);
                 RValue_free(&map[j].value);
             }
             shfree(map);

@@ -4534,13 +4534,25 @@ static RValue dsMapAddCommon(VMContext* ctx, RValue* args, int32_t argCount, boo
     DsMapEntry** mapPtr = dsMapGet(runner, id);
     if (mapPtr == nullptr) return RValue_makeUndefined();
 
-    char* key = RValue_toString(args[1]);
+    /* A string literal from the game's own string table outlives the map and
+     * never changes, so it is held as it is rather than copied. The game
+     * fills its text tables with some 32000 of these at launch, and the two
+     * copies were most of a second on the player. */
+    DataWin* dw = ctx->dataWin;
+    char* key;
+    if (args[1].type == RVALUE_STRING && DataWin_isStrgString(dw, args[1].string))
+        key = (char*) args[1].string;
+    else
+        key = RValue_toString(args[1]);
 
     RValue valueToStore;
     if (wrapAsContainer) {
         // Wrap the value (ds_map or ds_list ID) in a container struct
         int32_t containedId = RValue_toInt32(args[2]);
         valueToStore = makeMapListContainer(ctx, containedId, containerType);
+    } else if (args[2].type == RVALUE_STRING && !args[2].ownsReference &&
+               DataWin_isStrgString(dw, args[2].string)) {
+        valueToStore = args[2];
     } else {
         // Store the value directly
         valueToStore = RValue_makeIndependent(args[2]);
@@ -4552,7 +4564,7 @@ static RValue dsMapAddCommon(VMContext* ctx, RValue* args, int32_t argCount, boo
         // Key already exists - replace the value
         RValue_free(&(*mapPtr)[existingIdx].value);
         (*mapPtr)[existingIdx].value = valueToStore;
-        free(key); // The key is already stored in the map
+        DataWin_freeMapKey(dw, key); // The key is already stored in the map
     } else {
         shput(*mapPtr, key, valueToStore);
     }
@@ -4621,7 +4633,7 @@ static RValue builtin_ds_map_clear(VMContext* ctx, RValue* args, int32_t argCoun
     ptrdiff_t len = shlen(*mapPtr);
     for (ptrdiff_t i = 0; i < len; i++) {
         RValue_free(&(*mapPtr)[i].value);
-        free((*mapPtr)[i].key);
+        DataWin_freeMapKey(ctx->dataWin, (*mapPtr)[i].key);
     }
     shfree(*mapPtr);
     *mapPtr = nullptr;
@@ -4777,7 +4789,7 @@ static RValue builtin_ds_map_delete(VMContext* ctx, RValue* args, int32_t argCou
         RValue_free(&(*mapPtr)[idx].value);
         char* storedKey = (*mapPtr)[idx].key;
         shdel(*mapPtr, storedKey);
-        free(storedKey);
+        DataWin_freeMapKey(ctx->dataWin, storedKey);
     }
     free(key);
     return RValue_makeUndefined();
@@ -4791,7 +4803,7 @@ static RValue builtin_ds_map_destroy(VMContext* ctx, RValue* args, int32_t argCo
     if (mapPtr == nullptr) return RValue_makeUndefined();
     // Free all keys and values
     for (ptrdiff_t i = 0; shlen(*mapPtr) > i; i++) {
-        free((*mapPtr)[i].key);
+        DataWin_freeMapKey(ctx->dataWin, (*mapPtr)[i].key);
         RValue_free(&(*mapPtr)[i].value);
     }
     shfree(*mapPtr);
