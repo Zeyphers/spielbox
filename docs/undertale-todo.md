@@ -28,16 +28,28 @@
   whole screen; two overlapping fills a frame could be merged when nothing
   is drawn between them.
 
-- [ ] **A 0.6-second pause at every launch.** obj_time's Create loads the
-  game's text into a ds_map: 1098 ds_map_add calls at about 20 us each
-  (string duplication, TLSF allocation, stb_ds rehashing as it grows).
-  Reserving the map's size up front, or interning the keys, should cut most
-  of it.
+- [x] **The text tables at launch** (32000 ds_map_add calls) now keep the
+  game's own strings instead of copying them: half a second off every
+  launch (1.7 s to 1.2 s from parsing to the first room).
+- [x] **A hitch every second while walking** was the log: each line opened,
+  appended and closed log.txt (about 6 ms), and the stats block is a dozen
+  lines. Lines are now buffered and written at loads and exits, and a
+  normal build no longer writes the stats.
+- [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
+  skipping the drawing of late frames, so the mean frame time includes cheap
+  undrawn frames. The stats line's "drawn n/30" is what the player sees.
+- [ ] **Sans's dialogue draws only 13-18 frames of 30.** Per frame: draw
+  19 ms of which raster 5, step 6.5, audio 5.5. The 14 ms of draw outside
+  the raster is not in the event list; find what it is.
+- [ ] **The rest of the launch**: about 2.5 s parsing game.ios and 1.2 s to
+  the first room.
 - [ ] **Battle frames run at 34-35 ms**, just over the 33 ms budget: raster
   about 12 ms, present 6-9 ms, step and audio about 7 ms each.
 
 ## Tests
 
-- Six device tests in `tests/`, run with `scripts/devtest.sh run tests`:
+- Seven device tests in `tests/`, run with `scripts/devtest.sh run tests`:
   the opening, the firestorm, Toriel's house, the Snowdin forest (Sans, then
-  Papyrus), and two battles with speech bubbles (groups 11 and 12).
+  Papyrus), two battles with speech bubbles (groups 11 and 12), and a walk
+  along room_ruins2. Any button or Hold stops a batch, so leave the player
+  alone until it is back on the Mac.
