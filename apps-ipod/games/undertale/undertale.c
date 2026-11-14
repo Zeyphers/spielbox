@@ -670,8 +670,14 @@ int undertale_tests_run(void)
             ut_log("UNDERTALE: test %d could not be read\n", i);
             continue;
         }
+        splashf(HZ / 2, "Test %d/%d", i + 1, count);
         s_result = undertale_run_once(true);
         ut_devtest_script_end(s_result);
+        if (button_hold())
+        {
+            ut_log("UNDERTALE: tests stopped by the hold switch\n");
+            break;
+        }
     }
     ut_devtest_report();
     return count;

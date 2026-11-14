@@ -1398,7 +1398,7 @@ int ut_engine_run(const char *dir)
         if (ut_harness_should_quit())
             s_quit = 1;
 #else
-        if (ut_devtest_should_quit())
+        if (ut_devtest_should_quit() || ut_devtest_abort())
             s_quit = 1;
 #endif
     }
