@@ -4325,7 +4325,11 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
     if (k == run->firstTile) c->acceptedEnd = run->firstTile + run->tileCount;
     c->nextTile++;
     if (!run->built) return false;
-    if (k == run->firstTile) swTileCacheBlitRun(r, run);
+    /* A frame that will not be shown drops its screen draws, so the run is
+     * not copied either: tile draws do not pass through the engine's own
+     * discard check. */
+    if (k == run->firstTile && !ut_engine_draws_discarded(renderer))
+        swTileCacheBlitRun(r, run);
     return true;
 }
 
@@ -4347,6 +4351,22 @@ static void swDrawTile(Renderer* renderer, RoomTile* tile, float offsetX,
 
     if (swTileCacheTry(r, renderer, tile, offsetX, offsetY)) return;
     swDrawTileDirect(renderer, tile, offsetX, offsetY);
+}
+
+/* The rest of a built run accepted at its first tile: its tiles are already
+ * on the screen (or need not be), so the runner steps past them instead of
+ * handing each one in. Walking a 1200-tile room tile by tile cost some 5 ms
+ * a frame on the player. */
+static int32_t swDrawTileRunRest(Renderer* renderer) {
+    SWTileCache* c = &swRenderer(renderer)->tileCache;
+    int32_t rest;
+
+    if (c->nextTile >= c->acceptedEnd || c->nextRun >= c->runCount ||
+        !c->runs[c->nextRun].built)
+        return 0;
+    rest = c->acceptedEnd - c->nextTile;
+    c->nextTile = c->acceptedEnd;
+    return rest;
 }
 
 static void swDrawSpritePos(Renderer* renderer, int32_t tpagIndex,
@@ -5823,6 +5843,7 @@ Renderer* SWRenderer_create(void) {
     swVtable.gpuGetColorWriteEnable = swGpuGetColorWriteEnable;
     swVtable.gpuSetFog = swGpuSetFog;
     swVtable.drawTile = swDrawTile;
+    swVtable.drawTileRunRest = swDrawTileRunRest;
     swVtable.drawSpriteTiled = swDrawSpriteTiled;
     swVtable.createSurface = swCreateSurface;
     swVtable.surfaceExists = swSurfaceExists;
