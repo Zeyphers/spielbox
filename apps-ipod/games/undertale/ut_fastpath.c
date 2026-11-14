@@ -313,11 +313,6 @@ static bool fp_prepare(VMContext *ctx, int32_t code_index, struct fp_state *st)
         fp_skip("shake");
         return false;
     }
-    if (RValue_toInt32(myfont) == 8)
-    {
-        fp_skip("font 8 has a second kerning table");
-        return false;
-    }
 
     pos = RValue_toReal(stringpos);
     if (pos < 0.0 || pos > (GMLReal) strlen(text.string) ||
@@ -378,27 +373,57 @@ static bool fp_prepare(VMContext *ctx, int32_t code_index, struct fp_state *st)
     return true;
 }
 
-static void fp_kerning(int32_t ch, GMLReal *letterx)
+/* The writer's three letter-spacing tables, as its Draw applies them. The
+ * typer table moves the letter being drawn; the font tables move every
+ * letter after it, applied once the spacing has been added. */
+static void fp_kerning_typer18(int32_t ch, GMLReal *letterx)
 {
     switch (ch)
     {
-        case 'l':
-        case 'i':
-        case 'I':
-        case '!':
-        case '.':
-        case '?':
+        case 'l': case 'i': case 'I': case '!': case '.': case '?':
             *letterx += 2.0;
             break;
-        case 'S':
-        case 'D':
-        case 'A':
-        case '\'':
+        case 'S': case 'D': case 'A': case '\'':
             *letterx += 1.0;
             break;
         default:
             break;
     }
+}
+
+/* Font 8 is Sans's, font 9 Papyrus's. */
+static void fp_kerning_font(int32_t font, int32_t ch, GMLReal *letterx)
+{
+    int32_t d = 0;
+
+    if (font == 8)
+    {
+        switch (ch)
+        {
+            case 'w': case 'm': d = 2; break;
+            case 'i': case 'l': d = -2; break;
+            case 's': case 'j': d = -1; break;
+            default: break;
+        }
+    }
+    else if (font == 9)
+    {
+        switch (ch)
+        {
+            case 'Q': d = 3; break;
+            case 'O': case 'W': d = 2; break;
+            case 'D': case 'M': case 'C': case 'A': case 'H': case 'B':
+            case 'G':
+                d = 1;
+                break;
+            case 'L': case 'K': case 'T': case 'F': case 'J': d = -1; break;
+            case 'P': case 'R': d = -2; break;
+            case '.': case '!': case '?': d = -3; break;
+            case 'I': case '\'': d = -6; break;
+            default: break;
+        }
+    }
+    *letterx += (GMLReal) d;
 }
 
 static bool fp_button_icon(VMContext *ctx, const struct fp_state *st,
@@ -611,6 +636,8 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
                            shake / 2.0;
             }
 
+            if (!skip_kerning)
+                fp_kerning_typer18(ch, &letterx);
             renderer->drawFont = st->font;
             renderer->drawColor = color;
             renderer->vtable->drawText(
@@ -626,8 +653,7 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
         }
 
         letterx += st->spacing;
-        if (!skip_kerning)
-            fp_kerning(ch, &letterx);
+        fp_kerning_font(st->font, ch, &letterx);
 
         myx = letterx;
         Instance_setSelfVar(st->writer, s_var_myx, RValue_makeReal(myx));
