@@ -82,6 +82,7 @@
 #include "system/usb_log_file.h"
 
 #include "audio/audio_thread.h"
+#include "games/undertale/undertale.h"
 #include "audio/playback.h"
 #include "tdspeed.h"
 
@@ -152,6 +153,10 @@ int main(void)
     browser_init();
     /* Keep the order of this 3
      * Must be done before any code uses the multi-screen API */
+    /* Undertale tests queued before a restart, such as the one that follows
+     * a firmware update, run here: before USB is watched, so a cable that
+     * is in reaches the host only once they are over. */
+    undertale_tests_run();
     /* All threads should be created and public queues registered by now */
     usb_start_monitoring();
 

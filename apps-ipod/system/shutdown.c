@@ -311,6 +311,7 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
                 check_bootfile(false); /* gets initial size */
             }
 #endif
+            gui_usb_screen_leave_on_eject(undertale_tests_expected());
             gui_usb_screen_run(false, seqnum);
 #ifdef BOOTFILE
             /* Only once the cable is really out, and only if the host could have
@@ -325,11 +326,9 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
             }
 #endif
             system_restore();
-#ifndef SIMULATOR
             /* Undertale tests queued over USB run as the cable comes out. */
             if (!usb_inserted())
                 undertale_tests_run();
-#endif
             return SYS_USB_CONNECTED;
         }
 
@@ -466,7 +465,10 @@ void check_bootfile(bool do_rolo)
                                                    ID2P(LANG_REBOOT_NOW) };
                     static const struct text_message message={ lines, 2 };
                     button_clear_queue(); /* Empty the keyboard buffer */
-                    if(gui_syncyesno_run(&message, NULL, NULL) == YESNO_YES)
+                    /* Queued Undertale tests are for the new firmware, and
+                     * nobody is there to answer. */
+                    if(undertale_tests_queued() ||
+                       gui_syncyesno_run(&message, NULL, NULL) == YESNO_YES)
                     {
                         audio_hard_stop();
                         rolo_load(BOOTDIR "/" BOOTFILE);

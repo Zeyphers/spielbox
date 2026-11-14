@@ -33,6 +33,22 @@
 int usb_keypad_mode;
 static bool usb_hid;
 
+#ifdef UNDERTALE_DEVTEST
+/* With leave_on_eject set, a host ejecting the drive ends the session the
+ * way pulling the cable does, a second later so the eject itself is
+ * answered. Hold keeps the player on this screen.
+ *
+ * Trap: only the eject counts. The drive is also reported unlocked after a
+ * bus reset, when the host can still have it mounted. */
+static bool leave_on_eject;
+static long host_ejected;       /* tick, 0 while there is nothing to act on */
+
+void gui_usb_screen_leave_on_eject(bool leave)
+{
+    leave_on_eject = leave;
+}
+#endif
+
 static int handle_usb_events(void)
 {
 
@@ -58,8 +74,24 @@ static int handle_usb_events(void)
             send_event(GUI_EVENT_ACTIONUPDATE, NULL);
         }
 
+#ifdef UNDERTALE_DEVTEST
+        if (host_ejected && TIME_AFTER(current_tick, host_ejected + HZ) &&
+            !button_hold())
+        {
+            host_ejected = 0;
+            usb_status_event(USB_EXTRACTED);
+        }
+#endif
+
         switch(button)
         {
+#ifdef UNDERTALE_DEVTEST
+            case SYS_USB_LUN_LOCKED:
+                if (leave_on_eject &&
+                    (button_get_data() & 0xffff) == USB_LUN_EJECTED)
+                    host_ejected = current_tick ? current_tick : 1;
+                break;
+#endif
             case SYS_USB_DISCONNECTED:
                 return 1;
             case SYS_CHARGER_DISCONNECTED:
@@ -212,6 +244,9 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
         font_disable_all();
     }
 
+#ifdef UNDERTALE_DEVTEST
+    host_ejected = 0;
+#endif
     usb_acknowledge(SYS_USB_CONNECTED_ACK, seqnum);
 
     while (1)
@@ -266,5 +301,8 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
     skin_inhibit_flush(false);
     skin_flush_dirty();
 
+#ifdef UNDERTALE_DEVTEST
+    leave_on_eject = false;
+#endif
     pop_current_activity();
 }

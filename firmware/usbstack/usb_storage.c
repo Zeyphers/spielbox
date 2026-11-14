@@ -1135,6 +1135,8 @@ static void handle_scsi_ready(struct command_block_wrapper* cbw)
                     {
                         logf("scsi eject");
                         ejected[lun]=true;
+                        queue_broadcast(SYS_USB_LUN_LOCKED,
+                                        (lun<<16)+USB_LUN_EJECTED);
                     }
                 }
             }

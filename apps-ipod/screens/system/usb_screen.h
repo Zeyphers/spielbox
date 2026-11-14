@@ -12,6 +12,17 @@
 #include <stdint.h>
 
 extern void gui_usb_screen_run(bool early_usb, intptr_t seqnum);
+/* For the next run only: when the host ejects the drive, leave USB mode as
+ * if the cable had been pulled. Undertale's test builds use it; no other
+ * build has it. */
+#ifdef UNDERTALE_DEVTEST
+void gui_usb_screen_leave_on_eject(bool leave);
+#else
+static inline void gui_usb_screen_leave_on_eject(bool leave)
+{
+    (void)leave;
+}
+#endif
 
 #endif
 

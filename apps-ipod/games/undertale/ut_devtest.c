@@ -14,6 +14,8 @@
  *   keys 60:SELECT:4,150:RIGHT:30 buttons by frame and duration
  *   shots 0,150,299               frames to dump as PPM
  *   shot_every 50                 or dump every N frames
+ *                                 (a late frame is not shown, so a dump is of
+ *                                 the first frame shown from the one named)
  *   out toriel-fight              output directory (/Undertale/tests/out/X)
  *
  * Everything after '#' on a line is a comment. A file with no directives is
@@ -23,6 +25,8 @@
  * /Undertale/tests/out/<name>/ and a line per script goes to
  * /Undertale/tests/results.txt, so results can be read back over USB.
  ****************************************************************************/
+
+#ifdef UNDERTALE_DEVTEST
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -78,9 +82,11 @@ static int s_key_count;
 static int s_shots[UT_TEST_SHOTS];
 static int s_shot_count;
 static int s_shot_every;
+static int s_shot_span;         /* last shot_every interval dumped */
 static int s_frames;
 static bool s_active;
-static bool s_aborted;
+static bool s_stopped;
+static bool s_cable;            /* the cable was in when the batch began */
 
 static uint32_t ut_test_button(const char *name, size_t len)
 {
@@ -131,10 +137,11 @@ static uint32_t ut_test_buttons(const char *text)
 /* "10:SCROLL_FWD:60,90:LEFT:40" */
 static void ut_test_parse_keys(char *text)
 {
-    char *tok = text;
+    char *tok;
     char *save = NULL;
 
-    for (; tok != NULL && s_key_count < UT_TEST_KEYS;
+    for (tok = strtok_r(text, ",", &save);
+         tok != NULL && s_key_count < UT_TEST_KEYS;
          tok = strtok_r(NULL, ",", &save))
     {
         char *first = strchr(tok, ':');
@@ -166,10 +173,11 @@ static void ut_test_parse_keys(char *text)
 /* "0,150,299" */
 static void ut_test_parse_shots(char *text)
 {
-    char *tok = text;
+    char *tok;
     char *save = NULL;
 
-    for (; tok != NULL && s_shot_count < UT_TEST_SHOTS;
+    for (tok = strtok_r(text, ",", &save);
+         tok != NULL && s_shot_count < UT_TEST_SHOTS;
          tok = strtok_r(NULL, ",", &save))
     {
         int frame = atoi(tok);
@@ -224,6 +232,7 @@ static void ut_test_defaults(void)
     s_key_count = 0;
     s_shot_count = 0;
     s_shot_every = 0;
+    s_shot_span = -1;
     s_frames = 0;
 }
 
@@ -360,7 +369,6 @@ bool ut_devtest_script_begin(int index)
 
 void ut_devtest_script_end(int result)
 {
-    char path[128];
     int fd;
 
     if (!s_active)
@@ -372,7 +380,7 @@ void ut_devtest_script_end(int result)
     {
         fdprintf(fd, "%s result=%d frames=%d%s\n",
                  ut_devtest_script_name(s_script_index), result, ut_frames,
-                 s_aborted ? " aborted" : "");
+                 s_stopped ? " stopped" : "");
         close(fd);
     }
     s_active = false;
@@ -414,24 +422,28 @@ uint32_t ut_devtest_buttons(void)
     return bits;
 }
 
-bool ut_devtest_should_quit(void)
-{
-    return s_frames > 0 && ut_frames >= s_frames;
-}
-
 /* A script owns the game's buttons, so the real ones are the way out: any
  * press, the Hold switch or the cable going in ends the run and the batch,
- * and the cable then reaches USB mode as usual. */
-bool ut_devtest_abort(void)
+ * and the cable then reaches USB mode as usual. A cable that was in from
+ * the start is the unattended case and stops nothing. Only while a script
+ * runs: a game started from the menu is never ended from here. */
+bool ut_devtest_should_quit(void)
 {
-    if (s_active && !s_aborted &&
+    if (!s_active)
+        return false;
+    if (!s_stopped &&
         (button_hold() || button_status() != BUTTON_NONE ||
-         usb_detect() == USB_INSERTED))
+         (!s_cable && usb_detect() == USB_INSERTED)))
     {
-        s_aborted = true;
-        ut_log("UNDERTALE: test stopped by the player\n");
+        s_stopped = true;
+        ut_log("UNDERTALE: test stopped at the player\n");
     }
-    return s_aborted;
+    return s_stopped || ut_frames >= s_frames;
+}
+
+bool ut_devtest_stopped(void)
+{
+    return s_stopped;
 }
 
 /* One frame as PPM (P6), the same conversion the host harness writes, so a
@@ -472,11 +484,17 @@ void ut_devtest_shot(const uint16_t *fb, int w, int h)
         return;
     for (i = 0; i < s_shot_count; i++)
     {
-        if (ut_frames == s_shots[i])
+        if (s_shots[i] >= 0 && ut_frames >= s_shots[i])
+        {
+            s_shots[i] = -1;
             wanted = true;
+        }
     }
-    if (s_shot_every > 0 && ut_frames % s_shot_every == 0)
+    if (s_shot_every > 0 && ut_frames / s_shot_every != s_shot_span)
+    {
+        s_shot_span = ut_frames / s_shot_every;
         wanted = true;
+    }
     if (!wanted)
         return;
 
@@ -495,11 +513,19 @@ bool ut_devtest_take_queue(void)
     if (!file_exists(UT_TEST_QUEUE))
         return false;
     remove(UT_TEST_QUEUE);
-    s_aborted = false;
+    s_stopped = false;
+    s_cable = usb_detect() == USB_INSERTED;
     return true;
 }
 
-void ut_devtest_report(void)
+bool ut_devtest_queued(void)
 {
-    ut_log("UNDERTALE: tests %s\n", s_aborted ? "stopped" : "finished");
+    return file_exists(UT_TEST_QUEUE);
 }
+
+bool ut_devtest_expected(void)
+{
+    return dir_exists(UT_TEST_DIR);
+}
+
+#endif /* UNDERTALE_DEVTEST */

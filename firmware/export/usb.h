@@ -355,6 +355,9 @@ static inline void usb_signal_class_notify(int8_t class_num, uint32_t data) {
 bool usb_driver_enabled(int driver);
 /* returns whether exclusive storage is available for USB */
 bool usb_exclusive_storage(void);
+/* Low word of SYS_USB_LUN_LOCKED's data, beside 0 unlocked and 1 locked: the
+ * host has ejected the drive and will not touch it again this session. */
+#define USB_LUN_EJECTED 2
 #endif /* HAVE_USBSTACK */
 
 /* broadcast usb insertion event to enable exclusive storage */

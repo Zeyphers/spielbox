@@ -28,6 +28,7 @@
 #include "settings/settings.h"
 #include "system/volume.h"
 #include "sound.h"
+#include "usb.h"
 #include "draw/viewport.h"
 #include "widgets/splash.h"
 #include "root_menu.h"
@@ -655,6 +656,7 @@ int undertale_screen(void)
     return undertale_run_once(false);
 }
 
+#ifdef UNDERTALE_DEVTEST
 /* Unattended: every script in /Undertale/tests runs in turn, each with its
  * own engine session, so a queue of tests finishes in one go. */
 int undertale_tests_run(void)
@@ -663,6 +665,9 @@ int undertale_tests_run(void)
     int i;
 
     if (ut_running || !ut_devtest_take_queue())
+        return 0;
+    /* Hold wins: the queue is gone and nothing runs. */
+    if (button_hold())
         return 0;
     count = ut_devtest_script_count();
     if (count <= 0)
@@ -678,11 +683,32 @@ int undertale_tests_run(void)
         splashf(HZ / 2, "Test %d/%d", i + 1, count);
         s_result = undertale_run_once(true);
         ut_devtest_script_end(s_result);
-        if (ut_devtest_abort())
+        if (ut_devtest_stopped())
             break;
     }
-    ut_devtest_report();
-    splash(HZ * 3, ut_devtest_abort() ? "Tests stopped"
-                                      : "Tests done: plug in");
+    ut_log("UNDERTALE: tests %s\n",
+           ut_devtest_stopped() ? "stopped" : "finished");
+    if (ut_devtest_stopped())
+        splash(HZ * 2, "Tests stopped");
+    else if (usb_detect() != USB_INSERTED)
+        splash(HZ * 3, "Tests done: plug in");
+    else
+    {
+        /* The cable never left: offer the disk back, as plugging it in
+         * would. A batch stopped at the player stays on the menu. */
+        splash(HZ, "Tests done");
+        usb_status_event(USB_INSERTED);
+    }
     return count;
 }
+
+bool undertale_tests_expected(void)
+{
+    return ut_devtest_expected();
+}
+
+bool undertale_tests_queued(void)
+{
+    return !button_hold() && ut_devtest_queued();
+}
+#endif /* UNDERTALE_DEVTEST */
