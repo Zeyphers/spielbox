@@ -53,6 +53,9 @@ void ut_sleep_us(uint32_t us);
 void ut_yield(void);
 void ut_thread_exit(void) __attribute__((noreturn));
 void ut_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* Writes the buffered log lines to the card; called where a pause is
+ * expected anyway. */
+void ut_log_flush(void);
 
 /* Implemented by ut_heap.c, inside the localised object. The pool is one
  * pinned core_alloc block taken for the duration of a launch. */
