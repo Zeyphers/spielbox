@@ -2955,18 +2955,51 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
             }
             for (int32_t y = y0; y < y1; y++) {
                 uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
-                uint16_t* end = dst + width;
+                int32_t x = x0;
 
-                for (; dst < end; dst++) {
-                    uint16_t d = *dst;
-                    *dst = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
-                           bt.lb[d & 31];
-                }
                 if (t->alpha) {
                     uint8_t* da = t->alpha + (size_t) y * (size_t) t->w + (size_t) x0;
-                    uint8_t* daEnd = da + width;
 
-                    for (; da < daEnd; da++) *da = bt.la[*da];
+                    for (; x < x1; x++, dst++, da++) {
+                        uint16_t d = *dst;
+
+                        *dst = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
+                               bt.lb[d & 31];
+                        *da = bt.la[*da];
+                    }
+                    continue;
+                }
+                /* Two pixels a store while the row allows it: the curves'
+                 * RGB565 halves go out as one 32-bit write, half the memory
+                 * traffic of two. memcpy is the load and store, without the
+                 * aliasing rules a cast would break. */
+                if (((((size_t) y * (size_t) t->w) + (size_t) x0) & 1u) != 0 &&
+                    x < x1) {
+                    uint16_t d = *dst;
+
+                    *dst++ = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
+                             bt.lb[d & 31];
+                    x++;
+                }
+                for (; x + 1 < x1; x += 2, dst += 2) {
+                    uint32_t two, out;
+                    uint16_t d0, d1;
+
+                    memcpy(&two, dst, sizeof(two));
+                    d0 = (uint16_t) two;
+                    d1 = (uint16_t) (two >> 16);
+                    out = (uint32_t) (bt.lr[(d0 >> 11) & 31] |
+                                      bt.lg[(d0 >> 5) & 63] | bt.lb[d0 & 31]) |
+                          ((uint32_t) (bt.lr[(d1 >> 11) & 31] |
+                                       bt.lg[(d1 >> 5) & 63] | bt.lb[d1 & 31])
+                           << 16);
+                    memcpy(dst, &out, sizeof(out));
+                }
+                if (x < x1) {
+                    uint16_t d = *dst;
+
+                    *dst = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
+                           bt.lb[d & 31];
                 }
             }
         }
@@ -5648,8 +5681,13 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
     r->host.sx = 1.0f;
     r->host.sy = 1.0f;
     r->host.rgb = (uint16_t*) calloc((size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT, sizeof(uint16_t));
-    r->host.alpha = (uint8_t*) calloc((size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT, 1);
-    if (!r->host.rgb || !r->host.alpha) {
+    /* No alpha plane on the screen. A destination alpha never changes an RGB
+     * value (the blend uses the source alpha), the platform takes only the
+     * RGB565 buffer, and surfaces keep their own. Leaving it out saves a
+     * byte of work per screen pixel in every fill, blend and clear: the
+     * firestorm's overlays alone are a quarter of a million pixels a frame. */
+    r->host.alpha = NULL;
+    if (!r->host.rgb) {
         logError("SW: Failed to allocate the framebuffer\n");
     }
 
