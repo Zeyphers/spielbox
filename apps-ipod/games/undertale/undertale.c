@@ -60,6 +60,19 @@ static size_t s_pool_size;
 static const char *s_dir;
 static int s_result;
 static int s_log_lines;
+#ifndef SIMULATOR
+/* Log lines wait here and go to the card together: an open, append and
+ * close per line costs about 6 ms on the player, so a stats block written
+ * line by line stalled the game for some 70 ms. ut_log_flush writes them at
+ * the points that are already pauses (end of loading, room loads, exit). A
+ * hard reset loses what is still buffered. */
+#ifdef UNDERTALE_DEVTEST
+static char s_log_buf[32768];   /* a test build logs stats every second */
+#else
+static char s_log_buf[8192];
+#endif
+static size_t s_log_len;
+#endif
 
 #define UT_COVER_SIDE 160
 bool ut_cover_render(const char *path, fb_data *cover, int size);
@@ -422,20 +435,40 @@ void ut_log(const char *fmt, ...)
 #ifdef SIMULATOR
     fputs(buf, stderr);
 #else
-    /* Opened and closed per line so the log survives a hard reset. */
     if (s_log_lines < UT_LOG_MAX_LINES)
     {
-        int fd = open(UT_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        unsigned long t = current_tick;
+        char line[sizeof(buf) + 24];
+        int n = snprintf(line, sizeof(line), "[%lu.%02lu] %s", t / HZ,
+                         t % HZ * 100 / HZ, buf);
 
-        if (fd >= 0)
-        {
-            unsigned long t = current_tick;
-
-            fdprintf(fd, "[%lu.%02lu] %s", t / HZ, t % HZ * 100 / HZ, buf);
-            close(fd);
-            s_log_lines++;
-        }
+        if (n < 0)
+            return;
+        if ((size_t) n >= sizeof(line))
+            n = (int) sizeof(line) - 1;
+        if (s_log_len + (size_t) n > sizeof(s_log_buf))
+            ut_log_flush();
+        memcpy(s_log_buf + s_log_len, line, (size_t) n);
+        s_log_len += (size_t) n;
+        s_log_lines++;
     }
+#endif
+}
+
+void ut_log_flush(void)
+{
+#ifndef SIMULATOR
+    int fd;
+
+    if (s_log_len == 0)
+        return;
+    fd = open(UT_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0)
+    {
+        write(fd, s_log_buf, s_log_len);
+        close(fd);
+    }
+    s_log_len = 0;
 #endif
 }
 
@@ -451,6 +484,7 @@ static void ut_thread(void)
         ut_log("UNDERTALE: engine returned %d; heap peak %u of %u MB\n",
                s_result, (unsigned)(peak >> 20), (unsigned)(limit >> 20));
     }
+    ut_log_flush();
 }
 
 static void ut_cover_thread(void)
@@ -648,6 +682,7 @@ static int undertale_run_once(bool quiet)
             splash(HZ * 2, "Cannot load Undertale data");
     }
 
+    ut_log_flush();
     return GO_TO_PREVIOUS;
 }
 
@@ -689,6 +724,7 @@ int undertale_tests_run(void)
     }
     ut_log("UNDERTALE: tests %s\n",
            ut_devtest_stopped() ? "stopped" : "finished");
+    ut_log_flush();
     if (ut_devtest_stopped())
         splash(HZ * 2, "Tests stopped");
     else if (usb_detect() != USB_INSERTED)

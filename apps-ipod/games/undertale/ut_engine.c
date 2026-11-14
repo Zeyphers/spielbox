@@ -61,6 +61,7 @@ void exit(int status)
 void abort(void)
 {
     ut_log("UNDERTALE: abort() requested\n");
+    ut_log_flush();
     if (s_abort_ready)
         longjmp(s_abort, 1);
     ut_thread_exit();
@@ -364,11 +365,18 @@ static unsigned sw_model_ms10(const SWDrawStats *st)
 /* Logs the game's own work per frame, sleep excluded, every 150 frames.
  * Section times are per game frame, skipped draws included. A test build
  * reports every 30: a script is a few hundred frames, and the windows then
- * show where a fight's time goes while it is happening. */
+ * show where a fight's time goes while it is happening. A normal player
+ * build does not report: the block is a dozen lines, and writing them is a
+ * pause the player sees. */
 #define UT_STATS_EVERY 150
 #ifdef UNDERTALE_DEVTEST
 #undef UT_STATS_EVERY
 #define UT_STATS_EVERY 30
+#endif
+#if defined(SIMULATOR) || defined(UNDERTALE_DEVTEST)
+#define UT_STATS_LOG 1
+#else
+#define UT_STATS_LOG 0
 #endif
 static int s_stats_every = UT_STATS_EVERY;
 
@@ -448,7 +456,7 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
         worst_us = frame_us;
     if (drawn)
         drawn_count++;
-    if (ut_frames % s_stats_every == 0)
+    if (UT_STATS_LOG && ut_frames % s_stats_every == 0)
     {
         size_t used, peak, limit;
         unsigned div = (unsigned) s_stats_every;
@@ -1253,6 +1261,7 @@ int ut_engine_run(const char *dir)
         }
     }
     ut_log_heap("after first room");
+    ut_log_flush();
 
     s_quit = 0;
     s_prev_bits = 0;
@@ -1400,6 +1409,7 @@ int ut_engine_run(const char *dir)
                     ut_audio_pump();
                     ut_log("UNDERTALE: room load %u ms\n",
                            (unsigned)((ut_usec() - load_start) / 1000u));
+                    ut_log_flush();
                 }
             }
         }
