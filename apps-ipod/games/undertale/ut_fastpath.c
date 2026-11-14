@@ -61,6 +61,10 @@ static int32_t s_var_direction = -1;
 static int32_t s_var_hspeed = -1;
 static int32_t s_var_vspeed = -1;
 
+static int32_t s_var_vspacing = -1;
+/* Per sprite: whether it is a speech bubble (a spr_blcon* sprite). */
+static uint8_t *s_bubble_sprite;
+static uint32_t s_bubble_sprite_count;
 static int32_t s_textsetup_code = -1;
 static int32_t s_button_sprite_code = -1;
 
@@ -95,6 +99,9 @@ struct fp_state
     GMLReal vspeed;
     int32_t font;
     bool skip_english_kerning;
+    /* Speech bubbles: the letters' vertical scale and its origin. */
+    GMLReal bubble_k;
+    GMLReal bubble_y0;
 };
 
 static bool s_shadow;
@@ -240,6 +247,73 @@ unsupported:
     return true;
 }
 
+/* Enemy speech bubbles hold black text in a font that loses half its rows
+ * on the 320x240 screen, and most leave the lower half of the bubble empty.
+ * The whole message is drawn as much taller as still fits the bubble, its
+ * lines spaced to match: twice, where each font texel row lands on its own
+ * screen row, or else one and a half. Only the drawing changes; the
+ * writer's own position variables are left as the game set them. */
+#define UT_BUBBLE_MARGIN 6.0
+
+static GMLReal fp_bubble_scale(VMContext *ctx, const struct fp_state *st,
+                               Instance *writer, RValue mycolor)
+{
+    Runner *runner = ctx->runner;
+    DataWin *dw = ctx->dataWin;
+    GMLReal wx = RValue_toReal(st->writingx);
+    GMLReal wy = RValue_toReal(st->writingy);
+    GMLReal pitch, glyph_h, height1;
+    int32_t lines = 1;
+    const char *c;
+    size_t n, k;
+
+    if (s_shadow || s_bubble_sprite == NULL || RValue_toColour(mycolor) != 0)
+        return 1.0;
+    if (st->font < 0 || (uint32_t) st->font >= dw->font.count)
+        return 1.0;
+    for (c = st->text; *c != '\0' && *c != '/'; c++)
+    {
+        if (*c == '&')
+            lines++;
+        else if (*c == '*')
+            return 1.0;         /* button icons are not scaled */
+    }
+    pitch = RValue_toReal(Instance_getSelfVar(writer, s_var_vspacing));
+    if (!(pitch > 0.0))
+        return 1.0;
+    glyph_h = (GMLReal) dw->font.fonts[st->font].maxGlyphHeight *
+              st->vtextscale;
+    height1 = (GMLReal) (lines - 1) * pitch + glyph_h;
+
+    n = arrlenu(runner->instances);
+    for (k = 0; k < n; k++)
+    {
+        Instance *b = runner->instances[k];
+        const Sprite *spr;
+        GMLReal x0, y0, x1, y1;
+
+        if (!b->active || !b->visible || b->spriteIndex < 0 ||
+            (uint32_t) b->spriteIndex >= s_bubble_sprite_count ||
+            !s_bubble_sprite[b->spriteIndex])
+            continue;
+        spr = &dw->sprt.sprites[b->spriteIndex];
+        x0 = b->x - spr->originX * b->imageXscale;
+        x1 = x0 + spr->width * b->imageXscale;
+        y0 = b->y - spr->originY * b->imageYscale;
+        y1 = y0 + spr->height * b->imageYscale;
+        if (x0 > x1) { GMLReal t = x0; x0 = x1; x1 = t; }
+        if (y0 > y1) { GMLReal t = y0; y0 = y1; y1 = t; }
+        if (wx < x0 || wx > x1 || wy < y0 || wy > y1)
+            continue;
+        if (wy + 2.0 * height1 <= y1 - UT_BUBBLE_MARGIN)
+            return 2.0;
+        if (wy + 1.5 * height1 <= y1 - UT_BUBBLE_MARGIN)
+            return 1.5;
+        return 1.0;
+    }
+    return 1.0;
+}
+
 static bool fp_prepare(VMContext *ctx, int32_t code_index, struct fp_state *st)
 {
     Instance *writer;
@@ -369,6 +443,8 @@ static bool fp_prepare(VMContext *ctx, int32_t code_index, struct fp_state *st)
                                                       s_var_direction));
     st->hspeed = RValue_toReal(Instance_getSelfVar(writer, s_var_hspeed));
     st->vspeed = RValue_toReal(Instance_getSelfVar(writer, s_var_vspeed));
+    st->bubble_y0 = RValue_toReal(st->writingy);
+    st->bubble_k = fp_bubble_scale(ctx, st, writer, st->mycolor);
 
     return true;
 }
@@ -644,9 +720,11 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
                 renderer, glyph,
                 (float) (GMLReal_bankersRound((letterx + offsetx) * scale) /
                          scale),
-                (float) (GMLReal_bankersRound((myy + offsety) * scale) /
-                         scale),
-                (float) st->htextscale, (float) st->vtextscale, 0.0f, -1.0f);
+                (float) (GMLReal_bankersRound(
+                             (st->bubble_y0 + (myy + offsety - st->bubble_y0) *
+                              st->bubble_k) * scale) / scale),
+                (float) st->htextscale,
+                (float) (st->vtextscale * st->bubble_k), 0.0f, -1.0f);
             if (st->shake > 38.0)
                 Instance_setSelfVar(st->writer, s_var_direction,
                                     RValue_makeReal(direction));
@@ -1715,6 +1793,20 @@ void ut_fastpath_init(VMContext *ctx)
     s_var_direction = fp_var(ctx, "direction");
     s_var_hspeed = fp_var(ctx, "hspeed");
     s_var_vspeed = fp_var(ctx, "vspeed");
+    s_var_vspacing = fp_var(ctx, "vspacing");
+    s_bubble_sprite = NULL;
+    s_bubble_sprite_count = ctx->dataWin->sprt.count;
+    s_bubble_sprite = (uint8_t *) calloc(s_bubble_sprite_count, 1);
+    if (s_bubble_sprite != NULL)
+    {
+        for (i = 0; i < s_bubble_sprite_count; i++)
+        {
+            const char *name = ctx->dataWin->sprt.sprites[i].name;
+
+            s_bubble_sprite[i] = name != NULL &&
+                                 strncmp(name, "spr_blcon", 9) == 0;
+        }
+    }
     s_textsetup_code = -1;
     if (ctx->dataWin->scpt.count > 153)
         s_textsetup_code = ctx->dataWin->scpt.scripts[153].codeId;

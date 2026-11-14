@@ -1023,6 +1023,31 @@ int ut_engine_run(const char *dir)
                         data_win->room.rooms[i].name : "?");
         }
 
+        {
+            const char *font = getenv("UNDERTALE_DUMP_FONT");
+
+            if (font && *font && (uint32_t) atoi(font) < data_win->font.count)
+            {
+                const Font *f = &data_win->font.fonts[atoi(font)];
+
+                fprintf(stderr, "FONT %s em %.1f scale %.2f,%.2f aa %u "
+                        "glyphs %u max height %u\n", f->name, f->emSize,
+                        f->scaleX, f->scaleY, (unsigned) f->antiAliasing,
+                        (unsigned) f->glyphCount,
+                        (unsigned) f->maxGlyphHeight);
+                for (uint32_t g = 0; g < f->glyphCount; g++)
+                    fprintf(stderr, "GLYPH %d '%c' %ux%u at %u,%u shift %d "
+                            "offset %d\n", f->glyphs[g].character,
+                            f->glyphs[g].character < 127 &&
+                            f->glyphs[g].character > 31 ?
+                            f->glyphs[g].character : '?',
+                            f->glyphs[g].sourceWidth,
+                            f->glyphs[g].sourceHeight,
+                            f->glyphs[g].sourceX, f->glyphs[g].sourceY,
+                            f->glyphs[g].shift, f->glyphs[g].offset);
+            }
+        }
+
         if (dump && *dump)
         {
             for (uint32_t i = 0; i < data_win->code.count; i++)
