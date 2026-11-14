@@ -9,6 +9,10 @@
 # those stay as they are. The firmware it replaces is kept as
 # .rockbox/rockbox.ipod.prev. Build first: ./build-hw.sh ipod6g (or 5g).
 # Refuses a build older than this checkout's code; FORCE=1 overrides.
+#
+# DEVTEST=1 installs the build with Undertale's unattended tests instead
+# (./build-hw.sh ipod6g devtest, scripts/devtest.sh). Without it this
+# installs the normal firmware, which is also how to leave the test one.
 
 MNT=${1:-/Volumes/IPOD}
 ROOT=$(git rev-parse --show-toplevel) || exit 1
@@ -19,9 +23,9 @@ if [ ! -r "$INFO" ]; then
     exit 1
 fi
 target=$(sed -n 's/^Target: //p' "$INFO")
-zip="$ROOT/build-hw-$target/rockbox.zip"
+zip="$ROOT/build-hw-$target${DEVTEST:+-devtest}/rockbox.zip"
 if [ ! -f "$zip" ]; then
-    echo "No build for this iPod ($target): run ./build-hw.sh $target first"
+    echo "No build for this iPod ($target): run ./build-hw.sh $target${DEVTEST:+ devtest} first"
     exit 1
 fi
 
@@ -30,11 +34,11 @@ built=$(unzip -p "$zip" .rockbox/rockbox-info.txt | sed -n 's/^Version: //p')
 if ! git -C "$ROOT" diff --quiet "${built%%-*}" HEAD -- . ':(exclude)scripts' \
         ':(exclude)docs' ':(glob,exclude)**/*.md' 2>/dev/null && [ -z "$FORCE" ]; then
     echo "The build ($built) is older than this checkout's code:"
-    echo "rebuild with ./build-hw.sh $target, or FORCE=1 to flash it anyway"
+    echo "rebuild with ./build-hw.sh $target${DEVTEST:+ devtest}, or FORCE=1 to flash it anyway"
     exit 1
 fi
 
-echo "Flashing $built onto the $target at $MNT"
+echo "Flashing $built${DEVTEST:+ (test build)} onto the $target at $MNT"
 cp "$MNT/.rockbox/rockbox.ipod" "$MNT/.rockbox/rockbox.ipod.prev" || exit 1
 unzip -o -q "$zip" -d "$MNT" || exit 1
 sync
