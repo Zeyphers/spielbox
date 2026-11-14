@@ -330,6 +330,12 @@ bool ut_devtest_script_begin(int index)
     if (ut_test_read(path) < 0)
         return false;
     ut_test_parse();
+    if (s_frames <= 0)
+    {
+        /* Unattended: a script with no budget still has to end. */
+        s_frames = 600;
+        ut_log("UNDERTALE: test %s has no frames, using %d\n", name, s_frames);
+    }
     if (s_out[0] == '\0')
     {
         char *dot;
@@ -384,7 +390,7 @@ const char *ut_devtest_setting(const char *name)
     if (!strcmp(name, "UNDERTALE_STATS_EVERY"))
         return s_stats[0] ? s_stats : NULL;
     if (!strcmp(name, "UNDERTALE_ALLOW_ROOMS"))
-        return s_allow_rooms[0] ? s_allow_rooms : "1";
+        return s_allow_rooms[0] ? s_allow_rooms : NULL;
     return NULL;
 }
 
