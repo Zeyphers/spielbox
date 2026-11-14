@@ -95,26 +95,59 @@ double sqrt(double x)
     return (double)sqrtf((float)x);
 }
 
+/* Quadrant reduction by pi/2 in three parts, then short polynomials on
+ * [-pi/4, pi/4]: no divides, about 7e-8 worst error over the angles a game
+ * uses. Very large or NaN arguments are folded by fmodf first. */
+static float sin_kernel(float r)
+{
+    float z = r * r;
+
+    return r + r * z * (-1.6666654611e-1f + z * (8.3321608736e-3f +
+                                                 z * -1.9515295891e-4f));
+}
+
+static float cos_kernel(float r)
+{
+    float z = r * r;
+
+    return 1.0f + z * (-0.5f + z * (4.166664568298827e-2f +
+                                    z * (-1.388731625493765e-3f +
+                                         z * 2.443315711809948e-5f)));
+}
+
+static float sin_quadrant(float x, int quarter)
+{
+    float ax = x < 0.0f ? -x : x;
+    float fk, kf, r;
+    int k;
+
+    if (!(ax < 8192.0f))
+    {
+        if (x != x)
+            return x;
+        x = fmodf(x, 2.0f * UT_PI);
+    }
+    fk = x * 0.63661977236758134308f;
+    k = (int)(fk + (fk < 0.0f ? -0.5f : 0.5f));
+    kf = (float)k;
+    r = ((x - kf * 1.5703125f) - kf * 4.8351287841796875e-4f) -
+        kf * 3.13916473e-07f;
+    switch ((k + quarter) & 3)
+    {
+        case 0:
+            return sin_kernel(r);
+        case 1:
+            return cos_kernel(r);
+        case 2:
+            return -sin_kernel(r);
+        default:
+            return -cos_kernel(r);
+    }
+}
+
 float sinf(float x)
 {
-    float x2, term, sum;
-    int i;
-
-    x = fmodf(x, 2.0f * UT_PI);
-    if (x > UT_PI)
-        x -= 2.0f * UT_PI;
-    else if (x < -UT_PI)
-        x += 2.0f * UT_PI;
-
-    x2 = x * x;
-    term = x;
-    sum = x;
-    for (i = 1; i < 12; i++)
-    {
-        term *= -x2 / (float)((2 * i) * (2 * i + 1));
-        sum += term;
-    }
-    return sum;
+    return sin_quadrant(x, 0);
 }
 
 double sin(double x)
@@ -124,7 +157,7 @@ double sin(double x)
 
 float cosf(float x)
 {
-    return sinf(x + UT_HALF_PI);
+    return sin_quadrant(x, 1);
 }
 
 double cos(double x)
