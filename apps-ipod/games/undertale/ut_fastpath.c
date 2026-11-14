@@ -18,6 +18,7 @@
 
 #include "collision.h"
 #include "instance.h"
+#include "stb_ds.h"
 #include "math_compat.h"
 #include "renderer.h"
 #include "runner.h"
@@ -1062,6 +1063,78 @@ static bool bul_native(VMContext *ctx, RValue *result)
     return true;
 }
 
+/* Half the sprite's width plus half its height, in room units: the radius of
+ * a circle that holds the whole rotated box, so two instances whose centres
+ * are farther apart than the sum cannot collide. Cached per sprite and
+ * scale; a firestorm draws one kind of bullet hundreds of times a frame. */
+static bool fp_radius(VMContext *ctx, Instance *inst, GMLReal *out)
+{
+    static struct {
+        const Sprite *spr;
+        GMLReal sx, sy, r;
+    } cache[8];
+    static int next;
+    Sprite *spr = Collision_getSprite(ctx->dataWin, inst);
+    GMLReal ax, ay, r;
+
+    if (spr == NULL)
+        return false;
+    for (int32_t i = 0; i < 8; i++)
+    {
+        if (cache[i].spr == spr && cache[i].sx == inst->imageXscale &&
+            cache[i].sy == inst->imageYscale)
+        {
+            *out = cache[i].r;
+            return true;
+        }
+    }
+    ax = inst->imageXscale < 0.0f ? -inst->imageXscale : inst->imageXscale;
+    ay = inst->imageYscale < 0.0f ? -inst->imageYscale : inst->imageYscale;
+    r = ((GMLReal) spr->width * ax + (GMLReal) spr->height * ay) * 0.5f;
+    {
+        int32_t slot = next++ & 7;
+
+        cache[slot].spr = spr;
+        cache[slot].sx = inst->imageXscale;
+        cache[slot].sy = inst->imageYscale;
+        cache[slot].r = r;
+    }
+    *out = r;
+    return true;
+}
+
+/* Whether a collision with the heart is possible at all. Most of a firestorm's
+ * bullets orbit far from it, and the exact test costs a rotated bbox and a
+ * collision query; this costs two distances. */
+static bool fire_may_hit(VMContext *ctx, Instance *self)
+{
+    Instance **bucket = ctx->runner->instancesByObject[UT_FIRE_TARGET];
+    int32_t n = (int32_t) arrlen(bucket);
+    GMLReal rSelf;
+
+    if (n <= 0)
+        return false;
+    if (!fp_radius(ctx, self, &rSelf))
+        return true;
+    for (int32_t i = 0; i < n; i++)
+    {
+        Instance *h = bucket[i];
+        GMLReal rHeart, dx, dy;
+
+        if (h == NULL || !h->active || h == self)
+            continue;
+        if (!fp_radius(ctx, h, &rHeart))
+            return true;
+        dx = self->x - h->x;
+        dy = self->y - h->y;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        if (dx <= rSelf + rHeart && dy <= rSelf + rHeart)
+            return true;
+    }
+    return false;
+}
+
 /* gml_Object_obj_genericfire_Step_0:
  *     if (collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom,
  *                             744, 0, 1))
@@ -1073,7 +1146,7 @@ static bool fire_native(VMContext *ctx, RValue *result)
     RValue args[7];
     RValue hit;
     bool struck;
-    GMLReal speed;
+    GMLReal speed, negaspeed;
     InstanceBBox bbox;
 
     *result = RValue_makeUndefined();
@@ -1081,57 +1154,63 @@ static bool fire_native(VMContext *ctx, RValue *result)
         s_pj_event_user == NULL)
         return false;
 
-    /* The four bbox_* reads each recompute the box, and for a rotated
-     * fireball that is four corners through sin and cos. One box serves all
-     * four edges; the compatibility-mode and invalid-sprite results are the
-     * ones the getters return. */
-    bbox = Collision_computeBBox(ctx->runner, self);
-    if (bbox.valid)
+    if (fire_may_hit(ctx, self))
     {
-        args[0] = RValue_makeReal(bbox.left);
-        args[1] = RValue_makeReal(bbox.top);
-        args[2] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
-                                      ? bbox.right - 1
-                                      : bbox.right);
-        args[3] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
-                                      ? bbox.bottom - 1
-                                      : bbox.bottom);
-    }
-    else
-    {
-        args[0] = RValue_makeReal(self->x);
-        args[1] = RValue_makeReal(self->y);
-        args[2] = RValue_makeReal(self->x);
-        args[3] = RValue_makeReal(self->y);
-    }
-    args[4] = RValue_makeInt32(UT_FIRE_TARGET);
-    args[5] = RValue_makeInt32(0);
-    args[6] = RValue_makeInt32(1);
-    hit = vap_call(ctx, s_pj_collision_rect, args, 7);
-    /* Conv.v.b, which is what the compiled script does with the result. */
-    struck = RValue_toBool(hit);
-    RValue_free(&hit);
-    if (struck)
-    {
-        RValue ev;
+        /* The four bbox_* reads each recompute the box, and for a rotated
+         * fireball that is four corners through sin and cos. One box serves
+         * all four edges; the compatibility-mode and invalid-sprite results
+         * are the ones the getters return. */
+        bbox = Collision_computeBBox(ctx->runner, self);
+        if (bbox.valid)
+        {
+            args[0] = RValue_makeReal(bbox.left);
+            args[1] = RValue_makeReal(bbox.top);
+            args[2] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
+                                          ? bbox.right - 1
+                                          : bbox.right);
+            args[3] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
+                                          ? bbox.bottom - 1
+                                          : bbox.bottom);
+        }
+        else
+        {
+            args[0] = RValue_makeReal(self->x);
+            args[1] = RValue_makeReal(self->y);
+            args[2] = RValue_makeReal(self->x);
+            args[3] = RValue_makeReal(self->y);
+        }
+        args[4] = RValue_makeInt32(UT_FIRE_TARGET);
+        args[5] = RValue_makeInt32(0);
+        args[6] = RValue_makeInt32(1);
+        hit = vap_call(ctx, s_pj_collision_rect, args, 7);
+        /* Conv.v.b, which is what the compiled script does with the result. */
+        struck = RValue_toBool(hit);
+        RValue_free(&hit);
+        if (struck)
+        {
+            RValue ev;
 
-        args[0] = RValue_makeInt32(0);
-        ev = vap_call(ctx, s_pj_event_user, args, 1);
-        RValue_free(&ev);
+            args[0] = RValue_makeInt32(0);
+            ev = vap_call(ctx, s_pj_event_user, args, 1);
+            RValue_free(&ev);
+        }
     }
 
     /* speed is an instance builtin, not a self var: it has to be read and
      * written through the builtin table or the motion the engine steps never
-     * sees the new value. */
+     * sees the new value. A zero decrement leaves the value alone, so the
+     * read, the trig in the setter and the write are all skipped. */
+    negaspeed = vap_self(self, s_fire_negaspeed);
+    if (negaspeed != 0.0)
     {
         RValue cur = VMBuiltins_getVariable(ctx, self,
                                             (int16_t) s_fire_speed, "speed", -1);
 
-        speed = RValue_toReal(cur) - vap_self(self, s_fire_negaspeed);
+        speed = RValue_toReal(cur) - negaspeed;
         RValue_free(&cur);
+        VMBuiltins_setVariable(ctx, self, (int16_t) s_fire_speed, "speed",
+                               RValue_makeReal(speed), -1);
     }
-    VMBuiltins_setVariable(ctx, self, (int16_t) s_fire_speed, "speed",
-                           RValue_makeReal(speed), -1);
     return true;
 }
 
