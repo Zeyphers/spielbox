@@ -38,9 +38,17 @@
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
-- [ ] **Sans's dialogue draws only 13-18 frames of 30.** Per frame: draw
-  19 ms of which raster 5, step 6.5, audio 5.5. The 14 ms of draw outside
-  the raster is not in the event list; find what it is.
+- [x] **Rooms with many tiles** (Snowdin's forest has 1203) walked every
+  tile each frame to reach the cached runs, and copied the runs even on
+  frames that are not shown. Sans's dialogue went from 15 to 24 frames
+  drawn of 30, Papyrus's from 15 to 23, walking the forest from 28 to 30.
+- [ ] **Sans's and Papyrus's scenes still draw about 24 of 30.** Per frame:
+  the room's views 14 ms (raster about 5, instances' Draw events about 4),
+  step 6.5, audio 5.7, present 2. The rest of the views time is not yet
+  accounted for.
+- [ ] **Measure with few timer reads.** USEC_TIMER is a peripheral read; a
+  timer pair around each of 1200 tiles made the tiles look twice as costly
+  as they were. Time whole stretches and subtract.
 - [ ] **The rest of the launch**: about 2.5 s parsing game.ios and 1.2 s to
   the first room.
 - [ ] **Battle frames run at 34-35 ms**, just over the 33 ms budget: raster
