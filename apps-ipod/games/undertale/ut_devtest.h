@@ -31,6 +31,7 @@ const char *ut_devtest_setting(const char *name);
 /* Frame hooks, called from the player's button and present paths. */
 uint32_t ut_devtest_buttons(void);
 bool ut_devtest_should_quit(void);
+bool ut_devtest_abort(void);
 void ut_devtest_shot(const uint16_t *fb, int w, int h);
 
 /* True while a script is armed, so quiet mode and the hooks are on. */

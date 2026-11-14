@@ -32,6 +32,7 @@
 #include <stdio.h>
 
 #include "config.h"
+#include "button.h"
 #include "dir.h"
 #include "file.h"
 #include "ut_devtest.h"
@@ -411,6 +412,13 @@ uint32_t ut_devtest_buttons(void)
 bool ut_devtest_should_quit(void)
 {
     return s_frames > 0 && ut_frames >= s_frames;
+}
+
+/* The Hold switch is the one input a script cannot fake, so it is the way
+ * out of a test that is going nowhere. */
+bool ut_devtest_abort(void)
+{
+    return s_active && button_hold();
 }
 
 /* One frame as PPM (P6), the same conversion the host harness writes, so a
