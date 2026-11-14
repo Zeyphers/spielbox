@@ -63,6 +63,16 @@ struct Instance {
     /* speed and direction lag hspeed/vspeed; Instance_syncSpeed fixes them.
      * Set only with hspeed nonzero, so they depend on hspeed/vspeed alone. */
     bool speedStale;
+    /* cos and sin of dirTrigKey (degrees), for Instance_computeComponentsFromSpeed.
+     * Friction changes speed every frame with the direction fixed, and the
+     * trig is software float on the iPod. */
+    bool dirTrigValid;
+    float dirTrigKey;
+    GMLReal dirCos, dirSin;
+    /* The same for image_angle, for the collision box (collision.h). */
+    bool angleTrigValid;
+    float angleTrigKey;
+    GMLReal angleCos, angleSin;
 
     // Path following state
     int32_t pathIndex;           // -1 = no path active

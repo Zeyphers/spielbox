@@ -9,6 +9,22 @@
 
 #include "math_compat.h"
 
+/* cos and sin of the instance's image_angle. A bullet keeps its angle while
+ * every frame asks for its box, and the trig is software float on the iPod,
+ * so the last angle's pair is kept on the instance. Exact: the same angle
+ * always gives the same pair. */
+static inline void Collision_angleTrig(Instance* inst, GMLReal* cs, GMLReal* sn) {
+    if (!inst->angleTrigValid || inst->angleTrigKey != inst->imageAngle) {
+        GMLReal rad = inst->imageAngle * M_PI / 180.0;
+        inst->angleCos = GMLReal_cos(rad);
+        inst->angleSin = GMLReal_sin(rad);
+        inst->angleTrigKey = inst->imageAngle;
+        inst->angleTrigValid = true;
+    }
+    *cs = inst->angleCos;
+    *sn = inst->angleSin;
+}
+
 #ifdef SIMULATOR
 #define VM_BBOX_SOFT(r, f) ((r)->vmContext ? (r)->vmContext->softStats.f++ : 0)
 #else
@@ -58,9 +74,8 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
         VM_BBOX_SOFT(runner, bbox_rotated);
         // Compute rotated AABB: transform the 4 corners of the unrotated bbox
-        GMLReal rad = inst->imageAngle * M_PI / 180.0;
-        GMLReal cs = GMLReal_cos(rad);
-        GMLReal sn = GMLReal_sin(rad);
+        GMLReal cs, sn;
+        Collision_angleTrig(inst, &cs, &sn);
 
         // Local-space corners relative to origin, scaled
         GMLReal lx0 = inst->imageXscale * (marginL - originX);
@@ -189,9 +204,7 @@ static inline InstanceOBB Collision_instanceOBB(Sprite* spr, Instance* inst) {
     if (obb.ly0 > obb.ly1) { GMLReal t = obb.ly0; obb.ly0 = obb.ly1; obb.ly1 = t; }
     obb.rotated = GMLReal_fabs(inst->imageAngle) > 0.0001;
     if (obb.rotated) {
-        GMLReal rad = inst->imageAngle * M_PI / 180.0;
-        obb.cs = GMLReal_cos(rad);
-        obb.sn = GMLReal_sin(rad);
+        Collision_angleTrig(inst, &obb.cs, &obb.sn);
     } else {
         obb.cs = 1.0;
         obb.sn = 0.0;
@@ -360,9 +373,8 @@ static inline bool Collision_pointInInstance(Sprite* spr, Instance* inst, GMLRea
 
     // Inverse of CW rotation is standard CCW rotation (positive angle)
     if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
-        GMLReal rad = inst->imageAngle * M_PI / 180.0;
-        GMLReal cs = GMLReal_cos(rad);
-        GMLReal sn = GMLReal_sin(rad);
+        GMLReal cs, sn;
+        Collision_angleTrig(inst, &cs, &sn);
         GMLReal rx = cs * dx - sn * dy;
         GMLReal ry = sn * dx + cs * dy;
         dx = rx;

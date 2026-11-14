@@ -195,8 +195,14 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
 
 // Compute hspeed/vspeed from speed and direction (HTML5: Compute_Speed2)
 void Instance_computeComponentsFromSpeed(Instance* inst) {
-    inst->hspeed = (float) (inst->speed * clampFloat(GMLReal_cos(inst->direction * (M_PI / 180.0))));
-    inst->vspeed = (float) (-inst->speed * clampFloat(GMLReal_sin(inst->direction * (M_PI / 180.0))));
+    if (!inst->dirTrigValid || inst->dirTrigKey != inst->direction) {
+        inst->dirCos = clampFloat(GMLReal_cos(inst->direction * (M_PI / 180.0)));
+        inst->dirSin = clampFloat(GMLReal_sin(inst->direction * (M_PI / 180.0)));
+        inst->dirTrigKey = inst->direction;
+        inst->dirTrigValid = true;
+    }
+    inst->hspeed = (float) (inst->speed * inst->dirCos);
+    inst->vspeed = (float) (-inst->speed * inst->dirSin);
 
     // Round if very close to integer
     if (GMLReal_fabs(inst->hspeed - GMLReal_round(inst->hspeed)) < 0.0001) {
