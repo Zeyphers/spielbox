@@ -967,13 +967,12 @@ void Runner_draw(Runner* runner) {
                  * stepped past. Only invisible or inactive instances can sit
                  * among them, and those draw nothing. */
                 if (runner->renderer->vtable->drawTileRunRest != nullptr) {
-                    int32_t rest = runner->renderer->vtable->drawTileRunRest(runner->renderer);
+                    int32_t next = runner->renderer->vtable->drawTileRunRest(runner->renderer);
 
-                    while (rest > 0 && i < drawableCount) {
-                        if (runner->cachedDrawables[i].type == DRAWABLE_TILE) rest--;
-                        i++;
+                    if (next > i && next <= drawableCount) {
+                        i = next;
+                        lastProcessedDrawKey = drawableKey(&runner->cachedDrawables[i - 1]);
                     }
-                    if (i > 0) lastProcessedDrawKey = drawableKey(&runner->cachedDrawables[i - 1]);
                 }
             }
         } else if (d->type == DRAWABLE_INSTANCE) {
