@@ -171,6 +171,36 @@ typedef struct {
  * int32 converts back to the very same GMLReal, so integer arithmetic on it
  * reproduces the float result exactly. */
 static inline bool VM_realToInt32(GMLReal v, int32_t* out) {
+#ifdef USE_FLOAT_REALS
+    /* From the IEEE bits, with no software-float compare or conversion;
+     * the same answer as the version below for all 2^32 floats. */
+    union { float f; uint32_t u; } b = { v };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
+    int32_t e;
+    uint32_t m, n;
+
+    if (mag == 0) {                     /* -0 is refused */
+        if (b.u != 0) return false;
+        *out = 0;
+        return true;
+    }
+    e = (int32_t) (mag >> 23) - 127;
+    if (e < 0) return false;
+    if (e > 30) {                       /* -2^31 is the one that fits */
+        if (b.u != 0xCF000000u) return false;
+        *out = INT32_MIN;
+        return true;
+    }
+    m = (mag & 0x7FFFFFu) | 0x800000u;
+    if (e < 23) {
+        if ((m & ((1u << (23 - e)) - 1u)) != 0) return false;
+        n = m >> (23 - e);
+    } else {
+        n = m << (e - 23);
+    }
+    *out = (b.u >> 31) != 0 ? -(int32_t) n : (int32_t) n;
+    return true;
+#endif
     /* Written as a positive range test so NaN, infinity and out-of-range
      * values all fail before the int32 conversion. */
     if (!(v >= -2147483648.0 && v <= 2147483647.0)) return false;
