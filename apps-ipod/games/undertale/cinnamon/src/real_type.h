@@ -75,23 +75,32 @@ typedef double GMLReal;
 // While the original runner uses "llrint(double)", we use our own banker's rounding implementation to avoid quirks in specific platforms (like the PlayStation 2) having different llrint rounding implementations.
 static inline GMLReal GMLReal_bankersRound(GMLReal v) {
 #ifdef USE_FLOAT_REALS
-    /* Below 2^22 the floor, the fraction and f + 1 are exact in float, so
-     * integer arithmetic gives the same result without libm's floorf or
-     * double compares, which are slow in software floating point. */
-    if (v == 0.0f) return v;
-    if (v > -4194304.0f && v < 4194304.0f) {
-        int32_t i = (int32_t) v;
-        float f = (float) i;
-        float frac;
+    /* Below 2^22, from the IEEE bits: no software-float call at all. A zero
+     * result is +0 unless the input was itself a zero. Checked against the
+     * float arithmetic it replaces for every float in the range. */
+    union { float f; uint32_t u; } b = { v };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
 
-        if (f > v) {
-            i--;
-            f = (float) i;
+    if (mag == 0) return v;
+    if (mag < 0x4A800000u) {            /* |v| < 2^22 */
+        int32_t e = (int32_t) (mag >> 23) - 127;
+        uint32_t sh, mask, half, rem;
+
+        if (e < -1) return 0.0f;        /* |v| < 0.5 */
+        if (e == -1) {                  /* 0.5 <= |v| < 1 */
+            if (mag == 0x3F000000u) return 0.0f;
+            b.u = (b.u & 0x80000000u) | 0x3F800000u;
+            return b.f;
         }
-        frac = v - f;
-        if (frac < 0.5f) return f;
-        if (frac > 0.5f) return f + 1.0f;
-        return (i & 1) == 0 ? f : f + 1.0f;
+        sh = 23u - (uint32_t) e;
+        mask = (1u << sh) - 1u;
+        half = 1u << (sh - 1u);
+        rem = mag & mask;
+        mag &= ~mask;
+        if (rem > half || (rem == half && (mag & (1u << sh)) != 0))
+            mag += 1u << sh;
+        b.u = (b.u & 0x80000000u) | mag;
+        return b.f;
     }
 #endif
     if (isnan(v) || isinf(v)) return v;
