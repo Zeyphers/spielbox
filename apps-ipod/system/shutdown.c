@@ -48,6 +48,7 @@
 #include "activity.h"
 #include "app_util.h"
 #include "shutdown.h"
+#include "games/undertale/undertale.h"
 
 #ifdef BOOTFILE
 /* True once this cable session's "before" BOOTFILE mtime has been recorded. */
@@ -324,6 +325,11 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
             }
 #endif
             system_restore();
+#ifndef SIMULATOR
+            /* Undertale tests queued over USB run as the cable comes out. */
+            if (!usb_inserted())
+                undertale_tests_run();
+#endif
             return SYS_USB_CONNECTED;
         }
 

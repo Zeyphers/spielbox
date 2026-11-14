@@ -1071,6 +1071,9 @@ int ut_engine_run(const char *dir)
            runner->currentRoom ? runner->currentRoom->name : "(none)");
 
 #if 1
+    /* One session's bench state must not reach the next game. */
+    s_bench_freeze_room = false;
+    s_spawn_count = 0;
     ut_apply_globals(runner);
 
     /* A bench can start directly in a named room instead of scripting its way
@@ -1334,8 +1337,6 @@ int ut_engine_run(const char *dir)
         sect_start();
         {
             bool room_change = true;
-
-#ifdef SIMULATOR
             bool jump = false;
             int32_t i;
 
@@ -1350,7 +1351,6 @@ int ut_engine_run(const char *dir)
             if (s_bench_freeze_room && !jump)
                 runner->pendingRoom = -1;
             room_change = jump || !s_bench_freeze_room;
-#endif
             if (room_change)
             {
                 /* A room load can outlast the audio queue. */

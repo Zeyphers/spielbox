@@ -35,6 +35,7 @@
 #include "button.h"
 #include "dir.h"
 #include "file.h"
+#include "usb.h"
 #include "ut_devtest.h"
 #include "ut_input.h"
 
@@ -79,6 +80,7 @@ static int s_shot_count;
 static int s_shot_every;
 static int s_frames;
 static bool s_active;
+static bool s_aborted;
 
 static uint32_t ut_test_button(const char *name, size_t len)
 {
@@ -281,7 +283,9 @@ int ut_devtest_script_count(void)
     {
         size_t len = strlen(entry->d_name);
 
-        if (len < 5 || len >= UT_TEST_NAME ||
+        /* A Mac writes a "._name.txt" beside every file it copies to FAT;
+         * it is metadata, not a script. */
+        if (entry->d_name[0] == '.' || len < 5 || len >= UT_TEST_NAME ||
             strcmp(entry->d_name + len - 4, ".txt") != 0)
             continue;
         strncpy(s_scripts[s_script_count], entry->d_name, UT_TEST_NAME - 1);
@@ -366,8 +370,9 @@ void ut_devtest_script_end(int result)
     fd = open(UT_TEST_RESULTS, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd >= 0)
     {
-        fdprintf(fd, "%s result=%d frames=%d\n",
-                 ut_devtest_script_name(s_script_index), result, ut_frames);
+        fdprintf(fd, "%s result=%d frames=%d%s\n",
+                 ut_devtest_script_name(s_script_index), result, ut_frames,
+                 s_aborted ? " aborted" : "");
         close(fd);
     }
     s_active = false;
@@ -414,11 +419,19 @@ bool ut_devtest_should_quit(void)
     return s_frames > 0 && ut_frames >= s_frames;
 }
 
-/* The Hold switch is the one input a script cannot fake, so it is the way
- * out of a test that is going nowhere. */
+/* A script owns the game's buttons, so the real ones are the way out: any
+ * press, the Hold switch or the cable going in ends the run and the batch,
+ * and the cable then reaches USB mode as usual. */
 bool ut_devtest_abort(void)
 {
-    return s_active && button_hold();
+    if (s_active && !s_aborted &&
+        (button_hold() || button_status() != BUTTON_NONE ||
+         usb_detect() == USB_INSERTED))
+    {
+        s_aborted = true;
+        ut_log("UNDERTALE: test stopped by the player\n");
+    }
+    return s_aborted;
 }
 
 /* One frame as PPM (P6), the same conversion the host harness writes, so a
@@ -475,9 +488,18 @@ void ut_devtest_shot(const uint16_t *fb, int w, int h)
     ut_log("UNDERTALE: test %s frame %d -> %s\n", s_out, ut_frames, path);
 }
 
+/* The marker goes before the first script runs, so a crash or a reset in
+ * the middle of a batch leaves a player that starts normally. */
+bool ut_devtest_take_queue(void)
+{
+    if (!file_exists(UT_TEST_QUEUE))
+        return false;
+    remove(UT_TEST_QUEUE);
+    s_aborted = false;
+    return true;
+}
+
 void ut_devtest_report(void)
 {
-    if (file_exists(UT_TEST_QUEUE))
-        remove(UT_TEST_QUEUE);
-    ut_log("UNDERTALE: tests finished\n");
+    ut_log("UNDERTALE: tests %s\n", s_aborted ? "stopped" : "finished");
 }

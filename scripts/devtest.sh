@@ -4,15 +4,16 @@
 # player run them by itself, and read the frames back.
 #
 #   scripts/devtest.sh push tests        copy every *.txt as the queue
-#   scripts/devtest.sh run               eject, so the player reboots and runs them
+#   scripts/devtest.sh run               eject; unplug the player and it runs them
 #   scripts/devtest.sh pull [dir]        copy results and frames back (default: .build/devtest)
 #   scripts/devtest.sh status            show the result lines
 #
-# The player runs /Undertale/tests/*.txt at boot, in name order, when
-# /Undertale/tests/queue exists. Each script gets its own engine session and
-# writes frames to /Undertale/tests/out/<name>/ plus a line to
-# /Undertale/tests/results.txt; the queue file is removed when the last
-# script finishes, so the next boot is a normal one.
+# When the cable comes out and /Undertale/tests/queue exists, the player
+# removes the queue file and runs /Undertale/tests/*.txt in name order. Each
+# script gets its own engine session and writes frames to
+# /Undertale/tests/out/<name>/ plus a line to /Undertale/tests/results.txt.
+# Any button, the Hold switch or plugging the cable back in stops the batch.
+# "Tests done: plug in" on the screen means it finished.
 
 set -eu
 
@@ -47,10 +48,10 @@ push)
     need_dev
     mkdir -p "$TESTS"
     rm -rf "$TESTS/out" "$TESTS/results.txt"
-    rm -f "$TESTS"/*.txt
+    rm -f "$TESTS"/*.txt "$TESTS"/._*
     for f in "$dir"/*.txt; do
         [ -e "$f" ] || continue
-        cp "$f" "$TESTS/"
+        cp -X "$f" "$TESTS/"
         echo "  $(basename "$f")"
     done
     : > "$TESTS/queue"
@@ -60,16 +61,15 @@ push)
 run)
     need_dev
     sync
-    echo "ejecting $DEV so the player reboots and runs the queue"
+    echo "ejecting $DEV"
     if ! diskutil eject "$DEV" >/dev/null 2>&1; then
         umount "$DEV" || true
     fi
-    echo "unplug the player now: it reboots, runs the queue on its own, and"
-    echo "the results are on the disk the next time it is plugged in. If it"
-    echo "stays dark, power-cycle it by hand; the queue runs at boot."
-    echo "waiting for it to come back..."
+    echo "unplug the player now: the tests start as the cable comes out."
+    echo "plug it back in when it says \"Tests done: plug in\" (plugging in"
+    echo "earlier stops the batch). Waiting for it..."
     i=0
-    while [ $i -lt 180 ]; do
+    while [ $i -lt 450 ]; do
         if [ -f "$DEV/Undertale/tests/results.txt" ] &&
            [ ! -f "$DEV/Undertale/tests/queue" ]; then
             echo "done: $DEV/Undertale/tests/results.txt"
