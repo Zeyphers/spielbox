@@ -2930,27 +2930,43 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
         } else {
             uint32_t a = alpha;
             uint32_t invA = 255u - a;
+            /* The destination-only blend of one solid colour: with the source
+             * fixed, each channel's result depends only on the destination
+             * channel, so a table per channel replaces the divides. The
+             * firestorm's three screen-sized overlays are most of a frame's
+             * fill pixels, and each pixel was costing six multiplies. */
+            static SWBlendTables bt;
+
+            for (int32_t d = 0; d < 32; d++)
+                bt.lr[d] = (uint16_t) (swDiv255(((src >> 11) & 31) * a +
+                                                (uint32_t) d * invA) << 11);
+            for (int32_t d = 0; d < 64; d++)
+                bt.lg[d] = (uint16_t) (swDiv255(((src >> 5) & 63) * a +
+                                                (uint32_t) d * invA) << 5);
+            for (int32_t d = 0; d < 32; d++)
+                bt.lb[d] = (uint16_t) swDiv255((src & 31) * a +
+                                               (uint32_t) d * invA);
+            if (t->alpha) {
+                for (int32_t d = 0; d < 256; d++) {
+                    int32_t oa = (int32_t) a +
+                                 (int32_t) swDiv255((uint32_t) d * invA);
+                    bt.la[d] = (uint8_t) (oa > 255 ? 255 : oa);
+                }
+            }
             for (int32_t y = y0; y < y1; y++) {
-                int32_t idx = y * t->w + x0;
-                for (int32_t x = x0; x < x1; x++) {
-                    uint16_t d = t->rgb[idx];
-                    int32_t dr = (d >> 11) & 31;
-                    int32_t dg = (d >> 5) & 63;
-                    int32_t db = d & 31;
-                    int32_t sr = (src >> 11) & 31;
-                    int32_t sg = (src >> 5) & 63;
-                    int32_t sb = src & 31;
-                    int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
-                    int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
-                    int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
-                    t->rgb[idx] = swPack(or_, og, ob);
-                    if (t->alpha) {
-                        int32_t da = t->alpha[idx];
-                        int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
-                        if (oa > 255) oa = 255;
-                        t->alpha[idx] = (uint8_t) oa;
-                    }
-                    idx++;
+                uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
+                uint16_t* end = dst + width;
+
+                for (; dst < end; dst++) {
+                    uint16_t d = *dst;
+                    *dst = bt.lr[(d >> 11) & 31] | bt.lg[(d >> 5) & 63] |
+                           bt.lb[d & 31];
+                }
+                if (t->alpha) {
+                    uint8_t* da = t->alpha + (size_t) y * (size_t) t->w + (size_t) x0;
+                    uint8_t* daEnd = da + width;
+
+                    for (; da < daEnd; da++) *da = bt.la[*da];
                 }
             }
         }
