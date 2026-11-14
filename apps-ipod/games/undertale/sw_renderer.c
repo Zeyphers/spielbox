@@ -4613,8 +4613,10 @@ static const uint8_t swMiniFont[95][7] = {
     { 0, 6, 3, 0, 0, 0, 0 }, /* '~' */
 };
 
+/* rowScale stretches the glyph's rows: 1 is the font as drawn, 2 doubles
+ * every row, 1.5 doubles every other one. */
 static void swDrawMiniGlyph(SWRenderer* r, uint16_t ch, float lx, float ly,
-                            uint32_t color, uint8_t alpha) {
+                            float rowScale, uint32_t color, uint8_t alpha) {
     const Matrix4f* m = &r->drawTransform;
     SWTarget* t = swCurrentTarget(r);
     SWColorState cs;
@@ -4625,14 +4627,18 @@ static void swDrawMiniGlyph(SWRenderer* r, uint16_t ch, float lx, float ly,
     swColorStateInit(&cs, color, alpha);
     for (int32_t row = 0; row < 7; row++) {
         uint8_t bits = swMiniFont[ch - 32][row];
-        int32_t y = iy + row;
+        int32_t y0 = iy + (int32_t) ((float) row * rowScale);
+        int32_t y1 = iy + (int32_t) ((float) (row + 1) * rowScale);
 
-        if (bits == 0 || y < r->clipY0 || y >= r->clipY1) continue;
-        for (int32_t col = 0; col < 3; col++) {
-            int32_t x = ix + col;
+        if (bits == 0) continue;
+        for (int32_t y = y0; y < y1; y++) {
+            if (y < r->clipY0 || y >= r->clipY1) continue;
+            for (int32_t col = 0; col < 3; col++) {
+                int32_t x = ix + col;
 
-            if ((bits & (4 >> col)) && x >= r->clipX0 && x < r->clipX1)
-                swBlendTexel(r, t, y * t->w + x, 0xFFFF, 255, &cs);
+                if ((bits & (4 >> col)) && x >= r->clipX0 && x < r->clipX1)
+                    swBlendTexel(r, t, y * t->w + x, 0xFFFF, 255, &cs);
+            }
         }
     }
 }
@@ -4645,9 +4651,12 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
     int32_t fontIndex = renderer->drawFont;
     if (0 > fontIndex || dw->font.count <= (uint32_t) fontIndex) return;
 
+    /* The bubble writer may draw its text taller than the game does, where
+     * the bubble has room (ut_fastpath.c): the mini font's rows stretch. */
     bool mini = false;
     if (r->bubbleCount > 0 && angleDeg == 0.0f && swHalfScale(r) &&
-        xscale == 1.0f && yscale == 1.0f &&
+        xscale == 1.0f &&
+        (yscale == 1.0f || yscale == 1.5f || yscale == 2.0f) &&
         dw->font.fonts[fontIndex].name != nullptr &&
         strcmp(dw->font.fonts[fontIndex].name, "fnt_plain") == 0) {
         for (int32_t i = 0; i < r->bubbleCount; i++) {
@@ -4733,7 +4742,7 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                 bool drew = false;
                 if (mini && ch >= 32 && ch <= 126) {
                     swDrawMiniGlyph(r, ch, x + cursorX * sx,
-                                    y + cursorY * sy, cc1, alphaByte);
+                                    y + cursorY * sy, yscale, cc1, alphaByte);
                     drew = true;
                 } else if (glyph->sourceWidth != 0 && glyph->sourceHeight != 0) {
                     SWTexture* tex;
