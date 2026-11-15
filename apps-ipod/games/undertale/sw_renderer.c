@@ -2394,48 +2394,60 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                 return;
             }
 
-            /* The same where the page is masked: one bit a texel, so a whole
-             * mask byte copies eight of them, which is most of a page. */
+            /* The same where the page is masked: a row is read 24 mask bits
+             * at a time, from any bit offset, so a glyph's short rows cost a
+             * word or two rather than a test a texel. An empty window is
+             * skipped, runs of set bits are copied, and consecutive full
+             * windows are copied as one run. */
             for (int32_t y = iy0; y < iy1; y++) {
                 int32_t srcBase = (v0 + (y - iy0)) * texW + u0;
                 const uint16_t* src = srcRgb + srcBase;
                 uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
                 uint8_t* dstA = dstAlpha ? dstAlpha + (size_t) y * dstW + ix0
                                          : NULL;
-                int32_t i = 0;
-                int32_t head = (8 - (srcBase & 7)) & 7;
+                int32_t run = -1;
+                int32_t n;
 
-                if (head > w) head = w;
-                for (; i < head; i++) {
+                for (int32_t i = 0; i < w; i += n) {
                     int32_t idx = srcBase + i;
+                    int32_t sh = idx & 7;
+                    const uint8_t* mp = mask + (idx >> 3);
+                    int32_t bytes;
+                    uint32_t bits, full;
 
-                    if (mask[idx >> 3] & (1u << (idx & 7))) {
-                        dst[i] = src[i];
-                        if (dstA) dstA[i] = 255;
+                    n = w - i < 24 ? w - i : 24;
+                    bytes = (sh + n + 7) >> 3;
+                    bits = mp[0];
+                    if (bytes > 1) bits |= (uint32_t) mp[1] << 8;
+                    if (bytes > 2) bits |= (uint32_t) mp[2] << 16;
+                    if (bytes > 3) bits |= (uint32_t) mp[3] << 24;
+                    full = (1u << n) - 1u;
+                    bits = (bits >> sh) & full;
+                    if (bits == full) {
+                        if (run < 0) run = i;
+                        continue;
+                    }
+                    if (run >= 0) {
+                        memcpy(dst + run, src + run,
+                               (size_t) (i - run) * sizeof(uint16_t));
+                        if (dstA) memset(dstA + run, 255, (size_t) (i - run));
+                        run = -1;
+                    }
+                    while (bits != 0) {
+                        int32_t k = __builtin_ctz(bits);
+                        int32_t len = __builtin_ctz(~(bits >> k));
+                        uint16_t* d = dst + i + k;
+                        const uint16_t* sp = src + i + k;
+
+                        for (int32_t j = 0; j < len; j++) d[j] = sp[j];
+                        if (dstA) memset(dstA + i + k, 255, (size_t) len);
+                        bits &= ~(((1u << len) - 1u) << k);
                     }
                 }
-                for (; i + 8 <= w; i += 8) {
-                    uint32_t m = mask[(srcBase + i) >> 3];
-
-                    if (m == 0xFF) {
-                        memcpy(dst + i, src + i, 8 * sizeof(uint16_t));
-                        if (dstA) memset(dstA + i, 255, 8);
-                    } else if (m != 0) {
-                        for (int32_t k = 0; k < 8; k++) {
-                            if (m & (1u << k)) {
-                                dst[i + k] = src[i + k];
-                                if (dstA) dstA[i + k] = 255;
-                            }
-                        }
-                    }
-                }
-                for (; i < w; i++) {
-                    int32_t idx = srcBase + i;
-
-                    if (mask[idx >> 3] & (1u << (idx & 7))) {
-                        dst[i] = src[i];
-                        if (dstA) dstA[i] = 255;
-                    }
+                if (run >= 0) {
+                    memcpy(dst + run, src + run,
+                           (size_t) (w - run) * sizeof(uint16_t));
+                    if (dstA) memset(dstA + run, 255, (size_t) (w - run));
                 }
             }
             return;
