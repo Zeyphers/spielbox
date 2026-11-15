@@ -181,6 +181,64 @@ static inline GMLReal clampFloat(GMLReal f) {
     return ((GMLReal) ((int64_t) (f * 1000000.0))) / 1000000.0;
 }
 
+/* Comparisons of a real with zero and with another real, from the float's
+ * bits on the player, where each float compare is a library call. Each
+ * gives the C comparison's answer for every float: NaN compares false,
+ * and -0 equals +0. */
+#ifdef USE_FLOAT_REALS
+static inline uint32_t realBits(GMLReal v) {
+    union { float f; uint32_t u; } b = { v };
+    return b.u;
+}
+
+/* v != 0 */
+static inline bool realNonzero(GMLReal v) {
+    return (realBits(v) & 0x7FFFFFFFu) != 0;
+}
+
+/* v > 0 */
+static inline bool realPositive(GMLReal v) {
+    uint32_t u = realBits(v);
+    return u != 0 && u <= 0x7F800000u;
+}
+
+/* v < 0 */
+static inline bool realNegative(GMLReal v) {
+    uint32_t u = realBits(v);
+    return u > 0x80000000u && u <= 0xFF800000u;
+}
+
+/* a < b: the bits mapped to integers in the floats' order. */
+static inline bool realLess(GMLReal a, GMLReal b) {
+    uint32_t ua = realBits(a), ub = realBits(b);
+    int32_t ka, kb;
+
+    if ((ua & 0x7FFFFFFFu) > 0x7F800000u || (ub & 0x7FFFFFFFu) > 0x7F800000u)
+        return false;
+    ka = (ua >> 31) ? -(int32_t) (ua & 0x7FFFFFFFu) : (int32_t) ua;
+    kb = (ub >> 31) ? -(int32_t) (ub & 0x7FFFFFFFu) : (int32_t) ub;
+    return ka < kb;
+}
+
+/* a <= b */
+static inline bool realLessOrEqual(GMLReal a, GMLReal b) {
+    uint32_t ua = realBits(a), ub = realBits(b);
+    int32_t ka, kb;
+
+    if ((ua & 0x7FFFFFFFu) > 0x7F800000u || (ub & 0x7FFFFFFFu) > 0x7F800000u)
+        return false;
+    ka = (ua >> 31) ? -(int32_t) (ua & 0x7FFFFFFFu) : (int32_t) ua;
+    kb = (ub >> 31) ? -(int32_t) (ub & 0x7FFFFFFFu) : (int32_t) ub;
+    return ka <= kb;
+}
+#else
+static inline bool realNonzero(GMLReal v) { return v != 0.0; }
+static inline bool realPositive(GMLReal v) { return v > 0.0; }
+static inline bool realNegative(GMLReal v) { return v < 0.0; }
+static inline bool realLess(GMLReal a, GMLReal b) { return a < b; }
+static inline bool realLessOrEqual(GMLReal a, GMLReal b) { return a <= b; }
+#endif
+
 #define BGR_B(c) (((c) >> 16) & 0xFF)
 #define BGR_G(c) (((c) >>  8) & 0xFF)
 #define BGR_R(c) (((c) >>  0) & 0xFF)
