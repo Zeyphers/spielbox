@@ -78,6 +78,15 @@ typedef struct {
     uint8_t la[256];
 } SWBlendTables;
 
+/* One solid fill's red and green curves as one table, indexed by a pixel's
+ * top eleven bits, and its blue curve in bytes (blue never exceeds 31). */
+typedef struct {
+    uint16_t rg[2048];
+    uint8_t b[32];
+} SWFillLut;
+
+typedef uint32_t __attribute__((may_alias)) SWWord;
+
 typedef struct {
     SWTexture crop[SW_PAGE_CROPS];
     bool failed;
@@ -222,6 +231,7 @@ typedef struct SWRenderer {
     SWTarget* fillTarget;
     int32_t fillX0, fillY0, fillX1, fillY1;
     SWBlendTables fillTables;
+    SWFillLut fillLut;
     int32_t axisFastX, axisFastY;
     int32_t axisScaleXFix, axisScaleYFix;
     int32_t axisScaleTxFix, axisScaleTyFix;
@@ -583,10 +593,74 @@ static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
     }
 }
 
+/* swApplyFillTables for a large fill on a target without alpha: two table
+ * reads a pixel instead of three. The masks and table bases are hidden from
+ * the compiler so each stays in a register: as constants, each index costs
+ * an extra shift or add on the ARM926 (seven instructions a pixel, not
+ * nine). */
+static void swApplyFillLut(SWTarget* t, int32_t x0, int32_t y0,
+                           int32_t x1, int32_t y1, SWFillLut* l,
+                           const SWBlendTables* bt)
+{
+    uint32_t m11 = 0xFFEu, m5 = 31u;
+    const uint8_t* rg;
+    const uint8_t* b;
+
+    for (int32_t i = 0; i < 2048; i += 64) {
+        uint16_t red = bt->lr[i >> 6];
+
+        for (int32_t g = 0; g < 64; g++)
+            l->rg[i + g] = red | bt->lg[g];
+    }
+    for (int32_t i = 0; i < 32; i++)
+        l->b[i] = (uint8_t) bt->lb[i];
+    rg = (const uint8_t*) l->rg;
+    b = l->b;
+    __asm__("" : "+r"(m11), "+r"(m5), "+r"(rg), "+r"(b));
+
+#define SW_LUT_PX(d, sr, sb) \
+    ((uint32_t) *(const uint16_t*) (rg + (((d) >> (sr)) & m11)) | \
+     b[((d) >> (sb)) & m5])
+    for (int32_t y = y0; y < y1; y++) {
+        uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
+        int32_t n = x1 - x0;
+        SWWord* w;
+
+        if (((uintptr_t) dst & 2u) != 0 && n > 0) {
+            uint32_t d = *dst;
+
+            *dst++ = (uint16_t) SW_LUT_PX(d, 4, 0);
+            n--;
+        }
+        w = (SWWord*) dst;
+        for (; n >= 4; n -= 4, w += 2) {
+            uint32_t p = w[0], q = w[1];
+
+            w[0] = SW_LUT_PX(p, 4, 0) | SW_LUT_PX(p, 20, 16) << 16;
+            w[1] = SW_LUT_PX(q, 4, 0) | SW_LUT_PX(q, 20, 16) << 16;
+        }
+        dst = (uint16_t*) w;
+        for (; n > 0; n--, dst++) {
+            uint32_t d = *dst;
+
+            *dst = (uint16_t) SW_LUT_PX(d, 4, 0);
+        }
+    }
+#undef SW_LUT_PX
+}
+
 static void swFlushFill(SWRenderer* r) {
+    SWTarget* t = r->fillTarget;
+
     if (!r->fillPending) return;
     r->fillPending = false;
-    swApplyFillTables(r->fillTarget, r->fillX0, r->fillY0, r->fillX1,
+    /* The combined table costs about as much to build as 800 pixels save. */
+    if (!t->alpha && (r->fillX1 - r->fillX0) * (r->fillY1 - r->fillY0) >= 4096) {
+        swApplyFillLut(t, r->fillX0, r->fillY0, r->fillX1, r->fillY1,
+                       &r->fillLut, &r->fillTables);
+        return;
+    }
+    swApplyFillTables(t, r->fillX0, r->fillY0, r->fillX1,
                       r->fillY1, &r->fillTables);
 }
 
