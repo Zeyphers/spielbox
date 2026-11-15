@@ -385,6 +385,108 @@ static inline bool swFloatIsInt(float v, int32_t* out) {
     return true;
 }
 
+/* 32.32 fixed point that holds a float's value exactly. A float sum is the
+ * exact sum rounded to 24 bits, nearest-even, so the sprite route below can
+ * repeat the float code's sums here and match it to the bit. */
+#define SW_Q32_ONE ((int64_t) 1 << 32)
+#define SW_Q32_HALF ((int64_t) 1 << 31)
+
+/* v * 2^shift, when that is below 2^15 and a whole number of 2^-32. The
+ * Q32 helpers work in 32-bit halves: 64-bit shifts by a variable amount are
+ * long instruction sequences on the ARM926. */
+static inline bool swFloatToQ32(float v, int32_t shift, int64_t* out)
+{
+    uint32_t bits = swFloatBits(v);
+    uint32_t exp = (bits >> 23) & 0xffu;
+    uint32_t mant = (bits & 0x7fffffu) | 0x800000u;
+    uint32_t hi = 0, lo;
+    uint64_t q;
+    int32_t s;
+
+    if (exp == 0) {
+        *out = 0;
+        return (bits & 0x7fffffu) == 0;
+    }
+    s = (int32_t) exp - 127 + shift + 9;
+    if (s >= 0) {
+        if (s > 23) return false;
+        if (s) hi = mant >> (32 - s);
+        lo = mant << s;
+    } else {
+        if (s < -23 || (mant & ((1u << -s) - 1u)) != 0) return false;
+        lo = mant >> -s;
+    }
+    q = ((uint64_t) hi << 32) | lo;
+    *out = (bits >> 31) ? -(int64_t) q : (int64_t) q;
+    return true;
+}
+
+/* a rounded to 24 significant bits, nearest-even. */
+static uint64_t swQ32RoundMag(uint64_t a)
+{
+    uint32_t hi = (uint32_t) (a >> 32), lo = (uint32_t) a;
+    uint32_t unit, half, rem;
+    int32_t drop;
+
+    if (hi) {
+        drop = 31 - __builtin_clz(hi) + 9;
+        if (drop >= 32) {
+            drop -= 32;
+            unit = 1u << drop;
+            rem = hi & (unit - 1u);
+            if (rem == 0 && lo == 0) return a;
+            hi -= rem;
+            if (drop == 0) {
+                if (lo > 0x80000000u || (lo == 0x80000000u && (hi & 1u)))
+                    hi++;
+            } else {
+                half = unit >> 1;
+                if (rem > half || (rem == half && (lo != 0 || (hi & unit))))
+                    hi += unit;
+            }
+            return (uint64_t) hi << 32;
+        }
+    } else {
+        if (lo == 0) return 0;
+        drop = 31 - __builtin_clz(lo) - 23;
+        if (drop <= 0) return a;
+    }
+    unit = 1u << drop;
+    rem = lo & (unit - 1u);
+    if (rem == 0) return a;
+    lo -= rem;
+    half = unit >> 1;
+    if (rem > half || (rem == half && (lo & unit))) {
+        lo += unit;
+        if (lo == 0) hi++;
+    }
+    return ((uint64_t) hi << 32) | lo;
+}
+
+/* The float nearest v. Sums below 2^16 stay whole numbers of 2^-32. */
+static inline int64_t swQ32Round(int64_t v)
+{
+    return v < 0 ? -(int64_t) swQ32RoundMag((uint64_t) -v)
+                 : (int64_t) swQ32RoundMag((uint64_t) v);
+}
+
+/* (int32_t)(f * 65536.0f + (f >= 0.0f ? 0.5f : -0.5f)) for the float f that
+ * holds v. |v| must be below 2^15. */
+static inline int32_t swQ32ToFix16(int64_t v)
+{
+    uint64_t a = (uint64_t) (v < 0 ? -v : v) * 65536u + (uint64_t) SW_Q32_HALF;
+
+    a = swQ32RoundMag(a) >> 32;
+    return v < 0 ? -(int32_t) a : (int32_t) a;
+}
+
+/* (int32_t) ceilf(f - 0.5f) for the float f that holds v. */
+static inline int32_t swQ32CeilHalf(int64_t v)
+{
+    v = swQ32Round(v - SW_Q32_HALF);
+    return (int32_t) ((v + (SW_Q32_ONE - 1)) >> 32);
+}
+
 static SWRenderer* swRenderer(Renderer* renderer) {
     return (SWRenderer*) renderer;
 }
@@ -2545,6 +2647,219 @@ static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
     return true;
 }
 
+/* Whether a source extent and its screen extent are an integer multiple or
+ * divisor of each other, and the source step per screen pixel if so. */
+static bool swAxisIntStep(float d, float dScreen, float* step)
+{
+    float ratio = dScreen / d;
+    int32_t k;
+
+    if (!swFloatNearInt(ratio, &k) &&
+        (ratio == 0.0f || !swFloatNearInt(1.0f / ratio, &k)))
+        return false;
+    *step = d / dScreen;
+    return true;
+}
+
+/* The exponent of a power-of-two float within 2^-8..2^8, else false. */
+static inline bool swFloatPow2(float v, int32_t* e)
+{
+    uint32_t bits = swFloatBits(v);
+    int32_t x = (int32_t) ((bits >> 23) & 0xffu) - 127;
+
+    if ((bits & 0x7fffffu) != 0 || x < -8 || x > 8) return false;
+    *e = x;
+    return true;
+}
+
+/* *out = c + a * f as float code computes it, for a and c that hold floats
+ * and |c| below 2^15. A compiler may or may not fuse that into one rounding
+ * (the player's soft float does not, the host's does), so the answer is
+ * given only when both agree; false otherwise, or when the sum is not a
+ * whole number of 2^-32 or reaches 2^15. */
+static bool swQ32MulAdd(int64_t c, int64_t a, float f, int64_t* out)
+{
+    uint32_t bits = swFloatBits(f);
+    uint32_t exp = (bits >> 23) & 0xffu;
+    uint64_t mag = a < 0 ? (uint64_t) -a : (uint64_t) a;
+    uint64_t p, pr, cm = c < 0 ? (uint64_t) -c : (uint64_t) c;
+    bool neg = (a < 0) != (bits >> 31);
+    int64_t s1, s2, x;
+    int32_t sh = 0, k;
+
+    if (exp == 0xffu || (exp == 0 && (bits & 0x7fffffu) != 0)) return false;
+    if (mag == 0 || exp == 0) {
+        *out = c;
+        return true;
+    }
+    if (mag >> 24) {
+        uint32_t hi = (uint32_t) (mag >> 32);
+
+        sh = (hi ? 63 - __builtin_clz(hi)
+                 : 31 - __builtin_clz((uint32_t) mag)) - 23;
+        mag >>= sh;
+    }
+    /* The product is p * 2^k in units of 2^-32. */
+    p = (uint64_t) (uint32_t) mag * ((bits & 0x7fffffu) | 0x800000u);
+    pr = swQ32RoundMag(p);
+    k = sh + (int32_t) exp - 127 - 23;
+    if (k >= 0) {
+        if (k > 15 || (pr << k) >> 47) return false;
+        x = (int64_t) (pr << k);
+    } else {
+        if (k < -48 || (pr & (((uint64_t) 1 << -k) - 1u)) != 0) return false;
+        x = (int64_t) (pr >> -k);
+    }
+    s1 = swQ32Round(c + (neg ? -x : x));
+    if (pr != p) {
+        if (k >= 0) {
+            x = (int64_t) (p << k);
+            s2 = swQ32Round(c + (neg ? -x : x));
+        } else {
+            if (-k > 61 || (cm >> (61 + k)) != 0) return false;
+            s2 = swQ32Round((int64_t) (cm << -k) * (c < 0 ? -1 : 1) +
+                            (neg ? -(int64_t) p : (int64_t) p));
+            if ((s2 & (((int64_t) 1 << -k) - 1)) != 0) return false;
+            s2 >>= -k;
+        }
+        if (s1 != s2) return false;
+    }
+    if (s1 <= -(SW_Q32_ONE << 15) || s1 >= (SW_Q32_ONE << 15)) return false;
+    *out = s1;
+    return true;
+}
+
+/* *out = c + a * 2^e, rounded to a float, below 2^15. */
+static inline bool swQ32AddPow2(int64_t c, int64_t a, int32_t e, bool neg,
+                                int64_t* out)
+{
+    if (e > 0) {
+        a <<= e;
+    } else if (e < 0) {
+        if (((uint32_t) a & ((1u << -e) - 1u)) != 0) return false;
+        a >>= -e;
+    }
+    a = swQ32Round(c + (neg ? -a : a));
+    if (a <= -(SW_Q32_ONE << 15) || a >= (SW_Q32_ONE << 15)) return false;
+    *out = a;
+    return true;
+}
+
+/* One axis's swAxisIntStep answer, in the forms the route uses. */
+typedef struct {
+    int32_t d;
+    int64_t dScreen;
+    bool ok, pow2, neg;
+    int32_t exp;
+    float stepF;
+    int32_t step;
+} SWAxisStep;
+
+static const SWAxisStep* swAxisStepLookup(SWAxisStep* cache, int32_t d,
+                                          int64_t dScreen)
+{
+    uint32_t h = (uint32_t) dScreen ^ (uint32_t) (dScreen >> 32) ^
+                 (uint32_t) d;
+    SWAxisStep* e = &cache[(h ^ (h >> 8) ^ (h >> 16)) & 7u];
+    float stepF;
+
+    if (e->d == d && e->dScreen == dScreen) return e;
+    e->d = d;
+    e->dScreen = dScreen;
+    e->ok = swAxisIntStep((float) d,
+                          (float) dScreen * (1.0f / 4294967296.0f), &stepF);
+    if (e->ok) {
+        e->stepF = stepF;
+        e->pow2 = swFloatPow2(swAbsf(stepF), &e->exp);
+        e->neg = stepF < 0.0f;
+        e->step = (int32_t) (stepF * 65536.0f + (stepF >= 0.0f ? 0.5f : -0.5f));
+    }
+    return e;
+}
+
+#define SW_AXIS_INEXACT (-1)
+
+/* swDrawTextureQuadAxisFastInt for integer texels under a power-of-two
+ * axis scale, in 32.32 fixed point instead of software float: each float
+ * sum and product there is the exact one here, rounded as a float would
+ * round it. SW_AXIS_INEXACT hands a draw that fixed point cannot hold back
+ * to the float code; otherwise it returns what that function would. */
+static int swDrawTextureQuadAxisFixed(SWRenderer* r, const SWTexture* tex,
+                                      int32_t iu0, int32_t iv0, int32_t iu1,
+                                      int32_t iv1, float x0, float y0,
+                                      float x1, float y3, uint32_t color,
+                                      uint8_t alpha)
+{
+    /* An axis's step depends only on its two extents, and the bullets of a
+     * storm cycle through a few of them as their positions round. */
+    static SWAxisStep uSteps[8], vSteps[8];
+    const SWAxisStep* us;
+    const SWAxisStep* vs;
+    const float* m = r->drawTransform.m;
+    SWTarget* t = swCurrentTarget(r);
+    int32_t du = iu1 - iu0, dv = iv1 - iv0;
+    int32_t ex, ey;
+    int64_t tx, ty, p0x, p1x, p0y, p3y, dx, dy, a, b;
+    int32_t ix0, iy0, ix1, iy1, ix0c, iy0c, ix1c, iy1c;
+    int32_t uStart, vStart;
+
+    if (!t || !t->rgb) return false;
+    if (du == 0 || dv == 0) return false;
+    if ((uint32_t) (iu0 + 32768) >= 65536u ||
+        (uint32_t) (iv0 + 32768) >= 65536u ||
+        ((swFloatBits(m[1]) | swFloatBits(m[4])) & 0x7fffffffu) != 0 ||
+        !swFloatPow2(m[0], &ex) || !swFloatPow2(m[5], &ey) ||
+        !swFloatToQ32(m[12], 0, &tx) || !swFloatToQ32(m[13], 0, &ty) ||
+        !swFloatToQ32(x0, ex, &p0x) || !swFloatToQ32(x1, ex, &p1x) ||
+        !swFloatToQ32(y0, ey, &p0y) || !swFloatToQ32(y3, ey, &p3y))
+        return SW_AXIS_INEXACT;
+    if (tx != 0) {
+        p0x = swQ32Round(p0x + tx);
+        p1x = swQ32Round(p1x + tx);
+    }
+    if (ty != 0) {
+        p0y = swQ32Round(p0y + ty);
+        p3y = swQ32Round(p3y + ty);
+    }
+    dx = swQ32Round(p1x - p0x);
+    dy = swQ32Round(p3y - p0y);
+    if (dx == 0 || dy == 0) return false;
+
+    us = swAxisStepLookup(uSteps, du, dx);
+    vs = swAxisStepLookup(vSteps, dv, dy);
+    if (!us->ok || !vs->ok) return false;
+
+    ix0 = swQ32CeilHalf(p0x < p1x ? p0x : p1x);
+    ix1 = swQ32CeilHalf(p0x > p1x ? p0x : p1x);
+    iy0 = swQ32CeilHalf(p0y < p3y ? p0y : p3y);
+    iy1 = swQ32CeilHalf(p0y > p3y ? p0y : p3y);
+
+    ix0c = ix0 < r->clipX0 ? r->clipX0 : ix0;
+    iy0c = iy0 < r->clipY0 ? r->clipY0 : iy0;
+    ix1c = ix1 > r->clipX1 ? r->clipX1 : ix1;
+    iy1c = iy1 > r->clipY1 ? r->clipY1 : iy1;
+    if (ix1c <= ix0c || iy1c <= iy0c) return true;
+
+    /* u0 + ((float) ix0c + 0.5f - p0x) * uStepF, and the same for v. */
+    a = swQ32Round((int64_t) ix0c * SW_Q32_ONE + SW_Q32_HALF - p0x);
+    b = swQ32Round((int64_t) iy0c * SW_Q32_ONE + SW_Q32_HALF - p0y);
+    if (!(us->pow2 ? swQ32AddPow2((int64_t) iu0 * SW_Q32_ONE, a, us->exp,
+                                  us->neg, &a)
+                   : swQ32MulAdd((int64_t) iu0 * SW_Q32_ONE, a, us->stepF,
+                                 &a)) ||
+        !(vs->pow2 ? swQ32AddPow2((int64_t) iv0 * SW_Q32_ONE, b, vs->exp,
+                                  vs->neg, &b)
+                   : swQ32MulAdd((int64_t) iv0 * SW_Q32_ONE, b, vs->stepF,
+                                 &b)))
+        return SW_AXIS_INEXACT;
+    uStart = swQ32ToFix16(a);
+    vStart = swQ32ToFix16(b);
+
+    return swDrawTextureQuadAxisFastBlit(r, t, tex, ix0c, ix1c, iy0c, iy1c,
+                                          uStart, us->step, vStart, vs->step,
+                                          color, alpha);
+}
+
 /* Axis-aligned sprites drawn at an integer scale: the source rect is an
  * integer multiple or divisor of the destination (2x, 3x, 1/2). The sampling
  * setup is the generic axis path's, so the pixels are identical; only the
@@ -2557,10 +2872,9 @@ static bool swDrawTextureQuadAxisFastInt(SWRenderer* r, const SWTexture* tex,
 {
     SWTarget* t = swCurrentTarget(r);
     float p0x, p0y, p1x, p1y, p3x, p3y;
-    float dx, dy, du, dv, ratio;
+    float dx, dy, du, dv;
     float minX, maxX, minY, maxY;
     float uStepF, vStepF, uStartF, vStartF;
-    int32_t k;
     int32_t ix0, iy0, ix1, iy1;
     int32_t ix0c, iy0c, ix1c, iy1c;
     int32_t uStep, vStep, uStart, vStart;
@@ -2594,18 +2908,8 @@ static bool swDrawTextureQuadAxisFastInt(SWRenderer* r, const SWTexture* tex,
             keyDv = bDv;
             keyDx = bDx;
             keyDy = bDy;
-            keyOk = false;
-            ratio = dx / du;
-            if (swFloatNearInt(ratio, &k) ||
-                (ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k))) {
-                ratio = dy / dv;
-                if (swFloatNearInt(ratio, &k) ||
-                    (ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k))) {
-                    keyOk = true;
-                    keyUStep = du / dx;
-                    keyVStep = dv / dy;
-                }
-            }
+            keyOk = swAxisIntStep(du, dx, &keyUStep) &&
+                    swAxisIntStep(dv, dy, &keyVStep);
         }
         if (!keyOk) return false;
         uStepF = keyUStep;
@@ -2640,6 +2944,24 @@ static bool swDrawTextureQuadAxisFastInt(SWRenderer* r, const SWTexture* tex,
                                           color, alpha);
 }
 
+/* swDrawTextureQuadAxisFastInt for integer texels: fixed point where that
+ * is exact, the float code where it is not. */
+static bool swDrawTextureQuadAxisIntTexels(SWRenderer* r, const SWTexture* tex,
+                                           int32_t iu0, int32_t iv0,
+                                           int32_t iu1, int32_t iv1,
+                                           float x0, float y0, float x1,
+                                           float y3, uint32_t color,
+                                           uint8_t alpha)
+{
+    int res = swDrawTextureQuadAxisFixed(r, tex, iu0, iv0, iu1, iv1,
+                                         x0, y0, x1, y3, color, alpha);
+
+    if (res != SW_AXIS_INEXACT) return res != 0;
+    return swDrawTextureQuadAxisFastInt(r, tex, (float) iu0, (float) iv0,
+                                        (float) iu1, (float) iv1,
+                                        x0, y0, x1, y3, color, alpha);
+}
+
 static bool swDrawTextureQuadAxisFastUnit(SWRenderer* r, SWTarget* t,
                                            const SWTexture* tex,
                                            int32_t iu0, int32_t iv0,
@@ -2659,11 +2981,10 @@ static bool swDrawTextureQuadAxisFastUnit(SWRenderer* r, SWTarget* t,
 
     if (dx == 0 || dy == 0) return false;
     if ((dx != du && dx != -du) || (dy != dv && dy != -dv))
-        return swDrawTextureQuadAxisFastInt(r, tex, (float) iu0,
-                                            (float) iv0, (float) iu1,
-                                            (float) iv1, (float) ix0,
-                                            (float) iy0, (float) ix1,
-                                            (float) iy1, color, alpha);
+        return swDrawTextureQuadAxisIntTexels(r, tex, iu0, iv0, iu1, iv1,
+                                              (float) ix0, (float) iy0,
+                                              (float) ix1, (float) iy1,
+                                              color, alpha);
 
     minX = ix0 < ix1 ? ix0 : ix1;
     maxX = ix0 > ix1 ? ix0 : ix1;
@@ -2785,14 +3106,28 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
             return false;
         }
 #endif
-        if (r->axisAligned &&
-            swDrawTextureQuadAxisFastInt(r, tex,
-                                         u0 - (float) tex->cropX,
-                                         v0 - (float) tex->cropY,
-                                         u1 - (float) tex->cropX,
-                                         v1 - (float) tex->cropY,
-                                         x0, y0, x1, y3, color, alpha))
-            return true;
+        if (r->axisAligned) {
+            bool done;
+
+            if (swFloatIsInt(u0, &iu0) && swFloatIsInt(v0, &iv0) &&
+                swFloatIsInt(u1, &iu1) && swFloatIsInt(v1, &iv1))
+                done = swDrawTextureQuadAxisIntTexels(r, tex,
+                                                      iu0 - tex->cropX,
+                                                      iv0 - tex->cropY,
+                                                      iu1 - tex->cropX,
+                                                      iv1 - tex->cropY,
+                                                      x0, y0, x1, y3,
+                                                      color, alpha);
+            else
+                done = swDrawTextureQuadAxisFastInt(r, tex,
+                                                    u0 - (float) tex->cropX,
+                                                    v0 - (float) tex->cropY,
+                                                    u1 - (float) tex->cropX,
+                                                    v1 - (float) tex->cropY,
+                                                    x0, y0, x1, y3,
+                                                    color, alpha);
+            if (done) return true;
+        }
         r->stats.fast_miss[SW_FAST_MISS_TRANSFORM]++;
         return false;
     }
@@ -2810,12 +3145,11 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
         !swFloatIsInt(x1, &ix1) || !swFloatIsInt(y3, &iy1))
     {
         /* A fractional position still has an integer scale. */
-        if (swDrawTextureQuadAxisFastInt(r, tex,
-                                         u0 - (float) tex->cropX,
-                                         v0 - (float) tex->cropY,
-                                         u1 - (float) tex->cropX,
-                                         v1 - (float) tex->cropY,
-                                         x0, y0, x1, y3, color, alpha))
+        if (swDrawTextureQuadAxisIntTexels(r, tex, iu0 - tex->cropX,
+                                           iv0 - tex->cropY,
+                                           iu1 - tex->cropX,
+                                           iv1 - tex->cropY,
+                                           x0, y0, x1, y3, color, alpha))
             return true;
         r->stats.fast_miss[SW_FAST_MISS_SCALE]++;
         return false;
@@ -2832,9 +3166,8 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
                                              ix0, iy0, ix1, iy1,
                                              color, alpha))
             return true;
-        if (swDrawTextureQuadAxisFastInt(r, tex, (float) iu0, (float) iv0,
-                                         (float) iu1, (float) iv1,
-                                         x0, y0, x1, y3, color, alpha))
+        if (swDrawTextureQuadAxisIntTexels(r, tex, iu0, iv0, iu1, iv1,
+                                           x0, y0, x1, y3, color, alpha))
             return true;
         r->stats.fast_miss[SW_FAST_MISS_SCALE]++;
         return false;
