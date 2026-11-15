@@ -26,14 +26,19 @@
   whole numbers would remove four software multiplies per box.
 - [x] **The firestorm overlay fills**: three stacked full-screen fills are
   now one pass (about 35 ms to 1 ms per drawn frame at the storm's peak).
-- [ ] **Bullet sprites cost about 140 us each** on a drawn frame at the
-  firestorm's peak (some 370 bullets, 53 ms a drawn frame), far more than
-  their pixels: most of it is per-sprite setup. Profile swDrawSprite's path
-  for software-float work (transforms, bounds) and do it in fixed point.
-- [ ] **Game logic for 370 bullets is 23 ms a frame**, which alone leaves
-  the storm at about 10 of 30 frames drawn: motion 13 us a bullet, the fire
-  step 12, outside-room checks, the end step and alarms. Per-instance
-  dispatch overhead is the next thing to measure.
+- [ ] **Bullet sprites cost about 135 us each** at the firestorm's peak (was
+  160: floorf now works on the float's bits, and the scale check is kept).
+  Timed per sprite on the player: about 32 us routing to the pixel loop
+  (three matrix transforms, four ceilf and the fixed-point conversions,
+  all software float), 8 us of corner maths, about 55 us of pixels for
+  some 350 pixels, and about 30 us that is really the merged darkening
+  fill, applied by the first sprite drawn after it. Doing the axis route in
+  fixed point is the next step; it has to stay bit-identical.
+- [ ] **Game logic for 370 bullets is 21-23 ms a frame**, and it is now
+  what holds the storm's peak at about 9 of 30 frames drawn: cheaper
+  sprites alone did not raise that count. Motion is about 13 us a bullet,
+  the fire step 12, then the outside-room checks, the end step and alarms.
+  Per-instance dispatch overhead is the next thing to measure.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
