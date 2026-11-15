@@ -1159,7 +1159,7 @@ static bool bul_native(VMContext *ctx, RValue *result)
     if (global == NULL || ctx->currentInstance == NULL ||
         ctx->runner == NULL || s_pj_destroy == NULL)
         return false;
-    if (RValue_toReal(Instance_getSelfVar(global, s_bul_turntimer)) < 0.0)
+    if (realNegative(RValue_toReal(Instance_getSelfVar(global, s_bul_turntimer))))
     {
         RValue r = s_pj_destroy(ctx, NULL, 0);
         RValue_free(&r);
@@ -1271,7 +1271,7 @@ static bool fire_may_hit(VMContext *ctx, Instance *self)
     for (int32_t i = 0; i < n; i++)
     {
         Instance *h = bucket[i];
-        GMLReal rHeart, dx, dy;
+        GMLReal rHeart, dx, dy, reach;
 
         if (h == NULL || !h->active || h == self)
             continue;
@@ -1281,7 +1281,8 @@ static bool fire_may_hit(VMContext *ctx, Instance *self)
          * negative difference. */
         dx = fp_abs(self->x - h->x);
         dy = fp_abs(self->y - h->y);
-        if (dx <= rSelf + rHeart && dy <= rSelf + rHeart)
+        reach = rSelf + rHeart;
+        if (realLessOrEqual(dx, reach) && realLessOrEqual(dy, reach))
             return true;
     }
     return false;
@@ -1353,7 +1354,7 @@ static bool fire_native(VMContext *ctx, RValue *result)
      * sees the new value. A zero decrement leaves the value alone, so the
      * read, the trig in the setter and the write are all skipped. */
     negaspeed = vap_self(self, s_fire_negaspeed);
-    if (negaspeed != 0.0)
+    if (realNonzero(negaspeed))
     {
         RValue cur = VMBuiltins_getVariable(ctx, self,
                                             (int16_t) s_fire_speed, "speed", -1);

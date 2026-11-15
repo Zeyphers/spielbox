@@ -521,6 +521,7 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
          * as Runner_executeEvent does; the tables are fixed after startup,
          * so a run of instances of one object shares one lookup. */
         int32_t lastObject = INT32_MIN, lastCodeId = -1, lastOwner = -1;
+        bool lastNative = false;
         /* Consecutive instances whose Step the fast path runs natively share
          * one VM setup; each still gets the event state, its blocked check
          * and its own call, as Runner_executeResolvedEvent gives it. */
@@ -545,10 +546,11 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
             if (inst->objectIndex != lastObject) {
                 lastObject = inst->objectIndex;
                 lastCodeId = ResolvedEventTable_lookup(&runner->eventTable, lastObject, slot, &lastOwner);
+                lastNative = ut_fastpath_is_native_step(lastCodeId);
             }
             if (0 > lastCodeId) continue;
 #ifndef ENABLE_VM_TRACING
-            if (ut_fastpath_is_native_step(lastCodeId)) {
+            if (lastNative) {
                 if (isEventBlockedByPendingRoom(runner, inst, eventType) || runner->shouldExit)
                     continue;
                 if (inRun && run.codeIndex != lastCodeId) END_NATIVE_RUN();
@@ -3967,7 +3969,7 @@ void Runner_step(Runner* runner) {
         } else {
             inst->imageIndex += inst->imageSpeed;
         }
-        float frameCount = (float) sprite->textureCount;
+        float frameCount = realFromCount(sprite->textureCount);
         bool wrapped = false;
         if (realLessOrEqual(frameCount, inst->imageIndex)) {
             inst->imageIndex -= frameCount;
