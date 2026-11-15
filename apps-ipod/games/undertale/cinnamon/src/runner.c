@@ -7,6 +7,7 @@
 #include "json_writer.h"
 #include "collision.h"
 #include "ut_engine.h"
+#include "ut_fastpath.h"
 
 #include <stdint.h>
 #include "stdio_compat.h"
@@ -199,7 +200,9 @@ static void restoreVMInstanceContext(VMContext* vm, Instance* savedInstance) {
     vm->currentInstance = savedInstance;
 }
 
-static void executeCode(Runner* runner, Instance* instance, int32_t codeId) {
+/* Inlined into the event path, which runs it once per instance per event;
+ * executeCode is the out-of-line copy for the rest. */
+static inline __attribute__((always_inline)) void executeCodeInline(Runner* runner, Instance* instance, int32_t codeId) {
     // GameMaker does use codeIds less than 0, we'll just pretend we didn't hear them...
     if (0 > codeId) return;
 
@@ -239,6 +242,10 @@ static void executeCode(Runner* runner, Instance* instance, int32_t codeId) {
     vm->localVarCount = savedLocalVarCount;
     vm->currentCodeLocalsSlotMap = savedCodeLocalsSlotMap;
     vm->currentCodeIndex = savedCodeIndex;
+}
+
+static void executeCode(Runner* runner, Instance* instance, int32_t codeId) {
+    executeCodeInline(runner, instance, codeId);
 }
 
 const char* Runner_getEventName(int32_t eventType, int32_t eventSubtype) {
@@ -409,7 +416,7 @@ static void Runner_executeCallLaterCallback(VMContext* ctx, RValue callback) {
 // Some events check if there's a pending room and, if there is, the events are NOT dispatched.
 // Persistent instances (or instances in a persistent room) still receive Create / Destroy / Alarm / Other / PreCreate so cleanup hooks still run.
 // This mirrors what the official YoYo runner does.
-static bool isEventBlockedByPendingRoom(Runner* runner, Instance* instance, int32_t eventType) {
+static inline bool isEventBlockedByPendingRoom(Runner* runner, Instance* instance, int32_t eventType) {
     if (0 > runner->pendingRoom)
         return false;
 
@@ -456,7 +463,7 @@ static void Runner_executeResolvedEvent(Runner* runner, Instance* instance, int3
     }
 #endif
 
-    executeCode(runner, instance, codeId);
+    executeCodeInline(runner, instance, codeId);
 
     vm->currentEventType = savedEventType;
     vm->currentEventSubtype = savedEventSubtype;
@@ -510,11 +517,58 @@ void Runner_executeEventForAll(Runner* runner, int32_t eventType, int32_t eventS
 
         int32_t snapshotCount = (int32_t) arrlen(scratch);
         {
+        /* The handler is resolved from each instance's object at its turn,
+         * as Runner_executeEvent does; the tables are fixed after startup,
+         * so a run of instances of one object shares one lookup. */
+        int32_t lastObject = INT32_MIN, lastCodeId = -1, lastOwner = -1;
+        bool lastNative = false;
+        /* Consecutive instances whose Step the fast path runs natively share
+         * one VM setup; each still gets the event state, its blocked check
+         * and its own call, as Runner_executeResolvedEvent gives it. */
+        VMContext* vm = runner->vmContext;
+        VMNativeRun run;
+        bool inRun = false;
+        int32_t savedEventType = vm->currentEventType;
+        int32_t savedEventSubtype = vm->currentEventSubtype;
+        int32_t savedEventObjectIndex = vm->currentEventObjectIndex;
+        bool savedActionRelativeFlag = vm->actionRelativeFlag;
+#define END_NATIVE_RUN() do { \
+            VM_endNativeRun(vm, &run); \
+            vm->currentEventType = savedEventType; \
+            vm->currentEventSubtype = savedEventSubtype; \
+            vm->currentEventObjectIndex = savedEventObjectIndex; \
+            vm->actionRelativeFlag = savedActionRelativeFlag; \
+            inRun = false; \
+        } while (0)
         repeat(snapshotCount, i) {
             Instance* inst = scratch[i];
             if (!inst->active) continue;
-            Runner_executeEvent(runner, inst, eventType, eventSubtype);
+            if (inst->objectIndex != lastObject) {
+                lastObject = inst->objectIndex;
+                lastCodeId = ResolvedEventTable_lookup(&runner->eventTable, lastObject, slot, &lastOwner);
+                lastNative = ut_fastpath_is_native_step(lastCodeId);
+            }
+            if (0 > lastCodeId) continue;
+#ifndef ENABLE_VM_TRACING
+            if (lastNative) {
+                if (isEventBlockedByPendingRoom(runner, inst, eventType) || runner->shouldExit)
+                    continue;
+                if (inRun && run.codeIndex != lastCodeId) END_NATIVE_RUN();
+                if (!inRun) inRun = VM_beginNativeRun(vm, lastCodeId, &run);
+                if (inRun) {
+                    vm->actionRelativeFlag = false;
+                    vm->currentEventType = eventType;
+                    vm->currentEventSubtype = eventSubtype;
+                    vm->currentEventObjectIndex = lastOwner;
+                    if (VM_callNative(vm, &run, inst)) continue;
+                }
+            }
+            if (inRun) END_NATIVE_RUN();
+#endif
+            Runner_executeResolvedEvent(runner, inst, eventType, eventSubtype, lastCodeId, lastOwner);
         }
+        if (inRun) END_NATIVE_RUN();
+#undef END_NATIVE_RUN
         }
         return;
     }
@@ -3915,7 +3969,7 @@ void Runner_step(Runner* runner) {
         } else {
             inst->imageIndex += inst->imageSpeed;
         }
-        float frameCount = (float) sprite->textureCount;
+        float frameCount = realFromCount(sprite->textureCount);
         bool wrapped = false;
         if (realLessOrEqual(frameCount, inst->imageIndex)) {
             inst->imageIndex -= frameCount;
