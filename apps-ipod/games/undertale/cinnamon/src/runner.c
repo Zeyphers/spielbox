@@ -815,6 +815,118 @@ void Runner_drawTileLayer(Runner* runner, RoomLayerTilesData* data, float layerO
 }
 
 // Returns true if "drawables" is already in compareDrawableDepth order. Used by the sort-dirty path to skip qsort when small depth perturbations didn't actually cross any neighbor.
+/* A drawable's sort key as three words compared in order, smallest first:
+ * the same order as compareDrawKeys. The keys are unique (an instance id,
+ * a tile index or a layer id), so any correct sort gives the one order. */
+typedef struct {
+    uint32_t k0, k1, k2;
+    uint32_t idx;
+} DrawSortItem;
+
+static inline bool drawSortLess(const DrawSortItem* a, const DrawSortItem* b) {
+    if (a->k0 != b->k0) return a->k0 < b->k0;
+    if (a->k1 != b->k1) return a->k1 < b->k1;
+    return a->k2 < b->k2;
+}
+
+/* Merges [lo, mid) and [mid, hi). The left run waits in tmp; whatever of the
+ * right run comes before its next item is found by galloping and moved as
+ * one block, so a long run (the bullets) moves by memmove, not item by
+ * item. */
+static void drawSortMerge(DrawSortItem* items, DrawSortItem* tmp, int32_t lo, int32_t mid, int32_t hi) {
+    int32_t k = mid - lo, i = 0, j = mid, out = lo;
+
+    memcpy(tmp, items + lo, sizeof(*tmp) * (size_t) k);
+    while (i < k && j < hi) {
+        if (drawSortLess(&items[j], &tmp[i])) {
+            int32_t step = 1, a = j, b;
+
+            /* items[a] < tmp[i]; find the first b with !(items[b] < tmp[i]) */
+            while (a + step < hi && drawSortLess(&items[a + step], &tmp[i])) {
+                a += step;
+                step <<= 1;
+            }
+            b = a + step < hi ? a + step : hi;
+            while (b - a > 1) {
+                int32_t m = a + (b - a) / 2;
+
+                if (drawSortLess(&items[m], &tmp[i])) a = m; else b = m;
+            }
+            memmove(items + out, items + j, sizeof(*items) * (size_t) (b - j));
+            out += b - j;
+            j = b;
+        } else {
+            items[out++] = tmp[i++];
+        }
+    }
+    /* What is left of the right run is already in place. */
+    memcpy(items + out, tmp + i, sizeof(*tmp) * (size_t) (k - i));
+}
+
+/* A natural merge sort: the list is a few runs (the bullets are one, in
+ * reverse), each found and merged smallest first. */
+static void sortDrawables(Drawable* d, int32_t n) {
+    static DrawSortItem* items;
+    static DrawSortItem* tmp;
+    static Drawable* copy;
+    static int32_t cap;
+    int32_t runStart[64], runLen = 0;
+
+    if (n < 2) return;
+    if (n > cap) {
+        free(items); free(tmp); free(copy);
+        cap = n * 2;
+        items = malloc(sizeof(*items) * (size_t) cap);
+        tmp = malloc(sizeof(*tmp) * (size_t) cap);
+        copy = malloc(sizeof(*copy) * (size_t) cap);
+        if (!items || !tmp || !copy) {
+            free(items); free(tmp); free(copy);
+            items = tmp = NULL; copy = NULL; cap = 0;
+            qsort(d, (size_t) n, sizeof(Drawable), compareDrawables);
+            return;
+        }
+    }
+    for (int32_t i = 0; i < n; i++) {
+        DrawKey k = drawableKey(&d[i]);
+        uint32_t order = (uint32_t) k.order ^ 0x80000000u;
+
+        items[i].k0 = ~((uint32_t) k.depth ^ 0x80000000u);
+        items[i].k1 = (uint32_t) k.type;
+        items[i].k2 = k.type == DRAWABLE_TILE ? order : ~order;
+        items[i].idx = (uint32_t) i;
+    }
+
+    for (int32_t i = 0; i < n;) {
+        int32_t j = i + 1;
+
+        if (j < n && drawSortLess(&items[j], &items[i])) {
+            while (j + 1 < n && drawSortLess(&items[j + 1], &items[j])) j++;
+            j++;
+            for (int32_t a = i, b = j - 1; a < b; a++, b--) {
+                DrawSortItem t = items[a]; items[a] = items[b]; items[b] = t;
+            }
+        } else {
+            while (j < n && !drawSortLess(&items[j], &items[j - 1])) j++;
+        }
+        /* Merge while the run below is no longer than the one above, so
+         * small runs meet each other before a long one. */
+        runStart[runLen++] = i;
+        while (runLen >= 2 &&
+               (runLen == 64 ||
+                runStart[runLen - 1] - runStart[runLen - 2] <= j - runStart[runLen - 1])) {
+            drawSortMerge(items, tmp, runStart[runLen - 2], runStart[runLen - 1], j);
+            runLen--;
+        }
+        i = j;
+    }
+    while (runLen >= 2) {
+        drawSortMerge(items, tmp, runStart[runLen - 2], runStart[runLen - 1], n);
+        runLen--;
+    }
+    memcpy(copy, d, sizeof(Drawable) * (size_t) n);
+    for (int32_t i = 0; i < n; i++) d[i] = copy[items[i].idx];
+}
+
 static bool isDrawableArraySorted(Drawable* drawables, int32_t count) {
     for (int32_t i = 1; count > i; i++) {
         DrawKey drawKey1 = drawableKey(&drawables[i - 1]);
@@ -839,8 +951,8 @@ static void refreshDrawableDepths(Runner* runner, Drawable* drawables, int32_t c
 }
 
 // Rebuilds runner->cachedDrawables when invalidated. Two-tier strategy:
-//   structureDirty - the SET of entries changed (instance/layer create or destroy, room change). Drop the cache and re-add every instance/tile/runtime-layer, then qsort.
-//   sortDirty only - the entries are the same but .depth values may have shifted. Refresh depths from the live sources and only qsort if the order actually broke.
+//   structureDirty - the SET of entries changed (instance/layer create or destroy, room change). Drop the cache and re-add every instance/tile/runtime-layer, then sort.
+//   sortDirty only - the entries are the same but .depth values may have shifted. Refresh depths from the live sources and only sort if the order actually broke.
 static void rebuildDrawableCacheIfDirty(Runner* runner) {
     if (runner->drawableListStructureDirty) {
         arrsetlen(runner->cachedDrawables, 0);
@@ -887,7 +999,7 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
 
         int32_t count = (int32_t) arrlen(runner->cachedDrawables);
         if (count > 1) {
-            qsort(runner->cachedDrawables, count, sizeof(Drawable), compareDrawables);
+            sortDrawables(runner->cachedDrawables, count);
         }
         runner->drawableListStructureDirty = false;
         runner->drawableListSortDirty = false;
@@ -898,7 +1010,7 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         int32_t count = (int32_t) arrlen(runner->cachedDrawables);
         refreshDrawableDepths(runner, runner->cachedDrawables, count);
         if (count > 1 && !isDrawableArraySorted(runner->cachedDrawables, count)) {
-            qsort(runner->cachedDrawables, count, sizeof(Drawable), compareDrawables);
+            sortDrawables(runner->cachedDrawables, count);
         }
         runner->drawableListSortDirty = false;
     }
