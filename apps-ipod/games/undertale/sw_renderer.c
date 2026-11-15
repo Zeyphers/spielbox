@@ -2577,14 +2577,40 @@ static bool swDrawTextureQuadAxisFastInt(SWRenderer* r, const SWTexture* tex,
     dy = p3y - p0y;
     if (dx == 0.0f || dy == 0.0f) return false;
 
-    ratio = dx / du;
-    if (!swFloatNearInt(ratio, &k) &&
-        !(ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k)))
-        return false;
-    ratio = dy / dv;
-    if (!swFloatNearInt(ratio, &k) &&
-        !(ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k)))
-        return false;
+    /* The scale checks and the steps depend only on these four values, and
+     * a run of bullets or glyphs repeats them: the last answer is kept,
+     * keyed on their exact bits, which saves up to six software divides. */
+    {
+        static uint32_t keyDu, keyDv, keyDx, keyDy;
+        static bool keyValid, keyOk;
+        static float keyUStep, keyVStep;
+        uint32_t bDu = swFloatBits(du), bDv = swFloatBits(dv);
+        uint32_t bDx = swFloatBits(dx), bDy = swFloatBits(dy);
+
+        if (!keyValid || bDu != keyDu || bDv != keyDv || bDx != keyDx ||
+            bDy != keyDy) {
+            keyValid = true;
+            keyDu = bDu;
+            keyDv = bDv;
+            keyDx = bDx;
+            keyDy = bDy;
+            keyOk = false;
+            ratio = dx / du;
+            if (swFloatNearInt(ratio, &k) ||
+                (ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k))) {
+                ratio = dy / dv;
+                if (swFloatNearInt(ratio, &k) ||
+                    (ratio != 0.0f && swFloatNearInt(1.0f / ratio, &k))) {
+                    keyOk = true;
+                    keyUStep = du / dx;
+                    keyVStep = dv / dy;
+                }
+            }
+        }
+        if (!keyOk) return false;
+        uStepF = keyUStep;
+        vStepF = keyVStep;
+    }
 
     minX = p0x < p1x ? p0x : p1x;
     maxX = p0x > p1x ? p0x : p1x;
@@ -2602,8 +2628,6 @@ static bool swDrawTextureQuadAxisFastInt(SWRenderer* r, const SWTexture* tex,
     iy1c = iy1 > r->clipY1 ? r->clipY1 : iy1;
     if (ix1c <= ix0c || iy1c <= iy0c) return true;
 
-    uStepF = du / dx;
-    vStepF = dv / dy;
     uStartF = u0 + ((float) ix0c + 0.5f - p0x) * uStepF;
     vStartF = v0 + ((float) iy0c + 0.5f - p0y) * vStepF;
     uStep = (int32_t)(uStepF * 65536.0f + (uStepF >= 0.0f ? 0.5f : -0.5f));

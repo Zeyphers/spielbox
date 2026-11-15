@@ -27,16 +27,32 @@ double fabs(double x)
     return x < 0.0 ? -x : x;
 }
 
+/* From the IEEE bits: no 64-bit conversions, which are library calls on the
+ * ARM926. Matches the conversion-based version it replaced for all 2^32
+ * floats, including +0 for -0 and a fraction's floor below zero. */
 float floorf(float x)
 {
-    int64_t i;
+    union
+    {
+        float f;
+        uint32_t u;
+    } b = { x };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
+    uint32_t frac;
+    int32_t e;
 
-    if (x != x || x > 9.0e18f || x < -9.0e18f)
+    if (mag >= 0x4B000000u)     /* |x| >= 2^23, infinity or NaN */
         return x;
-    i = (int64_t)x;
-    if ((float)i > x)
-        i--;
-    return (float)i;
+    if (mag == 0)
+        return 0.0f;
+    e = (int32_t)(mag >> 23) - 127;
+    if (e < 0)                  /* 0 < |x| < 1 */
+        return (b.u >> 31) ? -1.0f : 0.0f;
+    frac = 0x7FFFFFu >> e;
+    if ((mag & frac) == 0)
+        return x;
+    b.u &= ~frac;
+    return (b.u >> 31) ? b.f - 1.0f : b.f;
 }
 
 double floor(double x)
