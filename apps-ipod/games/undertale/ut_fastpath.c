@@ -1174,6 +1174,29 @@ static bool bul_native(VMContext *ctx, RValue *result)
  * rotated box and two instances farther apart than the sum cannot collide.
  * Cached per sprite and scale; a firestorm draws one kind of bullet hundreds
  * of times a frame. */
+static uint32_t fp_bits(float v)
+{
+    union
+    {
+        float f;
+        uint32_t u;
+    } b = { v };
+
+    return b.u;
+}
+
+static float fp_abs(float v)
+{
+    union
+    {
+        float f;
+        uint32_t u;
+    } b = { v };
+
+    b.u &= 0x7FFFFFFFu;
+    return b.f;
+}
+
 static bool fp_radius(VMContext *ctx, Instance *inst, GMLReal *out)
 {
     static struct {
@@ -1187,10 +1210,14 @@ static bool fp_radius(VMContext *ctx, Instance *inst, GMLReal *out)
 
     if (spr == NULL)
         return false;
+    /* Keyed on the scales' bits, not float equality: no software compare,
+     * and a scale that equals a key without matching its bits (a signed
+     * zero) gives the same radius either way. */
     for (int32_t i = 0; i < 8; i++)
     {
-        if (cache[i].spr == spr && cache[i].sx == inst->imageXscale &&
-            cache[i].sy == inst->imageYscale)
+        if (cache[i].spr == spr &&
+            fp_bits(cache[i].sx) == fp_bits(inst->imageXscale) &&
+            fp_bits(cache[i].sy) == fp_bits(inst->imageYscale))
         {
             *out = cache[i].r;
             return true;
@@ -1250,10 +1277,10 @@ static bool fire_may_hit(VMContext *ctx, Instance *self)
             continue;
         if (!fp_radius(ctx, h, &rHeart))
             return true;
-        dx = self->x - h->x;
-        dy = self->y - h->y;
-        if (dx < 0) dx = -dx;
-        if (dy < 0) dy = -dy;
+        /* The sign bit cleared: the same comparisons below as negating a
+         * negative difference. */
+        dx = fp_abs(self->x - h->x);
+        dy = fp_abs(self->y - h->y);
         if (dx <= rSelf + rHeart && dy <= rSelf + rHeart)
             return true;
     }

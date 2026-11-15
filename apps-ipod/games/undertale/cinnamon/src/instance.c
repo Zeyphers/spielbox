@@ -160,6 +160,27 @@ void Instance_copyFields(Instance* source, Instance* destination) {
     }
 }
 
+// Rounds v to the nearest integer when within 0.0001 of it, matching the
+// double comparison for every float without software double maths on the
+// player. A value whose fraction bits put it at least 900 / 2^23 (1.07e-4)
+// from any integer is returned at once; otherwise the difference's bits are
+// tested, 0x38D1B718 being the smallest float above 0.0001.
+static inline float snapNearInteger(float v) {
+    union { float f; uint32_t u; } b = { v };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
+    int32_t e = (int32_t) (mag >> 23) - 127;
+
+    if (e < 0) {
+        if (mag >= 0x38E00000u && mag < 0x3F7FF800u) return v;
+    } else if (e < 23) {
+        uint32_t f = (mag & (0x7FFFFFu >> e)) << e;
+        if (f >= 900u && f <= 0x800000u - 900u) return v;
+    }
+    float r = (float) GMLReal_round(v);
+    union { float f; uint32_t u; } d = { v - r };
+    return (d.u & 0x7FFFFFFFu) < 0x38D1B718u ? r : v;
+}
+
 // Compute speed and direction from hspeed/vspeed (HTML5: Compute_Speed1)
 void Instance_computeSpeedFromComponents(Instance* inst) {
     inst->speedStale = false;
@@ -181,16 +202,12 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
     }
 
     // Round direction if very close to integer
-    if (GMLReal_fabs(inst->direction - GMLReal_round(inst->direction)) < 0.0001) {
-        inst->direction = (float) GMLReal_round(inst->direction);
-    }
+    inst->direction = snapNearInteger(inst->direction);
     inst->direction = (float) GMLReal_fmod((GMLReal) inst->direction, 360.0);
 
     // Speed
     inst->speed = (float) GMLReal_sqrt(inst->hspeed * inst->hspeed + inst->vspeed * inst->vspeed);
-    if (GMLReal_fabs(inst->speed - GMLReal_round(inst->speed)) < 0.0001) {
-        inst->speed = (float) GMLReal_round(inst->speed);
-    }
+    inst->speed = snapNearInteger(inst->speed);
 }
 
 // Compute hspeed/vspeed from speed and direction (HTML5: Compute_Speed2)
@@ -205,10 +222,6 @@ void Instance_computeComponentsFromSpeed(Instance* inst) {
     inst->vspeed = (float) (-inst->speed * inst->dirSin);
 
     // Round if very close to integer
-    if (GMLReal_fabs(inst->hspeed - GMLReal_round(inst->hspeed)) < 0.0001) {
-        inst->hspeed = (float) GMLReal_round(inst->hspeed);
-    }
-    if (GMLReal_fabs(inst->vspeed - GMLReal_round(inst->vspeed)) < 0.0001) {
-        inst->vspeed = (float) GMLReal_round(inst->vspeed);
-    }
+    inst->hspeed = snapNearInteger(inst->hspeed);
+    inst->vspeed = snapNearInteger(inst->vspeed);
 }

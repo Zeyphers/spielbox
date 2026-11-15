@@ -4038,10 +4038,10 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
 
     setCurrentCodeLocalsSlotMap(ctx);
 
-    uint32_t localsCount = computeLocalsCount(ctx, code);
-    RValue* localVars = (RValue *)safeCalloc(localsCount, sizeof(RValue));
-    ctx->localVars = localVars;
-    ctx->localVarCount = localsCount;
+    /* A script the fast path runs natively reads no locals, so its frame is
+     * allocated only when the interpreter runs it. */
+    ctx->localVars = nullptr;
+    ctx->localVarCount = 0;
 
     // Reset stack for top-level execution
     ctx->stack.top = 0;
@@ -4052,6 +4052,9 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     RValue result = RValue_makeUndefined();
     if (!ut_fastpath_try_execute(ctx, codeIndex, &result))
     {
+        uint32_t localsCount = computeLocalsCount(ctx, code);
+        ctx->localVars = (RValue *)safeCalloc(localsCount, sizeof(RValue));
+        ctx->localVarCount = localsCount;
 #ifdef ENABLE_VM_GML_PROFILER
         Profiler_enter(ctx->profiler, code->name);
 #endif

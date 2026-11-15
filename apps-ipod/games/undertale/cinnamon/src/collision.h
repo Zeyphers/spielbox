@@ -9,6 +9,20 @@
 
 #include "math_compat.h"
 
+/* |v| > 0.0001 and |v| < 0.0001 on a float, decided from its bits exactly as
+ * the double comparison decides them (NaN is neither), without software
+ * double maths on the player. 0x38D1B718 is the smallest float above 0.0001. */
+static inline bool Collision_absOverTenThousandth(float v) {
+    union { float f; uint32_t u; } b = { v };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
+    return mag >= 0x38D1B718u && mag <= 0x7F800000u;
+}
+
+static inline bool Collision_absUnderTenThousandth(float v) {
+    union { float f; uint32_t u; } b = { v };
+    return (b.u & 0x7FFFFFFFu) < 0x38D1B718u;
+}
+
 /* cos and sin of the instance's image_angle. A bullet keeps its angle while
  * every frame asks for its box, and the trig is software float on the iPod,
  * so the last angle's pair is kept on the instance. Exact: the same angle
@@ -53,6 +67,16 @@ static inline Sprite* Collision_getSprite(DataWin* dataWin, Instance* inst) {
     return &dataWin->sprt.sprites[sprIdx];
 }
 
+// The sprite's collision margins and origin as reals.
+static inline void Collision_spriteMargins(Sprite* spr, GMLReal* marginL, GMLReal* marginR, GMLReal* marginT, GMLReal* marginB, GMLReal* originX, GMLReal* originY) {
+    *marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
+    *marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
+    *marginT = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginTop;
+    *marginB = (spr->bboxMode == 1) ? (GMLReal) spr->height : (GMLReal) (spr->marginBottom + 1);
+    *originX = (GMLReal) spr->originX;
+    *originY = (GMLReal) spr->originY;
+}
+
 // Computes the axis-aligned bounding box for an instance using its collision sprite
 static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst) {
     InstanceBBox ret;
@@ -63,16 +87,14 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     }
 
     VM_BBOX_SOFT(runner, bbox_calls);
-    GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
-    GMLReal marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
-    GMLReal marginT = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginTop;
-    GMLReal marginB = (spr->bboxMode == 1) ? (GMLReal) spr->height : (GMLReal) (spr->marginBottom + 1);
-    GMLReal originX = (GMLReal) spr->originX;
-    GMLReal originY = (GMLReal) spr->originY;
+    /* Converted only on the two paths that use them: the integer paths
+     * need none of the six software conversions. */
+    GMLReal marginL, marginR, marginT, marginB, originX, originY;
 
     GMLReal left, right, top, bottom;
-    if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
+    if (Collision_absOverTenThousandth(inst->imageAngle)) {
         VM_BBOX_SOFT(runner, bbox_rotated);
+        Collision_spriteMargins(spr, &marginL, &marginR, &marginT, &marginB, &originX, &originY);
         // Compute rotated AABB: transform the 4 corners of the unrotated bbox
         GMLReal cs, sn;
         Collision_angleTrig(inst, &cs, &sn);
@@ -144,8 +166,43 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
                 done = true;
             }
         }
+        /* A moving bullet's position is fractional but its scale is a
+         * whole number: each scaled margin is then an integer below 2^24,
+         * exact as a float product, so one float add per edge gives the
+         * float expression's result. A zero scale keeps the float path,
+         * which has the sign of zero right. */
+        if (!done && VM_realToInt32(inst->imageXscale, &xsi) &&
+            VM_realToInt32(inst->imageYscale, &ysi) && xsi != 0 && ysi != 0) {
+            int32_t ox = spr->originX, oy = spr->originY;
+            int32_t l0 = (spr->bboxMode == 1) ? 0 : spr->marginLeft;
+            int32_t r0 = (spr->bboxMode == 1) ? spr->width :
+                         (spr->marginRight + 1);
+            int32_t t0 = (spr->bboxMode == 1) ? 0 : spr->marginTop;
+            int32_t b0 = (spr->bboxMode == 1) ? spr->height :
+                         (spr->marginBottom + 1);
+            int64_t pl = (int64_t) xsi * (l0 - ox);
+            int64_t pr = (int64_t) xsi * (r0 - ox);
+            int64_t pt = (int64_t) ysi * (t0 - oy);
+            int64_t pb = (int64_t) ysi * (b0 - oy);
+            const int64_t lim = (int64_t) 1 << 24;
+
+            if (pl > -lim && pl < lim && pr > -lim && pr < lim &&
+                pt > -lim && pt < lim && pb > -lim && pb < lim) {
+                /* x + p is monotonic in p, and equal sums are equal bits,
+                 * so the integer order decides the float swap. */
+                if (pl > pr) { int64_t tmp = pl; pl = pr; pr = tmp; }
+                if (pt > pb) { int64_t tmp = pt; pt = pb; pb = tmp; }
+                left = inst->x + (GMLReal) (int32_t) pl;
+                right = inst->x + (GMLReal) (int32_t) pr;
+                top = inst->y + (GMLReal) (int32_t) pt;
+                bottom = inst->y + (GMLReal) (int32_t) pb;
+                VM_BBOX_SOFT(runner, bbox_int);
+                done = true;
+            }
+        }
         if (!done) {
             // No rotation fast path
+            Collision_spriteMargins(spr, &marginL, &marginR, &marginT, &marginB, &originX, &originY);
             left   = inst->x + inst->imageXscale * (marginL - originX);
             right  = inst->x + inst->imageXscale * (marginR - originX);
             top    = inst->y + inst->imageYscale * (marginT - originY);
@@ -202,7 +259,7 @@ static inline InstanceOBB Collision_instanceOBB(Sprite* spr, Instance* inst) {
     obb.ly1 = inst->imageYscale * (marginB - originY);
     if (obb.lx0 > obb.lx1) { GMLReal t = obb.lx0; obb.lx0 = obb.lx1; obb.lx1 = t; }
     if (obb.ly0 > obb.ly1) { GMLReal t = obb.ly0; obb.ly0 = obb.ly1; obb.ly1 = t; }
-    obb.rotated = GMLReal_fabs(inst->imageAngle) > 0.0001;
+    obb.rotated = Collision_absOverTenThousandth(inst->imageAngle);
     if (obb.rotated) {
         Collision_angleTrig(inst, &obb.cs, &obb.sn);
     } else {
@@ -222,7 +279,7 @@ static inline void Collision_obbWorldToLocal(const InstanceOBB* obb, GMLReal wx,
 
 // Returns true iff the OBB needs SAT-style testing rather than AABB. Only sepMasks == 2 sprites that are actually rotated qualify; everything else (axis-aligned, or precise sprites which fall through to per-pixel scans) is handled correctly by AABB.
 static inline bool Collision_obbNeedsSAT(Sprite* spr, Instance* inst) {
-    return spr != nullptr && spr->sepMasks == 2 && GMLReal_fabs(inst->imageAngle) > 0.0001;
+    return spr != nullptr && spr->sepMasks == 2 && Collision_absOverTenThousandth(inst->imageAngle);
 }
 
 static inline bool Collision_rectOverlapsInstance(Runner* runner, Instance* inst, GMLReal rx1, GMLReal ry1, GMLReal rx2, GMLReal ry2) {
@@ -364,15 +421,15 @@ static inline bool Collision_pointInInstance(Sprite* spr, Instance* inst, GMLRea
     if (spr == nullptr) return false;
 
     // Reject degenerate scales to avoid divide-by-zero.
-    if (0.0001 > GMLReal_fabs(inst->imageXscale)) return false;
-    if (0.0001 > GMLReal_fabs(inst->imageYscale)) return false;
+    if (Collision_absUnderTenThousandth(inst->imageXscale)) return false;
+    if (Collision_absUnderTenThousandth(inst->imageYscale)) return false;
 
     // Transform world coords to sprite-local coords
     GMLReal dx = px - inst->x;
     GMLReal dy = py - inst->y;
 
     // Inverse of CW rotation is standard CCW rotation (positive angle)
-    if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
+    if (Collision_absOverTenThousandth(inst->imageAngle)) {
         GMLReal cs, sn;
         Collision_angleTrig(inst, &cs, &sn);
         GMLReal rx = cs * dx - sn * dy;

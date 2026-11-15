@@ -3488,8 +3488,9 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
     SlotResponderEntry* entries = ResolvedEventTable_slotEntries(table, outsideSlot, &entryCount);
     if (entryCount == 0) return;
 
-    int32_t roomWidth = (int32_t) runner->currentRoom->width;
-    int32_t roomHeight = (int32_t) runner->currentRoom->height;
+    /* The room's size as the comparisons below convert it, once. */
+    GMLReal roomWidth = (GMLReal) (int32_t) runner->currentRoom->width;
+    GMLReal roomHeight = (GMLReal) (int32_t) runner->currentRoom->height;
 
     repeat(entryCount, s) {
         int32_t objIdx = entries[s].concreteObjectId;
@@ -3514,9 +3515,9 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
             bool outside;
             InstanceBBox bbox = Collision_computeBBox(runner, inst);
             if (bbox.valid) {
-                outside = (0 > bbox.right || bbox.left > roomWidth || 0 > bbox.bottom || bbox.top > roomHeight);
+                outside = (realNegative(bbox.right) || realLess(roomWidth, bbox.left) || realNegative(bbox.bottom) || realLess(roomHeight, bbox.top));
             } else {
-                outside = (0 > inst->x || inst->x > roomWidth || 0 > inst->y || inst->y > roomHeight);
+                outside = (realNegative(inst->x) || realLess(roomWidth, inst->x) || realNegative(inst->y) || realLess(roomHeight, inst->y));
             }
 
             if (outside && !inst->outsideRoom) {
@@ -3916,10 +3917,10 @@ void Runner_step(Runner* runner) {
         }
         float frameCount = (float) sprite->textureCount;
         bool wrapped = false;
-        if (inst->imageIndex >= frameCount) {
+        if (realLessOrEqual(frameCount, inst->imageIndex)) {
             inst->imageIndex -= frameCount;
             wrapped = true;
-        } else if (0.0f > inst->imageIndex) {
+        } else if (realNegative(inst->imageIndex)) {
             inst->imageIndex += frameCount;
             wrapped = true;
         }
@@ -4076,19 +4077,19 @@ void Runner_step(Runner* runner) {
         if (!inst->active) continue;
 
         // Friction: reduce speed toward zero (HTML5: AdaptSpeed)
-        if (inst->friction != 0.0f) {
+        if (realNonzero(inst->friction)) {
             Instance_syncSpeed(inst);
-            float ns = (inst->speed > 0.0f) ? inst->speed - inst->friction : inst->speed + inst->friction;
-            if ((inst->speed > 0.0f && ns < 0.0f) || (inst->speed < 0.0f && ns > 0.0f)) {
+            float ns = realPositive(inst->speed) ? inst->speed - inst->friction : inst->speed + inst->friction;
+            if ((realPositive(inst->speed) && realNegative(ns)) || (realNegative(inst->speed) && realPositive(ns))) {
                 inst->speed = 0.0f;
-            } else if (inst->speed != 0.0f) {
+            } else if (realNonzero(inst->speed)) {
                 inst->speed = ns;
             }
             Instance_computeComponentsFromSpeed(inst);
         }
 
         // Gravity: add velocity in gravity_direction (HTML5: AddTo_Speed)
-        if (inst->gravity != 0.0f) {
+        if (realNonzero(inst->gravity)) {
             /* Soft-float trig on the iPod: a dust cloud of particles costs
              * milliseconds a frame, so the direction's cos and sin are
              * remembered and speed/direction are left stale until read. */
@@ -4102,7 +4103,7 @@ void Runner_step(Runner* runner) {
             }
             float nh = inst->hspeed + (float) (inst->gravity * gravCos);
             float nv = inst->vspeed - (float) (inst->gravity * gravSin);
-            if (nh != 0.0f) {
+            if (realNonzero(nh)) {
                 inst->hspeed = nh;
                 inst->vspeed = nv;
                 inst->speedStale = true;
@@ -4123,7 +4124,7 @@ void Runner_step(Runner* runner) {
         }
 
         // Apply movement
-        if (inst->hspeed != 0.0f || inst->vspeed != 0.0f) {
+        if (realNonzero(inst->hspeed) || realNonzero(inst->vspeed)) {
             inst->x += inst->hspeed;
             inst->y += inst->vspeed;
             SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
