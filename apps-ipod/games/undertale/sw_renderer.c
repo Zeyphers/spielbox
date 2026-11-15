@@ -887,37 +887,9 @@ static void swDropAllTextureBlobs(SWRenderer* r) {
     }
 }
 
-/* A masked sprite frame drawn 1:1 again and again, as the firestorm's
- * bullets are, with its shown texels packed together by runs. A row of a
- * 1024-texel page is 2048 bytes, so a frame's rows fall in two of the
- * D-cache's 128 sets and evict one another on every draw; the packed copy
- * is a few hundred bytes in a row and stays cached. */
-#define SW_PACKED_SPRITES 8
-#define SW_PACKED_MAX_TEXELS 4096
-
-typedef struct {
-    const SWTexture* tex;
-    int32_t x0, y0, w, h;   /* the frame's texel rect */
-    uint32_t lastUse;
-    uint16_t* rowRun;       /* row r's runs: run[2 * rowRun[r]] onwards */
-    uint16_t* rowPx;        /* row r's first texel in px */
-    uint16_t* run;          /* x, length pairs */
-    uint16_t* px;
-} SWPackedSprite;
-
-static SWPackedSprite s_packed[SW_PACKED_SPRITES];
-
-static void swPackedDrop(SWPackedSprite* e)
-{
-    free(e->rowRun);
-    memset(e, 0, sizeof(*e));
-}
-
 static void swEvictCrop(SWRenderer* r, uint32_t idx, SWTexture* t,
                         const char* why) {
     if (!t->loaded) return;
-    for (int32_t i = 0; i < SW_PACKED_SPRITES; i++)
-        if (s_packed[i].tex == t) swPackedDrop(&s_packed[i]);
     free(t->rgb);
     free(t->alpha);
     free(t->mask);
@@ -2133,102 +2105,6 @@ static uint32_t s_copy_pixels;
  * texels. Smaller draws do not build the table. */
 #define SW_SPAN_MIN_AREA 4096
 
-/* The packed copy of a masked texture's frame at (x0, y0, w, h), built on
- * the second draw in a row of the same frame so that a sprite drawn once
- * does not pay for it; NULL when it is not worth or has no memory. */
-static const SWPackedSprite* swPackedSprite(const SWTexture* tex, int32_t x0,
-                                            int32_t y0, int32_t w, int32_t h)
-{
-    static const SWTexture* lastTex;
-    static int32_t lastX0, lastY0, lastW, lastH;
-    static uint32_t use;
-    SWPackedSprite* e = NULL;
-    int32_t runs = 0, texels = 0;
-    uint16_t* buf;
-    bool repeat;
-
-    for (int32_t i = 0; i < SW_PACKED_SPRITES; i++) {
-        SWPackedSprite* c = &s_packed[i];
-
-        if (c->tex == tex && c->x0 == x0 && c->y0 == y0 && c->w == w &&
-            c->h == h) {
-            c->lastUse = ++use;
-            return c;
-        }
-    }
-    repeat = tex == lastTex && x0 == lastX0 && y0 == lastY0 &&
-             w == lastW && h == lastH;
-    lastTex = tex;
-    lastX0 = x0;
-    lastY0 = y0;
-    lastW = w;
-    lastH = h;
-    if (!repeat || w * h > SW_PACKED_MAX_TEXELS) return NULL;
-
-    for (int32_t y = 0; y < h; y++) {
-        int32_t idx = (y0 + y) * tex->w + x0;
-        bool in = false;
-
-        for (int32_t x = 0; x < w; x++, idx++) {
-            bool shown = (tex->mask[idx >> 3] >> (idx & 7)) & 1;
-
-            if (shown && !in) runs++;
-            if (shown) texels++;
-            in = shown;
-        }
-    }
-    for (int32_t i = 0; i < SW_PACKED_SPRITES; i++) {
-        if (s_packed[i].tex == NULL) {
-            e = &s_packed[i];
-            break;
-        }
-        if (e == NULL || s_packed[i].lastUse < e->lastUse) e = &s_packed[i];
-    }
-    swPackedDrop(e);
-    buf = (uint16_t*) swCacheMalloc(((size_t) (2 * h + 1 + 2 * runs + texels))
-                                    * sizeof(uint16_t));
-    if (buf == NULL) {
-        ut_heap_clear_oom();
-        return NULL;
-    }
-    e->tex = tex;
-    e->x0 = x0;
-    e->y0 = y0;
-    e->w = w;
-    e->h = h;
-    e->lastUse = ++use;
-    e->rowRun = buf;
-    e->rowPx = buf + h + 1;
-    e->run = e->rowPx + h;
-    e->px = e->run + 2 * runs;
-    runs = 0;
-    texels = 0;
-    for (int32_t y = 0; y < h; y++) {
-        int32_t idx = (y0 + y) * tex->w + x0;
-        int32_t x = 0;
-
-        e->rowRun[y] = (uint16_t) runs;
-        e->rowPx[y] = (uint16_t) texels;
-        while (x < w) {
-            int32_t start;
-
-            while (x < w && !((tex->mask[(idx + x) >> 3] >> ((idx + x) & 7)) & 1))
-                x++;
-            if (x == w) break;
-            start = x;
-            while (x < w && ((tex->mask[(idx + x) >> 3] >> ((idx + x) & 7)) & 1)) {
-                e->px[texels++] = tex->rgb[idx + x];
-                x++;
-            }
-            e->run[2 * runs] = (uint16_t) start;
-            e->run[2 * runs + 1] = (uint16_t) (x - start);
-            runs++;
-        }
-    }
-    e->rowRun[h] = (uint16_t) runs;
-    return e;
-}
-
 /* Builds the nonzero-alpha runs of a loaded texture page once; false when
  * they are too many to help or there is no memory for them. A surface drawn
  * as a texture (not loaded) changes, so it has none. */
@@ -2645,53 +2521,6 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                (size_t) w);
                 }
                 return;
-            }
-
-            /* A frame drawn repeatedly comes from its packed copy, clipped
-             * to the columns and rows this draw shows. */
-            if (s_srcRect.valid && s_srcRect.x0 >= 0 && s_srcRect.y0 >= 0 &&
-                s_srcRect.x1 < texW && s_srcRect.y1 < texH &&
-                u0 >= s_srcRect.x0 && u0 + w - 1 <= s_srcRect.x1 &&
-                v0 >= s_srcRect.y0 &&
-                v0 + (iy1 - iy0) - 1 <= s_srcRect.y1) {
-                const SWPackedSprite* e = swPackedSprite(
-                    tex, s_srcRect.x0, s_srcRect.y0,
-                    s_srcRect.x1 - s_srcRect.x0 + 1,
-                    s_srcRect.y1 - s_srcRect.y0 + 1);
-
-                if (e != NULL) {
-                    int32_t cx0 = u0 - e->x0, cx1 = cx0 + w;
-
-                    for (int32_t y = iy0; y < iy1; y++) {
-                        int32_t ry = v0 - e->y0 + (y - iy0);
-                        const uint16_t* rn = e->run + 2 * e->rowRun[ry];
-                        const uint16_t* rend = e->run + 2 * e->rowRun[ry + 1];
-                        const uint16_t* px = e->px + e->rowPx[ry];
-                        uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
-                        uint8_t* dstA = dstAlpha
-                            ? dstAlpha + (size_t) y * dstW + ix0 : NULL;
-
-                        for (; rn < rend; px += rn[1], rn += 2) {
-                            int32_t lo = rn[0], hi = rn[0] + rn[1];
-                            const uint16_t* src;
-                            uint16_t* d;
-                            uint16_t* end;
-
-                            if (lo >= cx1) break;
-                            if (lo < cx0) lo = cx0;
-                            if (hi > cx1) hi = cx1;
-                            if (lo >= hi) continue;
-                            src = px + (lo - rn[0]);
-                            d = dst + (lo - cx0);
-                            end = dst + (hi - cx0);
-                            if (dstA)
-                                memset(dstA + (lo - cx0), 255,
-                                       (size_t) (hi - lo));
-                            while (d < end) *d++ = *src++;
-                        }
-                    }
-                    return;
-                }
             }
 
             /* A row of a small sprite, as a bullet is, takes its mask bits
