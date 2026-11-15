@@ -59,6 +59,12 @@ typedef struct {
     bool loaded;
     uint32_t lastUse;
     size_t bytes;
+    /* The runs of nonzero alpha in each row, built on the first large
+     * draw: row y's [start, end) pairs are spans[2 * spanRow[y]] up to
+     * spans[2 * spanRow[y + 1]]. */
+    uint16_t* spans;
+    uint32_t* spanRow;
+    bool spansTried;
 } SWTexture;
 
 /* A page keeps independently loaded regions. A draw whose rect is outside
@@ -887,9 +893,14 @@ static void swEvictCrop(SWRenderer* r, uint32_t idx, SWTexture* t,
     free(t->rgb);
     free(t->alpha);
     free(t->mask);
+    free(t->spans);
+    free(t->spanRow);
     t->rgb = nullptr;
     t->alpha = nullptr;
     t->mask = nullptr;
+    t->spans = nullptr;
+    t->spanRow = nullptr;
+    t->spansTried = false;
     t->loaded = false;
     size_t bytes = t->bytes;
     t->bytes = 0;
@@ -2089,6 +2100,67 @@ blend:;
  * the engine's ARM model can charge them what they cost. */
 static uint32_t s_copy_pixels;
 
+/* A large draw of a mostly clear alpha texture, as the battle's grid
+ * background is (98% of its texels clear), reads only its runs of shown
+ * texels. Smaller draws do not build the table. */
+#define SW_SPAN_MIN_AREA 4096
+
+/* Builds the nonzero-alpha runs of a loaded texture page once; false when
+ * they are too many to help or there is no memory for them. A surface drawn
+ * as a texture (not loaded) changes, so it has none. */
+static bool swTextureSpans(SWTexture* t)
+{
+    const uint8_t* a = t->alpha;
+    uint32_t count = 0, n = 0;
+    uint16_t* spans;
+    uint32_t* rows;
+
+    if (t->spanRow) return true;
+    if (t->spansTried || !t->loaded || !a || t->w <= 0 || t->h <= 0 ||
+        t->w > 65535)
+        return false;
+    t->spansTried = true;
+    for (int32_t y = 0; y < t->h; y++) {
+        const uint8_t* row = a + (size_t) y * (size_t) t->w;
+        bool in = false;
+
+        for (int32_t x = 0; x < t->w; x++) {
+            if (row[x] != 0 && !in) count++;
+            in = row[x] != 0;
+        }
+    }
+    if (count > (uint32_t) t->w * (uint32_t) t->h / 16u) return false;
+    rows = (uint32_t*) swCacheMalloc(((size_t) t->h + 1) * sizeof(uint32_t));
+    spans = (uint16_t*) swCacheMalloc((count ? count : 1) * 2 * sizeof(uint16_t));
+    if (!rows || !spans) {
+        free(rows);
+        free(spans);
+        ut_heap_clear_oom();
+        return false;
+    }
+    for (int32_t y = 0; y < t->h; y++) {
+        const uint8_t* row = a + (size_t) y * (size_t) t->w;
+        int32_t x = 0;
+
+        rows[y] = n;
+        while (x < t->w) {
+            int32_t x0;
+
+            while (x < t->w && row[x] == 0) x++;
+            if (x == t->w) break;
+            x0 = x;
+            while (x < t->w && row[x] != 0) x++;
+            spans[2 * n] = (uint16_t) x0;
+            spans[2 * n + 1] = (uint16_t) x;
+            n++;
+        }
+    }
+    rows[t->h] = n;
+    t->spans = spans;
+    t->spanRow = rows;
+    return true;
+}
+
 static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                        int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
                                        int32_t uStart, int32_t uStep, int32_t v, int32_t vStep,
@@ -2243,6 +2315,63 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
         int32_t uLast = uStart + (ix1 - ix0 - 1) * uStep;
         bool uInside = (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
                        (uLast >> 16) >= 0 && (uLast >> 16) < texW;
+
+        /* The loops below with each row's clear texels skipped by its runs:
+         * a step that is a power of two finds a run's first and last
+         * sample with shifts. */
+        if (uInside && drawA == 255 && uStep >= 4096 &&
+            (uStep & (uStep - 1)) == 0 &&
+            (ix1 - ix0) * (iy1 - iy0) >= SW_SPAN_MIN_AREA &&
+            swTextureSpans((SWTexture*) tex)) {
+            int32_t sh = 31 - __builtin_clz((uint32_t) uStep);
+            int32_t w = ix1 - ix0;
+
+            for (int32_t y = iy0; y < iy1; y++, v += vStep) {
+                int32_t ty = v >> 16;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                const uint16_t* srcRow = srcRgb + (size_t) ty * (size_t) texW;
+                const uint8_t* alphaRow = srcAlpha + (size_t) ty * (size_t) texW;
+                uint16_t* dstRow = dstRgb + y * dstW + ix0;
+                uint8_t* dstARow = dstAlpha ? dstAlpha + y * dstW + ix0 : NULL;
+                const uint16_t* sp = tex->spans + 2 * tex->spanRow[ty];
+                const uint16_t* se = tex->spans + 2 * tex->spanRow[ty + 1];
+
+                for (; sp < se; sp += 2) {
+                    /* The first sample at or past each end of the run. */
+                    int32_t k0 = ((int32_t) sp[0] << 16) - uStart;
+                    int32_t k1 = ((int32_t) sp[1] << 16) - uStart;
+
+                    k0 = k0 <= 0 ? 0 : (k0 + uStep - 1) >> sh;
+                    if (k0 >= w) break;
+                    k1 = k1 <= 0 ? 0 : (k1 + uStep - 1) >> sh;
+                    if (k1 > w) k1 = w;
+                    for (int32_t k = k0, u = uStart + k0 * uStep; k < k1;
+                         k++, u += uStep) {
+                        int32_t tx = u >> 16;
+                        uint32_t a = alphaRow[tx];
+                        uint16_t s = srcRow[tx];
+                        uint16_t* dst = dstRow + k;
+
+                        if (a == 255) {
+                            *dst = s;
+                            if (dstARow) dstARow[k] = 255;
+                            continue;
+                        }
+                        uint16_t d = *dst;
+                        uint32_t invA = 255u - a;
+                        int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
+                        int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
+                        int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
+                        *dst = swPack(or_, og, ob);
+                        if (dstARow) {
+                            int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (dstARow[k] * invA));
+                            dstARow[k] = (uint8_t) (oa > 255 ? 255 : oa);
+                        }
+                    }
+                }
+            }
+            return;
+        }
 
         if (uInside && drawA == 255 && !dstAlpha) {
             for (int32_t y = iy0; y < iy1; y++) {
