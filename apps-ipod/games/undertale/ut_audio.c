@@ -282,13 +282,15 @@ static void voice_update_step(struct ut_voice *v)
     v->step = (uint32_t)step;
 }
 
-static inline __attribute__((always_inline)) int16_t ut_clip16(int32_t s)
+/* s outside 16 bits has bits 15 and up differing from its sign: three
+ * instructions and no branch on ARMv5, which has no ssat. The result is
+ * already in range, so it is returned as an int32_t that needs no sign
+ * extension. */
+static inline __attribute__((always_inline)) int32_t ut_clip16(int32_t s)
 {
-    if (s > 32767)
-        return 32767;
-    if (s < -32768)
-        return -32768;
-    return (int16_t)s;
+    if ((s >> 15) != (s >> 31))
+        s = (s >> 31) ^ 0x7fff;
+    return s;
 }
 
 static bool wav_parse(struct ut_voice *v)
@@ -556,18 +558,28 @@ static int voice_fill_ogg(struct ut_voice *v, int room)
         return 0;
     }
 
-    for (i = 0; i < (int)n; i++)
     {
-        int16_t l = ut_clip16(pcm[0][i] >> UT_OGG_SHIFT);
-        int16_t r = stride > 1 ? ut_clip16(pcm[1][i] >> UT_OGG_SHIFT) : l;
+        const ogg_int32_t *l = pcm[0];
         int16_t *dst = v->fifo + (size_t)(v->fifo_start + v->fifo_count) *
                                  stride;
 
-        dst[0] = l;
         if (stride > 1)
-            dst[1] = r;
-        v->fifo_count++;
+        {
+            const ogg_int32_t *r = pcm[1];
+
+            for (i = 0; i < (int)n; i++)
+            {
+                dst[i * 2] = ut_clip16(l[i] >> UT_OGG_SHIFT);
+                dst[i * 2 + 1] = ut_clip16(r[i] >> UT_OGG_SHIFT);
+            }
+        }
+        else
+        {
+            for (i = 0; i < (int)n; i++)
+                dst[i] = ut_clip16(l[i] >> UT_OGG_SHIFT);
+        }
     }
+    v->fifo_count += (int)n;
     return (int)n;
 }
 

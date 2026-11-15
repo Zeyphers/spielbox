@@ -13,32 +13,29 @@
 
 #ifndef _LOW_ACCURACY_
 
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-union magic {
-    struct {
-        int32_t hi;
-        int32_t lo;
-    } halves;
-    int64_t whole;
-};
+/* Every product is the exact 64-bit one, truncated: the host build and the
+ * players decode bit for bit the same. On ARM the multiply is one smull
+ * whose halves come back as two registers; written as int64_t arithmetic,
+ * gcc spills the pair to the stack and rebuilds it inside the loops. */
+#ifdef CPU_ARM
+#define UT_SMULL(x, y, lo, hi) \
+    asm ("smull %0, %1, %2, %3" : "=&r" (lo), "=&r" (hi) : "r" (x), "r" (y))
 #else
-union magic {
-    struct {
-        int32_t lo;
-        int32_t hi;
-    } halves;
-    int64_t whole;
-};
+#define UT_SMULL(x, y, lo, hi) \
+    do { int64_t p_ = (int64_t)(x) * (y); \
+         (lo) = (uint32_t)p_; (hi) = (int32_t)(p_ >> 32); } while (0)
 #endif
 
 #ifndef INCL_OPTIMIZED_MULT32
 #define INCL_OPTIMIZED_MULT32
 static inline int32_t MULT32(int32_t x, int32_t y)
 {
-    union magic magic;
+    uint32_t lo;
+    int32_t hi;
 
-    magic.whole = (int64_t)x * y;
-    return magic.halves.hi;
+    UT_SMULL(x, y, lo, hi);
+    (void)lo;
+    return hi;
 }
 #endif
 
@@ -54,10 +51,11 @@ static inline int32_t MULT31(int32_t x, int32_t y)
 #define INCL_OPTIMIZED_MULT31_SHIFT15
 static inline int32_t MULT31_SHIFT15(int32_t x, int32_t y)
 {
-    union magic magic;
+    uint32_t lo;
+    int32_t hi;
 
-    magic.whole = (int64_t)x * y;
-    return ((uint32_t)magic.halves.lo >> 15) | (magic.halves.hi << 17);
+    UT_SMULL(x, y, lo, hi);
+    return (int32_t)((lo >> 15) | ((uint32_t)hi << 17));
 }
 #endif
 
@@ -65,10 +63,11 @@ static inline int32_t MULT31_SHIFT15(int32_t x, int32_t y)
 #define INCL_OPTIMIZED_MULT31_SHIFT16
 static inline int32_t MULT31_SHIFT16(int32_t x, int32_t y)
 {
-    union magic magic;
+    uint32_t lo;
+    int32_t hi;
 
-    magic.whole = (int64_t)x * y;
-    return ((uint32_t)magic.halves.lo >> 16) | (magic.halves.hi << 16);
+    UT_SMULL(x, y, lo, hi);
+    return (int32_t)((lo >> 16) | ((uint32_t)hi << 16));
 }
 #endif
 
