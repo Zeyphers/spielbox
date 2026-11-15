@@ -21,6 +21,15 @@
   house plays two songs at once for its crossfade. Moving libtremor's hot
   code and tables into the codec IRAM (free while the game runs) would cut
   its cache misses, but needs a linker-script change outside `apps-ipod/`.
+  The decoder's hot files are now copies in `tremor_shim/` that give the
+  same PCM to the bit. mus_house1 decodes in about 166 ARM926 instructions
+  a frame, half of them the FFT and the IMDCT's rotations. Still to try:
+  decoding codebook entries straight into the residue add
+  (`decode_packed_block` and `vorbis_book_decodevv_add`, 12%, each call
+  setting up its own bit cache); `ldm`/`stm` pairs in the window
+  overlap-add (`ut_block.c`, 8%); and the divisions, three quarters of
+  which come from `floor1_inverse1`'s `render_point` and
+  `vorbis_book_decodevv_add`'s chunk sizes.
 - [ ] **The collision box's float path** (about 1000 ARM926 instructions,
   360 boxes a frame in the firestorm). Integer products where the scales are
   whole numbers would remove four software multiplies per box.
@@ -40,6 +49,19 @@
   blend) 3530 to 1980, the corner maths 889 to 471. Not re-timed on the
   player; the pixels' share there is likely more memory than
   instructions, as each row reads a new texture line.
+- [ ] **A bullet's source rows evict one another in the D-cache.** The
+  bullet page is 1024 texels wide, so its rows are 2048 bytes apart and a
+  15x16 frame's lines fall in two of the 128 sets (4 ways each): a cache
+  model gives 25-31 line misses per bullet even with nothing else running,
+  where a packed copy of the frame's shown texels (about 400 bytes, built
+  on the second draw in a row, dropped with its crop) gives none. Tried
+  and bit-identical, but it costs 140 more instructions a bullet (2139
+  against 1996) and its gain is all in misses, so it waits for a timing
+  on the player before it goes in.
+- [x] **The battle's grid background** (611x238 alpha, drawn at half size
+  every frame, 98% clear): drawn from each row's runs of shown texels,
+  366,000 to 51,000 ARM926 instructions a draw, and 2670 to 817 source
+  lines read.
 - [ ] **Game logic for 370 bullets**: on the player the storm's step went
   from 21.4 to 15.5 ms a frame at its peak once the per-bullet soft-float
   work went (motion 943 to 296 ARM926 instructions a bullet, the
@@ -51,6 +73,39 @@
   1750 to 1115 instructions a bullet, native bodies aside, not yet timed on
   the player. What is left is the float arithmetic itself (eight adds and
   two multiplies a bullet) and the profiled call per instance.
+- [ ] **Draw time outside the rasteriser**: at the firestorm's peak the
+  player shows 14.3 ms of draw a frame, 7.5 of it raster and 2.0 the two
+  Draw events, so about 4.8 ms is the runner's own work. Done, in ARM926
+  instructions a drawn frame: the drawable list's sort, which runs in
+  Runner_drawPre every frame bullets are made or destroyed, 82k to 28k
+  (natural merge, not qsort); the frame index of each sprite draw without
+  a divide, 42 to 20 a draw. Not done, each found in the host harness:
+  the Draw GUI, GUI End, Pre and Post passes each walk all 370 drawables
+  for one handler (about 40k; the event table's bySlot list could give a
+  bitmap of the objects to look at); four projection setups a frame, two
+  soft-float 4x4 multiplies each (about 30k; the inputs repeat, so the
+  result could be kept); and the per-bullet dispatch through
+  Renderer_drawSelf. Together these are under 2 ms by instruction count,
+  so cache misses on the 370 instances, read once per pass, are a likely
+  part of the rest; QEMU does not show them. Not yet timed on the player.
+- [ ] **The firestorm's step at its peak, profiled whole** (the real engine
+  object on QEMU arm926, firestorm frames 60-90, about 300 bullets: some
+  416k instructions a step; the player's phase times are about 30 times
+  these counts in k-instructions, phase for phase). Where it goes:
+  normal 28% (interpreted Steps, then the fire Step: its heart pre-check,
+  dispatch and two timer reads per call), alarm 20% (firestormgen's
+  interpreted Alarm and the bullets' first trig, plus fixed per-frame
+  work: the 256-key keyboard loop, the any-key scan and the mouse's room
+  position in software float), async 12% (it is the outside-room test:
+  the box call and its four adds per bullet), motion 11%, end 10%, begin
+  9% (obj_time's interpreted begin Step; the bullets have no handlers
+  there), cleanup 4% (any destroyed instance sweeps every object's two
+  lists; sweeping only the destroyed instances' objects and ancestors
+  would remove it), pre 3.5%. Next, cheapest first: that cleanup sweep;
+  timing each native run once instead of each call (two slow timer reads
+  per bullet per event on the player); the trig cache key compared as
+  bits; the outside-room test as precomputed per-sprite x and y limits
+  (float addition is monotonic, so each edge test is one compare).
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
