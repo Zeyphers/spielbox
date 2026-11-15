@@ -40,6 +40,19 @@
   blend) 3530 to 1980, the corner maths 889 to 471. Not re-timed on the
   player; the pixels' share there is likely more memory than
   instructions, as each row reads a new texture line.
+- [ ] **A bullet's source rows evict one another in the D-cache.** The
+  bullet page is 1024 texels wide, so its rows are 2048 bytes apart and a
+  15x16 frame's lines fall in two of the 128 sets (4 ways each): a cache
+  model gives 25-31 line misses per bullet even with nothing else running,
+  where a packed copy of the frame's shown texels (about 400 bytes, built
+  on the second draw in a row, dropped with its crop) gives none. Tried
+  and bit-identical, but it costs 140 more instructions a bullet (2139
+  against 1996) and its gain is all in misses, so it waits for a timing
+  on the player before it goes in.
+- [x] **The battle's grid background** (611x238 alpha, drawn at half size
+  every frame, 98% clear): drawn from each row's runs of shown texels,
+  366,000 to 51,000 ARM926 instructions a draw, and 2670 to 817 source
+  lines read.
 - [ ] **Game logic for 370 bullets**: on the player the storm's step went
   from 21.4 to 15.5 ms a frame at its peak once the per-bullet soft-float
   work went (motion 943 to 296 ARM926 instructions a bullet, the
