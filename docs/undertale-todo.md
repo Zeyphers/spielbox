@@ -21,6 +21,15 @@
   house plays two songs at once for its crossfade. Moving libtremor's hot
   code and tables into the codec IRAM (free while the game runs) would cut
   its cache misses, but needs a linker-script change outside `apps-ipod/`.
+  The decoder's hot files are now copies in `tremor_shim/` that give the
+  same PCM to the bit. mus_house1 decodes in about 166 ARM926 instructions
+  a frame, half of them the FFT and the IMDCT's rotations. Still to try:
+  decoding codebook entries straight into the residue add
+  (`decode_packed_block` and `vorbis_book_decodevv_add`, 12%, each call
+  setting up its own bit cache); `ldm`/`stm` pairs in the window
+  overlap-add (`ut_block.c`, 8%); and the divisions, three quarters of
+  which come from `floor1_inverse1`'s `render_point` and
+  `vorbis_book_decodevv_add`'s chunk sizes.
 - [ ] **The collision box's float path** (about 1000 ARM926 instructions,
   360 boxes a frame in the firestorm). Integer products where the scales are
   whole numbers would remove four software multiplies per box.
