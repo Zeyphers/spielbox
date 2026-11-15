@@ -35,8 +35,11 @@
   fill, applied by the first sprite drawn after it. The axis route is now
   fixed point for whole-texel sprites under a power-of-two view scale
   (99% of the firestorm's sprite draws): about 1000 ARM926
-  instructions instead of 2500, bit-identical. The corner maths before it
-  is still software float.
+  instructions instead of 2500, bit-identical. Since then, ARM926
+  instructions per bullet: the pixels (a 15x16 masked 1:1 copy, not a
+  blend) 3530 to 1980, the corner maths 889 to 471. Not re-timed on the
+  player; the pixels' share there is likely more memory than
+  instructions, as each row reads a new texture line.
 - [ ] **Game logic for 370 bullets**: on the player the storm's step went
   from 21.4 to 15.5 ms a frame at its peak once the per-bullet soft-float
   work went (motion 943 to 296 ARM926 instructions a bullet, the
