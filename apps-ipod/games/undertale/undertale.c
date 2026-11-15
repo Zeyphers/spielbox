@@ -294,6 +294,38 @@ static int ut_find_te_gpio(void)
 }
 #endif
 
+/* The rows draw_fps writes, at the bottom of the screen. */
+#define UT_FPS_ROWS 10
+
+/* lcd_update reads the frame where it is, so it is not first copied into
+ * the screen's buffer (which keeps an older frame nothing draws over). The
+ * FPS text goes into the frame itself and the rows under it are put back
+ * afterwards: the renderer's buffer is left as it was. */
+static void ut_present_in_place(fb_data *fb)
+{
+    static struct frame_buffer_t frame_fb;
+    static struct viewport frame_vp;
+    static fb_data under[UT_FPS_ROWS * LCD_WIDTH];
+    fb_data *rows = fb + (LCD_HEIGHT - UT_FPS_ROWS) * LCD_WIDTH;
+    struct viewport *saved;
+
+    frame_fb.fb_ptr = fb;
+    frame_fb.elems = LCD_WIDTH * LCD_HEIGHT;
+    frame_vp.width = LCD_WIDTH;
+    frame_vp.height = LCD_HEIGHT;
+    frame_vp.buffer = &frame_fb;
+    saved = lcd_set_viewport(&frame_vp);
+    if (UT_SHOW_FPS)
+    {
+        memcpy(under, rows, sizeof(under));
+        draw_fps();
+    }
+    lcd_update();
+    if (UT_SHOW_FPS)
+        memcpy(rows, under, sizeof(under));
+    lcd_set_viewport(saved);
+}
+
 void ut_present_frame(const uint16_t *fb, int w, int h)
 {
     int y;
@@ -305,6 +337,16 @@ void ut_present_frame(const uint16_t *fb, int w, int h)
     if (h > UT_SCREEN_H)
         h = UT_SCREEN_H;
 
+    if (w == LCD_WIDTH && h == LCD_HEIGHT &&
+        !(global_status.last_volume_change &&
+          TIME_BEFORE(current_tick,
+                      global_status.last_volume_change + UT_VOL_SHOW_TICKS)))
+    {
+        /* The renderer owns the buffer and gets it back unchanged. */
+        ut_present_in_place((fb_data *)fb);
+        ut_devtest_shot(fb, w, h);
+        return;
+    }
     for (y = 0; y < h; y++)
         memcpy(FBADDR(0, y), fb + (size_t)y * w,
                (size_t)w * sizeof(fb_data));
