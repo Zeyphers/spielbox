@@ -202,9 +202,13 @@ static inline int32_t Renderer_resolveTPAGIndex(DataWin* dataWin, int32_t sprite
     Sprite* sprite = &dataWin->sprt.sprites[spriteIndex];
     if (sprite->textureCount == 0) return -1;
 
-    // Wrap subimage index
-    int32_t frameIndex = subimg % (int32_t) sprite->textureCount;
-    if (0 > frameIndex) frameIndex += (int32_t) sprite->textureCount;
+    // Wrap subimage index. An index already in range is its own remainder,
+    // which spares the ARM926 a software divide on almost every draw.
+    int32_t frameIndex = subimg;
+    if ((uint32_t) frameIndex >= sprite->textureCount) {
+        frameIndex = subimg % (int32_t) sprite->textureCount;
+        if (0 > frameIndex) frameIndex += (int32_t) sprite->textureCount;
+    }
 
     return sprite->tpagIndices[frameIndex];
 }
