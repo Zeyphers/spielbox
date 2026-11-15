@@ -85,7 +85,7 @@ UT_TREMOR_SOURCES := $(filter-out $(UT_TREMOR_DIR)/oggmalloc.c \
 UT_TREMOR_OBJS := $(patsubst $(UT_TREMOR_DIR)/%.c,\
     $(UT_OBJ_DIR)/tremor/%.o,$(UT_TREMOR_SOURCES)) \
     $(UT_TREMOR_SHIM:%=$(UT_OBJ_DIR)/tremor/ut_%.o) \
-    $(UT_OBJ_DIR)/tremor/mdct.o $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o \
+    $(UT_OBJ_DIR)/tremor/ut_mdct.o $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o \
     $(UT_OBJ_DIR)/tremor/mdct_lookup.o
 UT_POD_OBJS := $(patsubst $(UT_DIR)/%.c,$(UT_OBJ_DIR)/pod/%.o,$(UT_POD_SOURCES))
 UT_CIN_OBJS := $(patsubst $(UT_CIN)/%.c,$(UT_OBJ_DIR)/cin/%.o,$(UT_CIN_SOURCES) $(UT_VENDOR_SOURCES))
@@ -180,13 +180,9 @@ $(UT_OBJ_DIR)/tremor/ut_%.o: $(UT_DIR)/tremor_shim/ut_%.c
 	$(SILENT)mkdir -p $(dir $@)
 	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) -c $< -o $@
 
-# mdct.c and its two companions live in codecs/lib, not libtremor, and need a
-# shim in front of their Rockbox-only headers.
-$(UT_OBJ_DIR)/tremor/mdct.o: $(UT_CODECLIB_DIR)/mdct.c
-	$(SILENT)mkdir -p $(dir $@)
-	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) \
-	    -include $(UT_DIR)/tremor_shim/mdct_pre.h -c $< -o $@
-
+# fft-ffmpeg.c and mdct_lookup.c live in codecs/lib, not libtremor, and need
+# a shim in front of their Rockbox-only headers. mdct.c, their companion, is
+# replaced by tremor_shim/ut_mdct.c, which includes that shim itself.
 $(UT_OBJ_DIR)/tremor/fft-ffmpeg.o: $(UT_CODECLIB_DIR)/fft-ffmpeg.c
 	$(SILENT)mkdir -p $(dir $@)
 	$(SILENT)$(CC) $(UT_TREMOR_FLAGS) \
