@@ -9,6 +9,20 @@
 
 #include "math_compat.h"
 
+/* |v| > 0.0001 and |v| < 0.0001 on a float, decided from its bits exactly as
+ * the double comparison decides them (NaN is neither), without software
+ * double maths on the player. 0x38D1B718 is the smallest float above 0.0001. */
+static inline bool Collision_absOverTenThousandth(float v) {
+    union { float f; uint32_t u; } b = { v };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
+    return mag >= 0x38D1B718u && mag <= 0x7F800000u;
+}
+
+static inline bool Collision_absUnderTenThousandth(float v) {
+    union { float f; uint32_t u; } b = { v };
+    return (b.u & 0x7FFFFFFFu) < 0x38D1B718u;
+}
+
 /* cos and sin of the instance's image_angle. A bullet keeps its angle while
  * every frame asks for its box, and the trig is software float on the iPod,
  * so the last angle's pair is kept on the instance. Exact: the same angle
@@ -71,7 +85,7 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     GMLReal originY = (GMLReal) spr->originY;
 
     GMLReal left, right, top, bottom;
-    if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
+    if (Collision_absOverTenThousandth(inst->imageAngle)) {
         VM_BBOX_SOFT(runner, bbox_rotated);
         // Compute rotated AABB: transform the 4 corners of the unrotated bbox
         GMLReal cs, sn;
@@ -202,7 +216,7 @@ static inline InstanceOBB Collision_instanceOBB(Sprite* spr, Instance* inst) {
     obb.ly1 = inst->imageYscale * (marginB - originY);
     if (obb.lx0 > obb.lx1) { GMLReal t = obb.lx0; obb.lx0 = obb.lx1; obb.lx1 = t; }
     if (obb.ly0 > obb.ly1) { GMLReal t = obb.ly0; obb.ly0 = obb.ly1; obb.ly1 = t; }
-    obb.rotated = GMLReal_fabs(inst->imageAngle) > 0.0001;
+    obb.rotated = Collision_absOverTenThousandth(inst->imageAngle);
     if (obb.rotated) {
         Collision_angleTrig(inst, &obb.cs, &obb.sn);
     } else {
@@ -222,7 +236,7 @@ static inline void Collision_obbWorldToLocal(const InstanceOBB* obb, GMLReal wx,
 
 // Returns true iff the OBB needs SAT-style testing rather than AABB. Only sepMasks == 2 sprites that are actually rotated qualify; everything else (axis-aligned, or precise sprites which fall through to per-pixel scans) is handled correctly by AABB.
 static inline bool Collision_obbNeedsSAT(Sprite* spr, Instance* inst) {
-    return spr != nullptr && spr->sepMasks == 2 && GMLReal_fabs(inst->imageAngle) > 0.0001;
+    return spr != nullptr && spr->sepMasks == 2 && Collision_absOverTenThousandth(inst->imageAngle);
 }
 
 static inline bool Collision_rectOverlapsInstance(Runner* runner, Instance* inst, GMLReal rx1, GMLReal ry1, GMLReal rx2, GMLReal ry2) {
@@ -364,15 +378,15 @@ static inline bool Collision_pointInInstance(Sprite* spr, Instance* inst, GMLRea
     if (spr == nullptr) return false;
 
     // Reject degenerate scales to avoid divide-by-zero.
-    if (0.0001 > GMLReal_fabs(inst->imageXscale)) return false;
-    if (0.0001 > GMLReal_fabs(inst->imageYscale)) return false;
+    if (Collision_absUnderTenThousandth(inst->imageXscale)) return false;
+    if (Collision_absUnderTenThousandth(inst->imageYscale)) return false;
 
     // Transform world coords to sprite-local coords
     GMLReal dx = px - inst->x;
     GMLReal dy = py - inst->y;
 
     // Inverse of CW rotation is standard CCW rotation (positive angle)
-    if (GMLReal_fabs(inst->imageAngle) > 0.0001) {
+    if (Collision_absOverTenThousandth(inst->imageAngle)) {
         GMLReal cs, sn;
         Collision_angleTrig(inst, &cs, &sn);
         GMLReal rx = cs * dx - sn * dy;
