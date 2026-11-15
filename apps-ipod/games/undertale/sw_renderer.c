@@ -86,6 +86,11 @@ typedef struct {
 typedef struct {
     uint16_t* rgb;
     uint8_t* alpha;
+    /* The alpha plane, set aside while every alpha in it is 255 (alpha is
+     * then NULL, which every reader takes as 255). A blended draw onto 255
+     * leaves 255, so only an unblended draw, a copy into the surface or a
+     * translucent clear brings it back (swAlphaAttach). */
+    uint8_t* alphaSpare;
     int32_t logicalW, logicalH;
     int32_t w, h;
     float sx, sy;
@@ -493,11 +498,19 @@ static SWTarget* swCurrentTargetInfo(SWRenderer* r) {
     return &r->surfaces[r->targetSurface].target;
 }
 
+static void swAlphaAttach(SWTarget* t) {
+    if (!t->alphaSpare) return;
+    t->alpha = t->alphaSpare;
+    t->alphaSpare = NULL;
+    memset(t->alpha, 255, (size_t) t->w * (size_t) t->h);
+}
+
 /* The current target for drawing into. */
 static SWTarget* swCurrentTarget(SWRenderer* r) {
     SWTarget* t = swCurrentTargetInfo(r);
 
     swFlushFill(r);
+    if (!r->blendEnabled) swAlphaAttach(t);
     if (t == &r->host) swHostWrite(r);
     else if (!r->tileCacheOverride) swSurfaceSettle(r, r->targetSurface);
     return t;
@@ -3112,6 +3125,7 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     }
 
     swFlushFill(r);
+    if (!r->blendEnabled) swAlphaAttach(t);
     for (int32_t y = y0; y < y1; y++) {
         int32_t idx = y * t->w + x0;
         for (int32_t x = x0; x < x1; x++) {
@@ -5107,8 +5121,10 @@ static void swTargetAlloc(SWTarget* t, int32_t logicalW, int32_t logicalH) {
 static void swTargetFree(SWTarget* t) {
     free(t->rgb);
     free(t->alpha);
+    free(t->alphaSpare);
     t->rgb = nullptr;
     t->alpha = nullptr;
+    t->alphaSpare = nullptr;
     t->w = 0;
     t->h = 0;
 }
@@ -5348,6 +5364,7 @@ static void swSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t des
     if (!dst->target.rgb || !src->target.rgb) return;
     swSurfaceSettle(r, srcSurfaceID);
     swSurfaceSettle(r, destSurfaceID);
+    swAlphaAttach(&dst->target);
 
     int32_t sx = part ? srcX : 0;
     int32_t sy = part ? srcY : 0;
@@ -5625,6 +5642,14 @@ static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
     uint8_t a = swAlphaByte(alpha);
     size_t count = (size_t) t->w * (size_t) t->h;
     swFillRGB565Row(t->rgb, count, c);
+    if (a == 255 && (t->alpha || t->alphaSpare) && !r->tileCacheOverride) {
+        if (t->alpha) {
+            t->alphaSpare = t->alpha;
+            t->alpha = NULL;
+        }
+        return;
+    }
+    swAlphaAttach(t);
     if (t->alpha) memset(t->alpha, a, count);
 }
 
