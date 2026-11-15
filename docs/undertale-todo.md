@@ -66,6 +66,24 @@
   Renderer_drawSelf. Together these are under 2 ms by instruction count,
   so cache misses on the 370 instances, read once per pass, are a likely
   part of the rest; QEMU does not show them. Not yet timed on the player.
+- [ ] **The firestorm's step at its peak, profiled whole** (the real engine
+  object on QEMU arm926, firestorm frames 60-90, about 300 bullets: some
+  416k instructions a step; the player's phase times are about 30 times
+  these counts in k-instructions, phase for phase). Where it goes:
+  normal 28% (interpreted Steps, then the fire Step: its heart pre-check,
+  dispatch and two timer reads per call), alarm 20% (firestormgen's
+  interpreted Alarm and the bullets' first trig, plus fixed per-frame
+  work: the 256-key keyboard loop, the any-key scan and the mouse's room
+  position in software float), async 12% (it is the outside-room test:
+  the box call and its four adds per bullet), motion 11%, end 10%, begin
+  9% (obj_time's interpreted begin Step; the bullets have no handlers
+  there), cleanup 4% (any destroyed instance sweeps every object's two
+  lists; sweeping only the destroyed instances' objects and ancestors
+  would remove it), pre 3.5%. Next, cheapest first: that cleanup sweep;
+  timing each native run once instead of each call (two slow timer reads
+  per bullet per event on the player); the trig cache key compared as
+  bits; the outside-room test as precomputed per-sprite x and y limits
+  (float addition is monotonic, so each edge test is one compare).
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
