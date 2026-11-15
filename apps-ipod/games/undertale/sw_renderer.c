@@ -1789,12 +1789,25 @@ static void swColorStateInit(SWColorState* cs, uint32_t color, uint8_t alpha) {
     uint32_t cg = BGR_G(color);
     uint32_t cb = BGR_B(color);
 
+    /* The last colour's tables, since a line of text repeats one. */
+    static SWColorState last;
+    static uint32_t lastColor;
+    static bool lastValid;
+
     cs->alpha = alpha;
     cs->white = (cr == 255 && cg == 255 && cb == 255);
     if (cs->white) return;
-    for (int32_t i = 0; i < 32; i++) cs->r[i] = (uint8_t)((i * cr + 127u) / 255u);
-    for (int32_t i = 0; i < 64; i++) cs->g[i] = (uint8_t)((i * cg + 127u) / 255u);
-    for (int32_t i = 0; i < 32; i++) cs->b[i] = (uint8_t)((i * cb + 127u) / 255u);
+    color &= 0xFFFFFFu;
+    if (!lastValid || color != lastColor) {
+        for (int32_t i = 0; i < 32; i++) last.r[i] = (uint8_t)((i * cr + 127u) / 255u);
+        for (int32_t i = 0; i < 64; i++) last.g[i] = (uint8_t)((i * cg + 127u) / 255u);
+        for (int32_t i = 0; i < 32; i++) last.b[i] = (uint8_t)((i * cb + 127u) / 255u);
+        lastColor = color;
+        lastValid = true;
+    }
+    memcpy(cs->r, last.r, sizeof(cs->r));
+    memcpy(cs->g, last.g, sizeof(cs->g));
+    memcpy(cs->b, last.b, sizeof(cs->b));
 }
 
 static inline void swBlendRGB565(SWRenderer* r, SWTarget* t, int32_t idx, uint16_t src, uint8_t a, int32_t mode) {
@@ -2500,6 +2513,65 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
     int32_t texW = tex->w;
     int32_t texH = tex->h;
     int32_t dstW = t->w;
+    int32_t uLast = uStart + (ix1 - ix0 - 1) * uStep;
+
+    /* A tinted opaque draw with the normal blend and every sample inside a
+     * row, as coloured text is: an opaque texel blends to its tinted colour
+     * exactly (swDiv255(s * 255) == s, alpha to 255), so it is stored, and
+     * only partial coverage goes through swBlendRGB565. */
+    if (cs->alpha == 255 && !cs->white && r->blendEnabled &&
+        r->blendMode == bm_normal && !r->fogEnabled &&
+        !r->alphaTestEnabled && r->colorWriteR && r->colorWriteG &&
+        r->colorWriteB && r->colorWriteA &&
+        (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
+        (uLast >> 16) >= 0 && (uLast >> 16) < texW) {
+        const uint16_t* srcRgb = tex->rgb;
+        const uint8_t* srcMask = tex->alpha ? NULL : tex->mask;
+        const uint8_t* tr = cs->r;
+        const uint8_t* tg = cs->g;
+        const uint8_t* tb = cs->b;
+        uint16_t* dstRgb = t->rgb;
+
+        for (int32_t y = iy0; y < iy1; y++) {
+            int32_t ty = v >> 16;
+            if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+            int32_t srcBase = ty * texW;
+            int32_t u = uStart;
+            int32_t dstIdx = y * dstW + ix0;
+
+            if (srcMask && !t->alpha) {
+                for (int32_t x = ix0; x < ix1; x++, u += uStep, dstIdx++) {
+                    int32_t idx = srcBase + (u >> 16);
+                    uint32_t src;
+
+                    if (!((srcMask[idx >> 3] >> (idx & 7)) & 1)) continue;
+                    src = srcRgb[idx];
+                    dstRgb[dstIdx] = swPack(tr[src >> 11], tg[(src >> 5) & 63],
+                                            tb[src & 31]);
+                }
+                v += vStep;
+                continue;
+            }
+            for (int32_t x = ix0; x < ix1; x++, u += uStep, dstIdx++) {
+                int32_t idx = srcBase + (u >> 16);
+                uint32_t ta = swTextureAlpha(tex, idx);
+                uint16_t src;
+
+                if (ta == 0) continue;
+                src = srcRgb[idx];
+                src = swPack(tr[(src >> 11) & 31], tg[(src >> 5) & 63],
+                             tb[src & 31]);
+                if (ta == 255) {
+                    dstRgb[dstIdx] = src;
+                    if (t->alpha) t->alpha[dstIdx] = 255;
+                } else {
+                    swBlendRGB565(r, t, dstIdx, src, (uint8_t) ta, bm_normal);
+                }
+            }
+            v += vStep;
+        }
+        return;
+    }
 
     for (int32_t y = iy0; y < iy1; y++) {
         int32_t ty = v >> 16;
