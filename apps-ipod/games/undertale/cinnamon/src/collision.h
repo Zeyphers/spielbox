@@ -67,6 +67,16 @@ static inline Sprite* Collision_getSprite(DataWin* dataWin, Instance* inst) {
     return &dataWin->sprt.sprites[sprIdx];
 }
 
+// The sprite's collision margins and origin as reals.
+static inline void Collision_spriteMargins(Sprite* spr, GMLReal* marginL, GMLReal* marginR, GMLReal* marginT, GMLReal* marginB, GMLReal* originX, GMLReal* originY) {
+    *marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
+    *marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
+    *marginT = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginTop;
+    *marginB = (spr->bboxMode == 1) ? (GMLReal) spr->height : (GMLReal) (spr->marginBottom + 1);
+    *originX = (GMLReal) spr->originX;
+    *originY = (GMLReal) spr->originY;
+}
+
 // Computes the axis-aligned bounding box for an instance using its collision sprite
 static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst) {
     InstanceBBox ret;
@@ -77,16 +87,14 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     }
 
     VM_BBOX_SOFT(runner, bbox_calls);
-    GMLReal marginL = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginLeft;
-    GMLReal marginR = (spr->bboxMode == 1) ? (GMLReal) spr->width : (GMLReal) (spr->marginRight + 1);
-    GMLReal marginT = (spr->bboxMode == 1) ? 0.0 : (GMLReal) spr->marginTop;
-    GMLReal marginB = (spr->bboxMode == 1) ? (GMLReal) spr->height : (GMLReal) (spr->marginBottom + 1);
-    GMLReal originX = (GMLReal) spr->originX;
-    GMLReal originY = (GMLReal) spr->originY;
+    /* Converted only on the two paths that use them: the integer paths
+     * need none of the six software conversions. */
+    GMLReal marginL, marginR, marginT, marginB, originX, originY;
 
     GMLReal left, right, top, bottom;
     if (Collision_absOverTenThousandth(inst->imageAngle)) {
         VM_BBOX_SOFT(runner, bbox_rotated);
+        Collision_spriteMargins(spr, &marginL, &marginR, &marginT, &marginB, &originX, &originY);
         // Compute rotated AABB: transform the 4 corners of the unrotated bbox
         GMLReal cs, sn;
         Collision_angleTrig(inst, &cs, &sn);
@@ -158,8 +166,43 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
                 done = true;
             }
         }
+        /* A moving bullet's position is fractional but its scale is a
+         * whole number: each scaled margin is then an integer below 2^24,
+         * exact as a float product, so one float add per edge gives the
+         * float expression's result. A zero scale keeps the float path,
+         * which has the sign of zero right. */
+        if (!done && VM_realToInt32(inst->imageXscale, &xsi) &&
+            VM_realToInt32(inst->imageYscale, &ysi) && xsi != 0 && ysi != 0) {
+            int32_t ox = spr->originX, oy = spr->originY;
+            int32_t l0 = (spr->bboxMode == 1) ? 0 : spr->marginLeft;
+            int32_t r0 = (spr->bboxMode == 1) ? spr->width :
+                         (spr->marginRight + 1);
+            int32_t t0 = (spr->bboxMode == 1) ? 0 : spr->marginTop;
+            int32_t b0 = (spr->bboxMode == 1) ? spr->height :
+                         (spr->marginBottom + 1);
+            int64_t pl = (int64_t) xsi * (l0 - ox);
+            int64_t pr = (int64_t) xsi * (r0 - ox);
+            int64_t pt = (int64_t) ysi * (t0 - oy);
+            int64_t pb = (int64_t) ysi * (b0 - oy);
+            const int64_t lim = (int64_t) 1 << 24;
+
+            if (pl > -lim && pl < lim && pr > -lim && pr < lim &&
+                pt > -lim && pt < lim && pb > -lim && pb < lim) {
+                /* x + p is monotonic in p, and equal sums are equal bits,
+                 * so the integer order decides the float swap. */
+                if (pl > pr) { int64_t tmp = pl; pl = pr; pr = tmp; }
+                if (pt > pb) { int64_t tmp = pt; pt = pb; pb = tmp; }
+                left = inst->x + (GMLReal) (int32_t) pl;
+                right = inst->x + (GMLReal) (int32_t) pr;
+                top = inst->y + (GMLReal) (int32_t) pt;
+                bottom = inst->y + (GMLReal) (int32_t) pb;
+                VM_BBOX_SOFT(runner, bbox_int);
+                done = true;
+            }
+        }
         if (!done) {
             // No rotation fast path
+            Collision_spriteMargins(spr, &marginL, &marginR, &marginT, &marginB, &originX, &originY);
             left   = inst->x + inst->imageXscale * (marginL - originX);
             right  = inst->x + inst->imageXscale * (marginR - originX);
             top    = inst->y + inst->imageYscale * (marginT - originY);
