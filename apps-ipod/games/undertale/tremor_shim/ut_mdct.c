@@ -22,8 +22,7 @@
  * that skips the spectrum's zeros. Most of the input is zero after the
  * floor (both values of a pair in about two pairs of three), and a zero
  * contributes nothing to the exact products, so a pair with a zero takes
- * two multiplies or none. On ARM the post-rotation is an assembly loop.
- * The output is the same to the bit. */
+ * two multiplies or none. The output is the same to the bit. */
 
 #include "mdct_pre.h"
 #include "mdct.h"
@@ -356,52 +355,6 @@ void ff_imdct_half(unsigned int nbits, fixed32 *output, const fixed32 *input)
             }
 #else
             fixed32 * z2 = (fixed32 *)(&z[n4-1]);
-#ifdef CPU_ARM
-            /* The loop below in ARM. Each product is the high word of one
-             * smull, MULT32, and each output is a sum or difference of two
-             * of them, negated, then doubled once: the same value to the bit
-             * as the negated difference or sum of two MULT31s. */
-            unsigned int ns = newstep*4;
-
-            asm volatile (
-                "cmp    %[z1], %[z2]\n\t"
-                "bcs    2f\n\t"
-                "1:\n\t"
-                "ldmia  %[z1], {r4, r5}\n\t"
-                "ldmia  %[T], {r6, r7}\n\t"
-                "add    %[T], %[T], %[ns]\n\t"
-                "smull  r8, r9, r4, r7\n\t"
-                "smull  r8, r10, r5, r6\n\t"
-                "sub    r9, r9, r10\n\t"
-                "smull  r8, r10, r4, r6\n\t"
-                "smull  r8, r11, r5, r7\n\t"
-                "add    r10, r10, r11\n\t"
-                "ldmia  %[z2], {r4, r5}\n\t"
-                "ldmia  %[T], {r6, r7}\n\t"
-                "add    %[T], %[T], %[ns]\n\t"
-                "smull  r8, r11, r4, r6\n\t"
-                "smull  r8, r12, r5, r7\n\t"
-                "sub    r11, r11, r12\n\t"
-                "smull  r8, r12, r4, r7\n\t"
-                "smull  r8, lr, r5, r6\n\t"
-                "add    r12, r12, lr\n\t"
-                "mov    r4, r9, lsl #1\n\t"
-                "rsb    r5, r12, #0\n\t"
-                "mov    r5, r5, lsl #1\n\t"
-                "stmia  %[z1]!, {r4, r5}\n\t"
-                "mov    r6, r11, lsl #1\n\t"
-                "rsb    r7, r10, #0\n\t"
-                "mov    r7, r7, lsl #1\n\t"
-                "stmia  %[z2], {r6, r7}\n\t"
-                "sub    %[z2], %[z2], #8\n\t"
-                "cmp    %[z1], %[z2]\n\t"
-                "bcc    1b\n\t"
-                "2:\n\t"
-                : [z1] "+r" (z1), [z2] "+r" (z2), [T] "+r" (T)
-                : [ns] "r" (ns)
-                : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-                  "lr", "cc", "memory");
-#else
             while(z1<z2)
             {
                 fixed32 r0,i0,r1,i1;
@@ -414,7 +367,6 @@ void ff_imdct_half(unsigned int nbits, fixed32 *output, const fixed32 *input)
                 z1+=2;
                 z2-=2;
             }
-#endif
 #endif 
             break;
         }
