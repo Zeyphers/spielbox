@@ -2307,6 +2307,49 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                 return;
             }
 
+            /* A row of a small sprite, as a bullet is, takes its mask bits
+             * in one word and copies each run of shown texels. */
+            if (w <= 24) {
+                for (int32_t y = iy0; y < iy1; y++) {
+                    int32_t srcBase = (v0 + (y - iy0)) * texW + u0;
+                    const uint8_t* mp = mask + (srcBase >> 3);
+                    const uint16_t* src = srcRgb + srcBase;
+                    uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
+                    uint8_t* dstA = NULL;
+                    int32_t bit = srcBase & 7;
+                    int32_t nbytes = (bit + w + 7) >> 3;
+                    uint32_t m = mp[0];
+
+                    if (dstAlpha) dstA = dstAlpha + (size_t) y * dstW + ix0;
+                    /* Only the bytes the row reaches: the last row of the
+                     * page ends the mask. */
+                    if (nbytes > 1) m |= (uint32_t) mp[1] << 8;
+                    if (nbytes > 2) m |= (uint32_t) mp[2] << 16;
+                    if (nbytes > 3) m |= (uint32_t) mp[3] << 24;
+                    m = (m >> bit) & ((1u << w) - 1u);
+                    while (m) {
+                        int32_t skip = __builtin_ctz(m);
+                        int32_t run;
+
+                        m >>= skip;
+                        dst += skip;
+                        src += skip;
+                        if (dstA) dstA += skip;
+                        /* w <= 24 leaves the top bit clear, so ~m has a
+                         * set bit. */
+                        run = __builtin_ctz(~m);
+                        m >>= run;
+                        if (dstA) {
+                            memset(dstA, 255, (size_t) run);
+                            dstA += run;
+                        }
+                        for (const uint16_t* end = src + run; src < end;)
+                            *dst++ = *src++;
+                    }
+                }
+                return;
+            }
+
             /* The same where the page is masked: one bit a texel, so a whole
              * mask byte copies eight of them, which is most of a page. */
             for (int32_t y = iy0; y < iy1; y++) {
