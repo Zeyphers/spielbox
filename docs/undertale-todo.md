@@ -32,17 +32,18 @@
   (three matrix transforms, four ceilf and the fixed-point conversions,
   all software float), 8 us of corner maths, about 55 us of pixels for
   some 350 pixels, and about 30 us that is really the merged darkening
-  fill, applied by the first sprite drawn after it. Doing the axis route in
-  fixed point is the next step; it has to stay bit-identical.
-- [ ] **Game logic for 370 bullets was 21-23 ms a frame**, what held the
-  storm's peak at about 9 of 30 frames drawn. The soft-float work per
-  bullet is now mostly gone (QEMU instruction counts): motion 943 to 296
-  (the near-integer snap and the zero tests from the bits), the
-  outside-room box 949 to 581 plus its compares, and no locals frame (a
-  TLSF malloc and free) for the native fire and end steps. Not yet timed
-  on the player; the drawn count at the peak is the number to check.
-  Still left per bullet: the four adds of the box, the image_index add,
-  and the runner's dispatch of the two native steps.
+  fill, applied by the first sprite drawn after it. The axis route is now
+  fixed point for whole-texel sprites under a power-of-two view scale
+  (99% of the firestorm's sprite draws): about 1000 ARM926
+  instructions instead of 2500, bit-identical. The corner maths before it
+  is still software float.
+- [ ] **Game logic for 370 bullets**: on the player the storm's step went
+  from 21.4 to 15.5 ms a frame at its peak once the per-bullet soft-float
+  work went (motion 943 to 296 ARM926 instructions a bullet, the
+  outside-room box 949 to 581, no locals frame for the native steps), but
+  the peak still draws about 8 of 30: drawing the bullets is now the
+  larger cost. Still left per bullet: the four adds of the box, the
+  image_index add, and the runner's dispatch of the two native steps.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
