@@ -376,6 +376,31 @@ Instance* VM_findInstanceByTarget(VMContext* ctx, int32_t target);
 VMContext* VM_create(DataWin* dataWin);
 void VM_reset(VMContext* ctx);
 RValue VM_executeCode(VMContext* ctx, int32_t codeIndex);
+
+/* A run of calls to one script that the fast path runs natively, made with
+ * the state VM_executeCode would set for each call set once for the run.
+ * Begin saves that state, each call does what VM_executeCode does around a
+ * native call, and end restores it. A call returns false, having done
+ * nothing, when the fast path declines; VM_executeCode then runs it. */
+typedef struct {
+    int32_t codeIndex;
+    Instance* savedInstance;
+    uint8_t* savedBytecodeBase;
+    uint32_t savedIP;
+    uint32_t savedCodeEnd;
+    const char* savedCodeName;
+    RValue* savedLocalVars;
+    uint32_t savedLocalVarCount;
+    IntIntHashMap* savedCodeLocalsSlotMap;
+    int32_t savedCodeIndex;
+    int32_t savedSavearefBalance;
+    const char* savedRequireCode;
+    unsigned int savedRequireIp;
+} VMNativeRun;
+
+bool VM_beginNativeRun(VMContext* ctx, int32_t codeIndex, VMNativeRun* run);
+bool VM_callNative(VMContext* ctx, VMNativeRun* run, Instance* instance);
+void VM_endNativeRun(VMContext* ctx, VMNativeRun* run);
 void VM_logEventProfile(VMContext* ctx, uint32_t frames);
 RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t argCount);
 void VM_free(VMContext* ctx);

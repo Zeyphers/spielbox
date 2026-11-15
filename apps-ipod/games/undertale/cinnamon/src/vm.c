@@ -4101,6 +4101,115 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
     return result;
 }
 
+bool VM_beginNativeRun(VMContext* ctx, int32_t codeIndex, VMNativeRun* run) {
+    /* With values on the caller's stack VM_executeCode moves them aside
+     * for each call; such runs are left to it. */
+    if (ctx->stack.top != 0) return false;
+    require(codeIndex >= 0 && ctx->dataWin->code.count > (uint32_t) codeIndex);
+    CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];
+
+    run->codeIndex = codeIndex;
+    run->savedInstance = (Instance*) ctx->currentInstance;
+    run->savedBytecodeBase = ctx->bytecodeBase;
+    run->savedIP = ctx->ip;
+    run->savedCodeEnd = ctx->codeEnd;
+    run->savedCodeName = ctx->currentCodeName;
+    run->savedLocalVars = ctx->localVars;
+    run->savedLocalVarCount = ctx->localVarCount;
+    run->savedCodeLocalsSlotMap = ctx->currentCodeLocalsSlotMap;
+    run->savedCodeIndex = ctx->currentCodeIndex;
+    run->savedSavearefBalance = ctx->savearefBalance;
+    run->savedRequireCode = ut_require_code;
+    run->savedRequireIp = ut_require_ip;
+
+    if (ctx->execDepth == 0 && ctx->eventUs == nullptr) {
+        ctx->eventUs = (uint32_t *)safeCalloc(ctx->dataWin->code.count,
+                                              sizeof(uint32_t));
+        ctx->eventCalls = (uint32_t *)safeCalloc(
+            ctx->dataWin->code.count, sizeof(uint32_t));
+    }
+
+    ctx->bytecodeBase = ctx->dataWin->bytecodeBuffer + (code->bytecodeAbsoluteOffset - ctx->dataWin->bytecodeBufferBase);
+    ctx->ip = code->offset;
+    ctx->codeEnd = code->length;
+    ctx->currentCodeName = code->name;
+    ctx->currentCodeIndex = codeIndex;
+    ut_require_code = code->name;
+    ut_require_ip = 0;
+    setCurrentCodeLocalsSlotMap(ctx);
+    ctx->localVars = nullptr;
+    ctx->localVarCount = 0;
+    ctx->savearefBalance = 0;
+    return true;
+}
+
+bool VM_callNative(VMContext* ctx, VMNativeRun* run, Instance* instance) {
+    int32_t codeIndex = run->codeIndex;
+    unsigned int execSlot = s_execRingNext;
+    bool profileEvent = ctx->execDepth == 0;
+    uint32_t profileStart = 0;
+    RValue result = RValue_makeUndefined();
+
+    Instance_syncSpeed(instance);
+    ctx->currentInstance = instance;
+
+#ifdef SIMULATOR
+    {
+        const char *force = getenv("UNDERTALE_FORCE_ABORT");
+
+        if (force && *force && ctx->currentCodeName != NULL &&
+            (strcmp(force, "*") == 0 ||
+             strcmp(force, ctx->currentCodeName) == 0)) {
+            ut_vm_exec_ring_dump();
+            abort();
+        }
+    }
+#endif
+
+    if (profileEvent) profileStart = ut_usec();
+    ctx->execDepth++;
+    s_execCtx = ctx;
+    s_execRing[execSlot].name = ctx->currentCodeName;
+    s_execRing[execSlot].topIn = 0;
+    s_execRing[execSlot].topOut = UT_EXEC_RING_RUNNING;
+    s_execRingNext = (execSlot + 1) % UT_EXEC_RING;
+    if (s_execRingCount < UT_EXEC_RING)
+        s_execRingCount++;
+
+    if (!ut_fastpath_try_execute(ctx, codeIndex, &result)) {
+        s_execRing[execSlot].topOut = 0;
+        ctx->execDepth--;
+        return false;
+    }
+
+    s_execRing[execSlot].topOut = (uint32_t) ctx->stack.top;
+    requireMessage(ctx->savearefBalance == 0, "SAVEAREF/RESTOREAREF imbalance at end of VM_executeCode (unpaired SAVEAREF)");
+    unwindVMStack(ctx, 0);
+
+    ctx->execDepth--;
+    if (profileEvent) {
+        ctx->eventUs[codeIndex] += ut_usec() - profileStart;
+        ctx->eventCalls[codeIndex]++;
+    }
+    RValue_free(&result);
+    return true;
+}
+
+void VM_endNativeRun(VMContext* ctx, VMNativeRun* run) {
+    ctx->currentInstance = run->savedInstance;
+    ctx->bytecodeBase = run->savedBytecodeBase;
+    ctx->ip = run->savedIP;
+    ctx->codeEnd = run->savedCodeEnd;
+    ctx->currentCodeName = run->savedCodeName;
+    ctx->localVars = run->savedLocalVars;
+    ctx->localVarCount = run->savedLocalVarCount;
+    ctx->currentCodeLocalsSlotMap = run->savedCodeLocalsSlotMap;
+    ctx->currentCodeIndex = run->savedCodeIndex;
+    ctx->savearefBalance = run->savedSavearefBalance;
+    ut_require_code = run->savedRequireCode;
+    ut_require_ip = run->savedRequireIp;
+}
+
 /* Logs the six costliest entries of a profile as microseconds and calls per
  * game frame, and the total of every entry, then resets it. */
 static void logTopProfile(VMContext* ctx, const char* label, uint32_t* us,

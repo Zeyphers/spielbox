@@ -1851,6 +1851,13 @@ void ut_fastpath_init(VMContext *ctx)
            s_shadow ? "shadow" : "native");
 }
 
+bool ut_fastpath_is_native_step(int32_t code_index)
+{
+    return code_index >= 0 &&
+           (code_index == s_bul_code || code_index == s_blt_code ||
+            code_index == s_fire_code);
+}
+
 bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
                              RValue *result)
 {
@@ -1920,6 +1927,12 @@ void ut_fastpath_after_execute(VMContext *ctx, int32_t code_index,
 void ut_fastpath_init(VMContext *ctx)
 {
     (void) ctx;
+}
+
+bool ut_fastpath_is_native_step(int32_t code_index)
+{
+    (void) code_index;
+    return false;
 }
 
 bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
