@@ -864,27 +864,23 @@ static void drawSortMerge(DrawSortItem* items, DrawSortItem* tmp, int32_t lo, in
 }
 
 /* A natural merge sort: the list is a few runs (the bullets are one, in
- * reverse), each found and merged smallest first. */
+ * reverse), each found and merged smallest first. Its buffers live for one
+ * call: the heap is rebuilt each time the game starts, so a static buffer
+ * would outlive the heap it came from. */
 static void sortDrawables(Drawable* d, int32_t n) {
-    static DrawSortItem* items;
-    static DrawSortItem* tmp;
-    static Drawable* copy;
-    static int32_t cap;
+    DrawSortItem* items;
+    DrawSortItem* tmp;
+    Drawable* copy;
     int32_t runStart[64], runLen = 0;
 
     if (n < 2) return;
-    if (n > cap) {
+    items = malloc(sizeof(*items) * (size_t) n);
+    tmp = malloc(sizeof(*tmp) * (size_t) n);
+    copy = malloc(sizeof(*copy) * (size_t) n);
+    if (!items || !tmp || !copy) {
         free(items); free(tmp); free(copy);
-        cap = n * 2;
-        items = malloc(sizeof(*items) * (size_t) cap);
-        tmp = malloc(sizeof(*tmp) * (size_t) cap);
-        copy = malloc(sizeof(*copy) * (size_t) cap);
-        if (!items || !tmp || !copy) {
-            free(items); free(tmp); free(copy);
-            items = tmp = NULL; copy = NULL; cap = 0;
-            qsort(d, (size_t) n, sizeof(Drawable), compareDrawables);
-            return;
-        }
+        qsort(d, (size_t) n, sizeof(Drawable), compareDrawables);
+        return;
     }
     for (int32_t i = 0; i < n; i++) {
         DrawKey k = drawableKey(&d[i]);
@@ -925,6 +921,7 @@ static void sortDrawables(Drawable* d, int32_t n) {
     }
     memcpy(copy, d, sizeof(Drawable) * (size_t) n);
     for (int32_t i = 0; i < n; i++) d[i] = copy[items[i].idx];
+    free(items); free(tmp); free(copy);
 }
 
 static bool isDrawableArraySorted(Drawable* drawables, int32_t count) {
