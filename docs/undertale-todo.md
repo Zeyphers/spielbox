@@ -51,6 +51,21 @@
   1750 to 1115 instructions a bullet, native bodies aside, not yet timed on
   the player. What is left is the float arithmetic itself (eight adds and
   two multiplies a bullet) and the profiled call per instance.
+- [ ] **Draw time outside the rasteriser**: at the firestorm's peak the
+  player shows 14.3 ms of draw a frame, 7.5 of it raster and 2.0 the two
+  Draw events, so about 4.8 ms is the runner's own work. Done, in ARM926
+  instructions a drawn frame: the drawable list's sort, which runs in
+  Runner_drawPre every frame bullets are made or destroyed, 82k to 28k
+  (natural merge, not qsort); the frame index of each sprite draw without
+  a divide, 42 to 20 a draw. Not done, each found in the host harness:
+  the Draw GUI, GUI End, Pre and Post passes each walk all 370 drawables
+  for one handler (about 40k; the event table's bySlot list could give a
+  bitmap of the objects to look at); four projection setups a frame, two
+  soft-float 4x4 multiplies each (about 30k; the inputs repeat, so the
+  result could be kept); and the per-bullet dispatch through
+  Renderer_drawSelf. Together these are under 2 ms by instruction count,
+  so cache misses on the 370 instances, read once per pass, are a likely
+  part of the rest; QEMU does not show them. Not yet timed on the player.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
