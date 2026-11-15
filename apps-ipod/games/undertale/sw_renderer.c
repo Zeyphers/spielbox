@@ -204,6 +204,11 @@ typedef struct SWRenderer {
     bool axisAligned;
     bool hostClearPending;
     uint16_t hostClearColor;
+    /* The surface whose RGB buffer the 1:1 present handed to the host, or
+     * -1. Its pixels are the host's as they were then; the host's buffer is
+     * copied back into it before either is next touched (swSurfaceSettle,
+     * swHostWrite) unless a full clear of the surface comes first. */
+    int32_t swappedSurface;
     /* A translucent solid fill not yet applied (swFillRectFb): a following
      * fill of the same rectangle and target folds into its tables, so the
      * firestorm's three stacked screen overlays are one pass, not three. Any
@@ -389,6 +394,14 @@ static SWRenderer* swRenderer(Renderer* renderer) {
     return (SWRenderer*) renderer;
 }
 
+/* Gives a surface back the pixels the present swapped out of it. */
+static void swSurfaceSettle(SWRenderer* r, int32_t id) {
+    if (id < 0 || id != r->swappedSurface) return;
+    r->swappedSurface = -1;
+    memcpy(r->surfaces[id].target.rgb, r->host.rgb,
+           (size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT * sizeof(uint16_t));
+}
+
 /* The host clear is deferred: a full-screen blit of the application surface
  * overwrites every host pixel, so the clear is only done if something else
  * reaches the host first. */
@@ -396,9 +409,16 @@ static void swHostSettle(SWRenderer* r) {
     size_t count = (size_t) SW_RENDERER_WIDTH * SW_RENDERER_HEIGHT;
 
     if (!r->hostClearPending) return;
+    swSurfaceSettle(r, r->swappedSurface);
     r->hostClearPending = false;
     swFillRGB565Row(r->host.rgb, count, r->hostClearColor);
     if (r->host.alpha) memset(r->host.alpha, 255, count);
+}
+
+/* Before the host's pixels change. */
+static void swHostWrite(SWRenderer* r) {
+    swSurfaceSettle(r, r->swappedSurface);
+    swHostSettle(r);
 }
 
 /* Applies one solid fill's channel tables to a rectangle of a target. */
@@ -478,7 +498,8 @@ static SWTarget* swCurrentTarget(SWRenderer* r) {
     SWTarget* t = swCurrentTargetInfo(r);
 
     swFlushFill(r);
-    if (t == &r->host) swHostSettle(r);
+    if (t == &r->host) swHostWrite(r);
+    else if (!r->tileCacheOverride) swSurfaceSettle(r, r->targetSurface);
     return t;
 }
 
@@ -3008,7 +3029,8 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     /* Not swCurrentTarget: that would apply a pending fill this one may
      * fold into. */
     SWTarget* t = swCurrentTargetInfo(r);
-    if (t == &r->host) swHostSettle(r);
+    if (t == &r->host) swHostWrite(r);
+    else if (!r->tileCacheOverride) swSurfaceSettle(r, r->targetSurface);
     if (!t || !t->rgb || alpha == 0) return;
     if (x0 < r->clipX0) x0 = r->clipX0;
     if (y0 < r->clipY0) y0 = r->clipY0;
@@ -5140,6 +5162,7 @@ static void swSurfaceResize(Renderer* renderer, int32_t surfaceID, int32_t width
     SWSurface* s = &r->surfaces[surfaceID];
     if (s->target.logicalW == width && s->target.logicalH == height) return;
 
+    if (r->swappedSurface == surfaceID) r->swappedSurface = -1;
     swTargetFree(&s->target);
     swTargetAlloc(&s->target, width, height);
     if (r->targetSurface == surfaceID) swSetClipFull(r, &s->target);
@@ -5154,6 +5177,7 @@ static void swSurfaceFree(Renderer* renderer, int32_t surfaceID) {
     if (surfaceID == renderer->runner->applicationSurfaceId) return;
 
     SWSurface* s = &r->surfaces[surfaceID];
+    if (r->swappedSurface == surfaceID) r->swappedSurface = -1;
     swTargetFree(&s->target);
     s->used = false;
     if (r->targetSurface == surfaceID) {
@@ -5246,6 +5270,7 @@ static void swDrawSurface(Renderer* renderer, int32_t surfaceID,
     if (!swSurfaceExists(renderer, surfaceID)) return;
     SWSurface* s = &r->surfaces[surfaceID];
     if (!s->target.rgb) return;
+    swSurfaceSettle(r, surfaceID);
 
     if (srcWidth < 0) {
         srcLeft = 0;
@@ -5321,6 +5346,8 @@ static void swSurfaceCopy(Renderer* renderer, int32_t destSurfaceID, int32_t des
     SWSurface* dst = &r->surfaces[destSurfaceID];
     SWSurface* src = &r->surfaces[srcSurfaceID];
     if (!dst->target.rgb || !src->target.rgb) return;
+    swSurfaceSettle(r, srcSurfaceID);
+    swSurfaceSettle(r, destSurfaceID);
 
     int32_t sx = part ? srcX : 0;
     int32_t sy = part ? srcY : 0;
@@ -5360,6 +5387,7 @@ static bool swSurfaceGetPixels(Renderer* renderer, int32_t surfaceID, uint8_t* o
         }
         return false;
     }
+    swSurfaceSettle(r, surfaceID);
 
     int32_t outW = s->target.logicalW;
     int32_t outH = s->target.logicalH;
@@ -5440,9 +5468,12 @@ static void swEndFrameInit(Renderer* renderer) {
     }
 }
 
-static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
+static void swBlitSurfaceToHost(SWRenderer* r, int32_t id) {
+    SWSurface* s = &r->surfaces[id];
+
     swFlushFill(r);
     if (!s->target.rgb) return;
+    swSurfaceSettle(r, r->swappedSurface);
 
     int32_t logW = s->target.logicalW > 0 ? s->target.logicalW : r->gameW;
     int32_t logH = s->target.logicalH > 0 ? s->target.logicalH : r->gameH;
@@ -5464,17 +5495,23 @@ static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
         size_t rowBytes = (size_t) effW * sizeof(uint16_t);
         if (s->target.h == effH && startX == 0 && startY == 0 &&
             r->host.w == effW && r->host.h == effH) {
-            /* Every host pixel and alpha byte is written here, so a pending
-             * clear has nothing left to do. */
+            /* Every host pixel and alpha byte is replaced here, so a pending
+             * clear has nothing left to do. The buffers trade places instead
+             * of being copied: a surface is usually cleared whole before it
+             * is next read, and then the copy is never needed. */
+            uint16_t* rgb = r->host.rgb;
+
             if (r->hostClearPending) {
                 r->hostClearPending = false;
                 r->stats.host_clears_skipped++;
             }
-            memcpy(r->host.rgb, s->target.rgb, rowBytes * (size_t) effH);
+            r->host.rgb = s->target.rgb;
+            s->target.rgb = rgb;
+            r->swappedSurface = id;
             if (r->host.alpha) memset(r->host.alpha, 255, (size_t) effW * (size_t) effH);
             return;
         }
-        swHostSettle(r);
+        swHostWrite(r);
         for (int32_t y = 0; y < effH; y++) {
             int32_t sy = y * s->target.h / effH;
             if (sy >= s->target.h) sy = s->target.h - 1;
@@ -5486,7 +5523,7 @@ static void swBlitSurfaceToHost(SWRenderer* r, SWSurface* s) {
         return;
     }
 
-    swHostSettle(r);
+    swHostWrite(r);
     for (int32_t y = 0; y < effH; y++) {
         int32_t sy = y * s->target.h / effH;
         if (sy >= s->target.h) sy = s->target.h - 1;
@@ -5509,7 +5546,7 @@ static void swEndFrameEnd(Renderer* renderer) {
 
     int32_t appId = renderer->runner->applicationSurfaceId;
     if (appId < 0 || (uint32_t) appId >= r->surfaceCount || !r->surfaces[appId].used) return;
-    swBlitSurfaceToHost(r, &r->surfaces[appId]);
+    swBlitSurfaceToHost(r, appId);
 }
 
 static void swBeginView(Renderer* renderer, MAYBE_UNUSED int32_t viewX, MAYBE_UNUSED int32_t viewY,
@@ -5574,6 +5611,10 @@ static void swEndGUI(Renderer* renderer) {
 
 static void swClearScreen(Renderer* renderer, uint32_t color, float alpha) {
     SWRenderer* r = swRenderer(renderer);
+    /* Every pixel is replaced, so a swapped-out buffer needs no copy back. */
+    if (!r->tileCacheOverride && r->targetSurface >= 0 &&
+        r->targetSurface == r->swappedSurface)
+        r->swappedSurface = -1;
     SWTarget* t = swCurrentTarget(r);
     if (!t || !t->rgb) return;
 
@@ -5851,6 +5892,7 @@ static void swInit(Renderer* renderer, DataWin* dataWin) {
     }
     r->wvpValid = false;
     r->targetSurface = -1;
+    r->swappedSurface = -1;
     r->clipX0 = 0;
     r->clipY0 = 0;
     r->clipX1 = SW_RENDERER_WIDTH;
