@@ -32,8 +32,11 @@
   (three matrix transforms, four ceilf and the fixed-point conversions,
   all software float), 8 us of corner maths, about 55 us of pixels for
   some 350 pixels, and about 30 us that is really the merged darkening
-  fill, applied by the first sprite drawn after it. Doing the axis route in
-  fixed point is the next step; it has to stay bit-identical.
+  fill, applied by the first sprite drawn after it. The axis route is now
+  fixed point for whole-texel sprites under a power-of-two view scale
+  (99% of the firestorm's sprite draws): about 1000 ARM926
+  instructions instead of 2500, bit-identical. Not yet re-timed on the
+  player. The corner maths before it is still software float.
 - [ ] **Game logic for 370 bullets is 21-23 ms a frame**, and it is now
   what holds the storm's peak at about 9 of 30 frames drawn: cheaper
   sprites alone did not raise that count. Motion is about 13 us a bullet,
