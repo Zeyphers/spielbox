@@ -282,14 +282,26 @@ static void voice_update_step(struct ut_voice *v)
     v->step = (uint32_t)step;
 }
 
-/* s outside 16 bits has bits 15 and up differing from its sign: three
- * instructions and no branch on ARMv5, which has no ssat. The result is
- * already in range, so it is returned as an int32_t that needs no sign
- * extension. */
+/* s outside 16 bits has bits 15 and up differing from its sign. The
+ * result is already in range, so it is returned as an int32_t that needs
+ * no sign extension. On the players' ARM (no ssat) it is three
+ * instructions with 0x7fff kept in a register; gcc otherwise rebuilds the
+ * constant with two more each time. */
 static inline __attribute__((always_inline)) int32_t ut_clip16(int32_t s)
 {
+#if defined(__arm__) && !defined(__thumb__)
+    int32_t t;
+
+    asm ("mov   %[t], %[s], asr #15\n\t"
+         "teq   %[t], %[s], asr #31\n\t"
+         "eorne %[s], %[k], %[s], asr #31"
+         : [s] "+r" (s), [t] "=&r" (t)
+         : [k] "r" (0x7fff)
+         : "cc");
+#else
     if ((s >> 15) != (s >> 31))
         s = (s >> 31) ^ 0x7fff;
+#endif
     return s;
 }
 
