@@ -45,8 +45,12 @@
   work went (motion 943 to 296 ARM926 instructions a bullet, the
   outside-room box 949 to 581, no locals frame for the native steps), but
   the peak still draws about 8 of 30: drawing the bullets is now the
-  larger cost. Still left per bullet: the four adds of the box, the
-  image_index add, and the runner's dispatch of the two native steps.
+  larger cost. The runner's dispatch of the two native steps is now one VM
+  setup per run of instances (330 to 169 instructions per instance per
+  event), and the box's offsets are kept on the sprite: the whole step is
+  1750 to 1115 instructions a bullet, native bodies aside, not yet timed on
+  the player. What is left is the float arithmetic itself (eight adds and
+  two multiplies a bullet) and the profiled call per instance.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
