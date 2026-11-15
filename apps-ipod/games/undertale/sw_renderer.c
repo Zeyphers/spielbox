@@ -3376,12 +3376,17 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                               uint8_t alpha, bool multiColor) {
     if (!tex || !tex->rgb || !r->wvpValid) return;
 
-    s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
-    s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
-    s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
-    s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
-    s_srcRect.valid = !s_drawingText && s_srcRect.x1 >= s_srcRect.x0 &&
-                      s_srcRect.y1 >= s_srcRect.y0;
+    /* Text never takes the coverage route, the rect's only reader. */
+    if (s_drawingText) {
+        s_srcRect.valid = false;
+    } else {
+        s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
+        s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
+        s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
+        s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
+        s_srcRect.valid = s_srcRect.x1 >= s_srcRect.x0 &&
+                          s_srcRect.y1 >= s_srcRect.y0;
+    }
     if (swDrawTextureQuadAxisFast(r, tex, u0, v0, u1, v1,
                                   x0, y0, x1, y3,
                                   c1, alpha, multiColor)) {
@@ -5386,11 +5391,12 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
             if (hasNext) nextCh = TextUtils_decodeUtf8(text + lineStart, lineLen, &pos);
 
             if (glyph != nullptr) {
-                float advance = (float) glyph->shift;
-                float leftFrac = lineWidth > 0.0f ? gradientX / lineWidth : 0.0f;
-                float rightFrac = lineWidth > 0.0f ? (gradientX + advance) / lineWidth : 1.0f;
                 uint32_t cc1 = c1, cc2 = c2, cc3 = c3, cc4 = c4;
                 if (needsLerp) {
+                    float advance = (float) glyph->shift;
+                    float leftFrac = lineWidth > 0.0f ? gradientX / lineWidth : 0.0f;
+                    float rightFrac = lineWidth > 0.0f ? (gradientX + advance) / lineWidth : 1.0f;
+
                     cc1 = (uint32_t) Color_lerp((int32_t) c1, (int32_t) c2, leftFrac);
                     cc2 = (uint32_t) Color_lerp((int32_t) c1, (int32_t) c2, rightFrac);
                     cc3 = (uint32_t) Color_lerp((int32_t) c4, (int32_t) c3, rightFrac);
