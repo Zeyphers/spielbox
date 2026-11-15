@@ -2394,10 +2394,51 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                 return;
             }
 
-            /* The same where the page is masked: a row is read 24 mask bits
-             * at a time, from any bit offset, so a glyph's short rows cost a
-             * word or two rather than a test a texel. An empty window is
-             * skipped, runs of set bits are copied, and consecutive full
+            /* A row of a small sprite, as a bullet is, takes its mask bits
+             * in one word and copies each run of shown texels. */
+            if (w <= 24) {
+                for (int32_t y = iy0; y < iy1; y++) {
+                    int32_t srcBase = (v0 + (y - iy0)) * texW + u0;
+                    const uint8_t* mp = mask + (srcBase >> 3);
+                    const uint16_t* src = srcRgb + srcBase;
+                    uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
+                    uint8_t* dstA = NULL;
+                    int32_t bit = srcBase & 7;
+                    int32_t nbytes = (bit + w + 7) >> 3;
+                    uint32_t m = mp[0];
+
+                    if (dstAlpha) dstA = dstAlpha + (size_t) y * dstW + ix0;
+                    /* Only the bytes the row reaches: the last row of the
+                     * page ends the mask. */
+                    if (nbytes > 1) m |= (uint32_t) mp[1] << 8;
+                    if (nbytes > 2) m |= (uint32_t) mp[2] << 16;
+                    if (nbytes > 3) m |= (uint32_t) mp[3] << 24;
+                    m = (m >> bit) & ((1u << w) - 1u);
+                    while (m) {
+                        int32_t skip = __builtin_ctz(m);
+                        int32_t run;
+
+                        m >>= skip;
+                        dst += skip;
+                        src += skip;
+                        if (dstA) dstA += skip;
+                        /* w <= 24 leaves the top bit clear, so ~m has a
+                         * set bit. */
+                        run = __builtin_ctz(~m);
+                        m >>= run;
+                        if (dstA) {
+                            memset(dstA, 255, (size_t) run);
+                            dstA += run;
+                        }
+                        for (const uint16_t* end = src + run; src < end;)
+                            *dst++ = *src++;
+                    }
+                }
+                return;
+            }
+
+            /* A wider row is read 24 mask bits at a time: an empty window
+             * is skipped, runs of set bits are copied, and consecutive full
              * windows are copied as one run. */
             for (int32_t y = iy0; y < iy1; y++) {
                 int32_t srcBase = (v0 + (y - iy0)) * texW + u0;
@@ -3374,16 +3415,28 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                               float x2, float y2, float x3, float y3,
                               uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
                               uint8_t alpha, bool multiColor) {
+    int32_t iu0, iv0, iu1, iv1;
+
     if (!tex || !tex->rgb || !r->wvpValid) return;
 
-    /* Text never takes the coverage route, the rect's only reader. */
+    /* Text never takes the coverage route, the rect's only reader. A
+     * sprite's texel rect is whole numbers, whose floor and ceiling are
+     * themselves: no software float needed. */
     if (s_drawingText) {
         s_srcRect.valid = false;
     } else {
-        s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
-        s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
-        s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
-        s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
+        if (swFloatIsInt(u0, &iu0) && swFloatIsInt(u1, &iu1) &&
+            swFloatIsInt(v0, &iv0) && swFloatIsInt(v1, &iv1)) {
+            s_srcRect.x0 = (iu0 < iu1 ? iu0 : iu1) - tex->cropX;
+            s_srcRect.x1 = (iu0 < iu1 ? iu1 : iu0) - tex->cropX - 1;
+            s_srcRect.y0 = (iv0 < iv1 ? iv0 : iv1) - tex->cropY;
+            s_srcRect.y1 = (iv0 < iv1 ? iv1 : iv0) - tex->cropY - 1;
+        } else {
+            s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
+            s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
+            s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
+            s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
+        }
         s_srcRect.valid = s_srcRect.x1 >= s_srcRect.x0 &&
                           s_srcRect.y1 >= s_srcRect.y0;
     }
@@ -3841,6 +3894,51 @@ static void swSpriteTransform(float x, float y, float xscale, float yscale,
     *oy = y + s * lx * xscale + c * ly * yscale;
 }
 
+static inline bool swFloatFinite(float v)
+{
+    return (swFloatBits(v) & 0x7f800000u) != 0x7f800000u;
+}
+
+/* x - (+-0): differs from x only as -0 - -0, which is +0. */
+static inline float swSubZero(float x, uint32_t zeroNeg)
+{
+    return (swFloatBits(x) == 0x80000000u && zeroNeg) ? 0.0f : x;
+}
+
+/* swSpriteTransform's four corners, p[0..3] as x, y pairs, with c = 1 and
+ * s = 0: x + lx * xscale - 0 * ly * yscale and
+ * y + 0 * lx * xscale + ly * yscale, which share their products. For
+ * finite inputs a zero term changes a result only as the sign of a zero,
+ * applied here bit for bit. */
+static void swSpriteCornersUnrotated(float x, float y, float xscale,
+                                     float yscale, float lx0, float ly0,
+                                     float lx1, float ly1, float p[8])
+{
+    uint32_t sx = swFloatBits(xscale) >> 31, sy = swFloatBits(yscale) >> 31;
+    uint32_t zy0 = (swFloatBits(ly0) >> 31) ^ sy;
+    uint32_t zy1 = (swFloatBits(ly1) >> 31) ^ sy;
+    float ax0 = x + lx0 * xscale;
+    float ax1 = x + lx1 * xscale;
+
+    p[0] = swSubZero(ax0, zy0);
+    p[2] = swSubZero(ax1, zy0);
+    p[4] = swSubZero(ax1, zy1);
+    p[6] = swSubZero(ax0, zy1);
+    if (swFloatBits(y) != 0x80000000u) {
+        p[1] = p[3] = y + ly0 * yscale;
+        p[5] = p[7] = y + ly1 * yscale;
+    } else {
+        /* -0 + +0 is +0: a corner whose zero term is +0 adds to +0. */
+        float ya = ((swFloatBits(lx0) >> 31) ^ sx) ? y : 0.0f;
+        float yb = ((swFloatBits(lx1) >> 31) ^ sx) ? y : 0.0f;
+
+        p[1] = ya + ly0 * yscale;
+        p[3] = yb + ly0 * yscale;
+        p[5] = yb + ly1 * yscale;
+        p[7] = ya + ly1 * yscale;
+    }
+}
+
 /* Battle screens are laid out at 640x480 and shown at half size, where the
  * enemies' speech-bubble text (fnt_plain) shrinks to about 4x7 pixels a
  * letter and its strokes break up. Text that starts inside a bubble is drawn
@@ -3917,10 +4015,20 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
     }
 
     float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
-    swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly0, &p0x, &p0y);
-    swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly0, &p1x, &p1y);
-    swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly1, &p2x, &p2y);
-    swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly1, &p3x, &p3y);
+    if (angleDeg == 0.0f && swFloatFinite(x) && swFloatFinite(y) &&
+        swFloatFinite(xscale) && swFloatFinite(yscale) &&
+        swFloatFinite(originX) && swFloatFinite(originY)) {
+        float p[8];
+
+        swSpriteCornersUnrotated(x, y, xscale, yscale, lx0, ly0, lx1, ly1, p);
+        p0x = p[0]; p0y = p[1]; p1x = p[2]; p1y = p[3];
+        p2x = p[4]; p2y = p[5]; p3x = p[6]; p3y = p[7];
+    } else {
+        swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly0, &p0x, &p0y);
+        swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly0, &p1x, &p1y);
+        swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly1, &p2x, &p2y);
+        swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly1, &p3x, &p3y);
+    }
 
     swDrawTextureQuad(r, tex,
                       (float) tpag->sourceX, (float) tpag->sourceY,

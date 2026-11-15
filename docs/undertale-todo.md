@@ -35,15 +35,22 @@
   fill, applied by the first sprite drawn after it. The axis route is now
   fixed point for whole-texel sprites under a power-of-two view scale
   (99% of the firestorm's sprite draws): about 1000 ARM926
-  instructions instead of 2500, bit-identical. The corner maths before it
-  is still software float.
+  instructions instead of 2500, bit-identical. Since then, ARM926
+  instructions per bullet: the pixels (a 15x16 masked 1:1 copy, not a
+  blend) 3530 to 1980, the corner maths 889 to 471. Not re-timed on the
+  player; the pixels' share there is likely more memory than
+  instructions, as each row reads a new texture line.
 - [ ] **Game logic for 370 bullets**: on the player the storm's step went
   from 21.4 to 15.5 ms a frame at its peak once the per-bullet soft-float
   work went (motion 943 to 296 ARM926 instructions a bullet, the
   outside-room box 949 to 581, no locals frame for the native steps), but
   the peak still draws about 8 of 30: drawing the bullets is now the
-  larger cost. Still left per bullet: the four adds of the box, the
-  image_index add, and the runner's dispatch of the two native steps.
+  larger cost. The runner's dispatch of the two native steps is now one VM
+  setup per run of instances (330 to 169 instructions per instance per
+  event), and the box's offsets are kept on the sprite: the whole step is
+  1750 to 1115 instructions a bullet, native bodies aside, not yet timed on
+  the player. What is left is the float arithmetic itself (eight adds and
+  two multiplies a bullet) and the profiled call per instance.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.

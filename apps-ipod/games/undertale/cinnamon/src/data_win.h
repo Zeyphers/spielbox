@@ -252,6 +252,13 @@ typedef struct {
     int32_t nsRight;
     int32_t nsBottom;
     uint8_t nsTileModes[5];   // order: Left, Top, Right, Bottom, Center. 0=Stretch, 1=Repeat, 2=Mirror, 3=BlankRepeat, 4=Hide
+    // Collision_computeBBox's scaled margins for the last nonzero whole-number
+    // scale, valid while scale bits, bboxMode and origin match (xsBits 0: none).
+    struct {
+        uint32_t xsBits, ysBits, bboxMode;
+        int32_t originX, originY;
+        float left, right, top, bottom;
+    } bboxCache;
 } Sprite;
 
 typedef struct {

@@ -220,6 +220,19 @@ static inline bool realLess(GMLReal a, GMLReal b) {
     return ka < kb;
 }
 
+/* (GMLReal) n for a count below 2^24, which a float holds exactly: built
+ * from the bits, with no library conversion. */
+static inline GMLReal realFromCount(uint32_t n) {
+    union { float f; uint32_t u; } b;
+    int32_t e;
+
+    if (n == 0) return 0.0f;
+    if (n >= (1u << 24)) return (GMLReal) n;
+    e = 31 - __builtin_clz(n);
+    b.u = ((uint32_t) (e + 127) << 23) | ((n << (23 - e)) & 0x7FFFFFu);
+    return b.f;
+}
+
 /* a <= b */
 static inline bool realLessOrEqual(GMLReal a, GMLReal b) {
     uint32_t ua = realBits(a), ub = realBits(b);
@@ -237,6 +250,7 @@ static inline bool realPositive(GMLReal v) { return v > 0.0; }
 static inline bool realNegative(GMLReal v) { return v < 0.0; }
 static inline bool realLess(GMLReal a, GMLReal b) { return a < b; }
 static inline bool realLessOrEqual(GMLReal a, GMLReal b) { return a <= b; }
+static inline GMLReal realFromCount(uint32_t n) { return (GMLReal) n; }
 #endif
 
 #define BGR_B(c) (((c) >> 16) & 0xFF)

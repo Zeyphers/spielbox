@@ -18,6 +18,9 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
                              RValue *result);
 void ut_fastpath_after_execute(VMContext *ctx, int32_t code_index,
                                RValue result);
+/* Whether code_index is a Step the fast path runs natively for every
+ * instance, so the runner can make its calls as one VM_beginNativeRun. */
+bool ut_fastpath_is_native_step(int32_t code_index);
 #ifdef SIMULATOR
 void ut_fastpath_report(void);
 struct Instance;

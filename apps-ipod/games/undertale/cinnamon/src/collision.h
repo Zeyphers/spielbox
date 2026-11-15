@@ -127,12 +127,29 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     } else {
         int32_t xi, yi, xsi, ysi;
         bool done = false;
+        union { float f; uint32_t u; } xsb = { inst->imageXscale }, ysb = { inst->imageYscale };
+        uint32_t xsBits = xsb.u, ysBits = ysb.u;
+
+        /* The integer-scale path below, for a scale this sprite last saw:
+         * the same offsets, so the same adds. */
+        if (xsBits != 0 && spr->bboxCache.xsBits == xsBits &&
+            spr->bboxCache.ysBits == ysBits &&
+            spr->bboxCache.bboxMode == spr->bboxMode &&
+            spr->bboxCache.originX == spr->originX &&
+            spr->bboxCache.originY == spr->originY) {
+            left = inst->x + spr->bboxCache.left;
+            right = inst->x + spr->bboxCache.right;
+            top = inst->y + spr->bboxCache.top;
+            bottom = inst->y + spr->bboxCache.bottom;
+            VM_BBOX_SOFT(runner, bbox_int);
+            done = true;
+        }
 
         /* A float holds every integer below 2^24 exactly. Keeping each
          * product and then each sum below 2^24 makes the multiply and the
          * add exact too, so the two-rounding float expression equals the
          * integer result converted once. */
-        if (VM_realToInt32(inst->x, &xi) && VM_realToInt32(inst->y, &yi) &&
+        if (!done && VM_realToInt32(inst->x, &xi) && VM_realToInt32(inst->y, &yi) &&
             VM_realToInt32(inst->imageXscale, &xsi) &&
             VM_realToInt32(inst->imageYscale, &ysi)) {
             int32_t ox = spr->originX, oy = spr->originY;
@@ -192,10 +209,19 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
                  * so the integer order decides the float swap. */
                 if (pl > pr) { int64_t tmp = pl; pl = pr; pr = tmp; }
                 if (pt > pb) { int64_t tmp = pt; pt = pb; pb = tmp; }
-                left = inst->x + (GMLReal) (int32_t) pl;
-                right = inst->x + (GMLReal) (int32_t) pr;
-                top = inst->y + (GMLReal) (int32_t) pt;
-                bottom = inst->y + (GMLReal) (int32_t) pb;
+                spr->bboxCache.left = (float) (int32_t) pl;
+                spr->bboxCache.right = (float) (int32_t) pr;
+                spr->bboxCache.top = (float) (int32_t) pt;
+                spr->bboxCache.bottom = (float) (int32_t) pb;
+                spr->bboxCache.xsBits = xsBits;
+                spr->bboxCache.ysBits = ysBits;
+                spr->bboxCache.bboxMode = spr->bboxMode;
+                spr->bboxCache.originX = spr->originX;
+                spr->bboxCache.originY = spr->originY;
+                left = inst->x + spr->bboxCache.left;
+                right = inst->x + spr->bboxCache.right;
+                top = inst->y + spr->bboxCache.top;
+                bottom = inst->y + spr->bboxCache.bottom;
                 VM_BBOX_SOFT(runner, bbox_int);
                 done = true;
             }
