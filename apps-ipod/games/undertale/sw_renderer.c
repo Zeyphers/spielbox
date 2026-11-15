@@ -78,6 +78,15 @@ typedef struct {
     uint8_t la[256];
 } SWBlendTables;
 
+/* One solid fill's red and green curves as one table, indexed by a pixel's
+ * top eleven bits, and its blue curve in bytes (blue never exceeds 31). */
+typedef struct {
+    uint16_t rg[2048];
+    uint8_t b[32];
+} SWFillLut;
+
+typedef uint32_t __attribute__((may_alias)) SWWord;
+
 typedef struct {
     SWTexture crop[SW_PAGE_CROPS];
     bool failed;
@@ -222,6 +231,7 @@ typedef struct SWRenderer {
     SWTarget* fillTarget;
     int32_t fillX0, fillY0, fillX1, fillY1;
     SWBlendTables fillTables;
+    SWFillLut fillLut;
     int32_t axisFastX, axisFastY;
     int32_t axisScaleXFix, axisScaleYFix;
     int32_t axisScaleTxFix, axisScaleTyFix;
@@ -583,10 +593,74 @@ static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
     }
 }
 
+/* swApplyFillTables for a large fill on a target without alpha: two table
+ * reads a pixel instead of three. The masks and table bases are hidden from
+ * the compiler so each stays in a register: as constants, each index costs
+ * an extra shift or add on the ARM926 (seven instructions a pixel, not
+ * nine). */
+static void swApplyFillLut(SWTarget* t, int32_t x0, int32_t y0,
+                           int32_t x1, int32_t y1, SWFillLut* l,
+                           const SWBlendTables* bt)
+{
+    uint32_t m11 = 0xFFEu, m5 = 31u;
+    const uint8_t* rg;
+    const uint8_t* b;
+
+    for (int32_t i = 0; i < 2048; i += 64) {
+        uint16_t red = bt->lr[i >> 6];
+
+        for (int32_t g = 0; g < 64; g++)
+            l->rg[i + g] = red | bt->lg[g];
+    }
+    for (int32_t i = 0; i < 32; i++)
+        l->b[i] = (uint8_t) bt->lb[i];
+    rg = (const uint8_t*) l->rg;
+    b = l->b;
+    __asm__("" : "+r"(m11), "+r"(m5), "+r"(rg), "+r"(b));
+
+#define SW_LUT_PX(d, sr, sb) \
+    ((uint32_t) *(const uint16_t*) (rg + (((d) >> (sr)) & m11)) | \
+     b[((d) >> (sb)) & m5])
+    for (int32_t y = y0; y < y1; y++) {
+        uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
+        int32_t n = x1 - x0;
+        SWWord* w;
+
+        if (((uintptr_t) dst & 2u) != 0 && n > 0) {
+            uint32_t d = *dst;
+
+            *dst++ = (uint16_t) SW_LUT_PX(d, 4, 0);
+            n--;
+        }
+        w = (SWWord*) dst;
+        for (; n >= 4; n -= 4, w += 2) {
+            uint32_t p = w[0], q = w[1];
+
+            w[0] = SW_LUT_PX(p, 4, 0) | SW_LUT_PX(p, 20, 16) << 16;
+            w[1] = SW_LUT_PX(q, 4, 0) | SW_LUT_PX(q, 20, 16) << 16;
+        }
+        dst = (uint16_t*) w;
+        for (; n > 0; n--, dst++) {
+            uint32_t d = *dst;
+
+            *dst = (uint16_t) SW_LUT_PX(d, 4, 0);
+        }
+    }
+#undef SW_LUT_PX
+}
+
 static void swFlushFill(SWRenderer* r) {
+    SWTarget* t = r->fillTarget;
+
     if (!r->fillPending) return;
     r->fillPending = false;
-    swApplyFillTables(r->fillTarget, r->fillX0, r->fillY0, r->fillX1,
+    /* The combined table costs about as much to build as 800 pixels save. */
+    if (!t->alpha && (r->fillX1 - r->fillX0) * (r->fillY1 - r->fillY0) >= 4096) {
+        swApplyFillLut(t, r->fillX0, r->fillY0, r->fillX1, r->fillY1,
+                       &r->fillLut, &r->fillTables);
+        return;
+    }
+    swApplyFillTables(t, r->fillX0, r->fillY0, r->fillX1,
                       r->fillY1, &r->fillTables);
 }
 
@@ -1715,12 +1789,25 @@ static void swColorStateInit(SWColorState* cs, uint32_t color, uint8_t alpha) {
     uint32_t cg = BGR_G(color);
     uint32_t cb = BGR_B(color);
 
+    /* The last colour's tables, since a line of text repeats one. */
+    static SWColorState last;
+    static uint32_t lastColor;
+    static bool lastValid;
+
     cs->alpha = alpha;
     cs->white = (cr == 255 && cg == 255 && cb == 255);
     if (cs->white) return;
-    for (int32_t i = 0; i < 32; i++) cs->r[i] = (uint8_t)((i * cr + 127u) / 255u);
-    for (int32_t i = 0; i < 64; i++) cs->g[i] = (uint8_t)((i * cg + 127u) / 255u);
-    for (int32_t i = 0; i < 32; i++) cs->b[i] = (uint8_t)((i * cb + 127u) / 255u);
+    color &= 0xFFFFFFu;
+    if (!lastValid || color != lastColor) {
+        for (int32_t i = 0; i < 32; i++) last.r[i] = (uint8_t)((i * cr + 127u) / 255u);
+        for (int32_t i = 0; i < 64; i++) last.g[i] = (uint8_t)((i * cg + 127u) / 255u);
+        for (int32_t i = 0; i < 32; i++) last.b[i] = (uint8_t)((i * cb + 127u) / 255u);
+        lastColor = color;
+        lastValid = true;
+    }
+    memcpy(cs->r, last.r, sizeof(cs->r));
+    memcpy(cs->g, last.g, sizeof(cs->g));
+    memcpy(cs->b, last.b, sizeof(cs->b));
 }
 
 static inline void swBlendRGB565(SWRenderer* r, SWTarget* t, int32_t idx, uint16_t src, uint8_t a, int32_t mode) {
@@ -2350,48 +2437,58 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                 return;
             }
 
-            /* The same where the page is masked: one bit a texel, so a whole
-             * mask byte copies eight of them, which is most of a page. */
+            /* A wider row is read 24 mask bits at a time: an empty window
+             * is skipped, runs of set bits are copied, and consecutive full
+             * windows are copied as one run. */
             for (int32_t y = iy0; y < iy1; y++) {
                 int32_t srcBase = (v0 + (y - iy0)) * texW + u0;
                 const uint16_t* src = srcRgb + srcBase;
                 uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
                 uint8_t* dstA = dstAlpha ? dstAlpha + (size_t) y * dstW + ix0
                                          : NULL;
-                int32_t i = 0;
-                int32_t head = (8 - (srcBase & 7)) & 7;
+                int32_t run = -1;
+                int32_t n;
 
-                if (head > w) head = w;
-                for (; i < head; i++) {
+                for (int32_t i = 0; i < w; i += n) {
                     int32_t idx = srcBase + i;
+                    int32_t sh = idx & 7;
+                    const uint8_t* mp = mask + (idx >> 3);
+                    int32_t bytes;
+                    uint32_t bits, full;
 
-                    if (mask[idx >> 3] & (1u << (idx & 7))) {
-                        dst[i] = src[i];
-                        if (dstA) dstA[i] = 255;
+                    n = w - i < 24 ? w - i : 24;
+                    bytes = (sh + n + 7) >> 3;
+                    bits = mp[0];
+                    if (bytes > 1) bits |= (uint32_t) mp[1] << 8;
+                    if (bytes > 2) bits |= (uint32_t) mp[2] << 16;
+                    if (bytes > 3) bits |= (uint32_t) mp[3] << 24;
+                    full = (1u << n) - 1u;
+                    bits = (bits >> sh) & full;
+                    if (bits == full) {
+                        if (run < 0) run = i;
+                        continue;
+                    }
+                    if (run >= 0) {
+                        memcpy(dst + run, src + run,
+                               (size_t) (i - run) * sizeof(uint16_t));
+                        if (dstA) memset(dstA + run, 255, (size_t) (i - run));
+                        run = -1;
+                    }
+                    while (bits != 0) {
+                        int32_t k = __builtin_ctz(bits);
+                        int32_t len = __builtin_ctz(~(bits >> k));
+                        uint16_t* d = dst + i + k;
+                        const uint16_t* sp = src + i + k;
+
+                        for (int32_t j = 0; j < len; j++) d[j] = sp[j];
+                        if (dstA) memset(dstA + i + k, 255, (size_t) len);
+                        bits &= ~(((1u << len) - 1u) << k);
                     }
                 }
-                for (; i + 8 <= w; i += 8) {
-                    uint32_t m = mask[(srcBase + i) >> 3];
-
-                    if (m == 0xFF) {
-                        memcpy(dst + i, src + i, 8 * sizeof(uint16_t));
-                        if (dstA) memset(dstA + i, 255, 8);
-                    } else if (m != 0) {
-                        for (int32_t k = 0; k < 8; k++) {
-                            if (m & (1u << k)) {
-                                dst[i + k] = src[i + k];
-                                if (dstA) dstA[i + k] = 255;
-                            }
-                        }
-                    }
-                }
-                for (; i < w; i++) {
-                    int32_t idx = srcBase + i;
-
-                    if (mask[idx >> 3] & (1u << (idx & 7))) {
-                        dst[i] = src[i];
-                        if (dstA) dstA[i] = 255;
-                    }
+                if (run >= 0) {
+                    memcpy(dst + run, src + run,
+                           (size_t) (w - run) * sizeof(uint16_t));
+                    if (dstA) memset(dstA + run, 255, (size_t) (w - run));
                 }
             }
             return;
@@ -2469,6 +2566,65 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
     int32_t texW = tex->w;
     int32_t texH = tex->h;
     int32_t dstW = t->w;
+    int32_t uLast = uStart + (ix1 - ix0 - 1) * uStep;
+
+    /* A tinted opaque draw with the normal blend and every sample inside a
+     * row, as coloured text is: an opaque texel blends to its tinted colour
+     * exactly (swDiv255(s * 255) == s, alpha to 255), so it is stored, and
+     * only partial coverage goes through swBlendRGB565. */
+    if (cs->alpha == 255 && !cs->white && r->blendEnabled &&
+        r->blendMode == bm_normal && !r->fogEnabled &&
+        !r->alphaTestEnabled && r->colorWriteR && r->colorWriteG &&
+        r->colorWriteB && r->colorWriteA &&
+        (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
+        (uLast >> 16) >= 0 && (uLast >> 16) < texW) {
+        const uint16_t* srcRgb = tex->rgb;
+        const uint8_t* srcMask = tex->alpha ? NULL : tex->mask;
+        const uint8_t* tr = cs->r;
+        const uint8_t* tg = cs->g;
+        const uint8_t* tb = cs->b;
+        uint16_t* dstRgb = t->rgb;
+
+        for (int32_t y = iy0; y < iy1; y++) {
+            int32_t ty = v >> 16;
+            if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+            int32_t srcBase = ty * texW;
+            int32_t u = uStart;
+            int32_t dstIdx = y * dstW + ix0;
+
+            if (srcMask && !t->alpha) {
+                for (int32_t x = ix0; x < ix1; x++, u += uStep, dstIdx++) {
+                    int32_t idx = srcBase + (u >> 16);
+                    uint32_t src;
+
+                    if (!((srcMask[idx >> 3] >> (idx & 7)) & 1)) continue;
+                    src = srcRgb[idx];
+                    dstRgb[dstIdx] = swPack(tr[src >> 11], tg[(src >> 5) & 63],
+                                            tb[src & 31]);
+                }
+                v += vStep;
+                continue;
+            }
+            for (int32_t x = ix0; x < ix1; x++, u += uStep, dstIdx++) {
+                int32_t idx = srcBase + (u >> 16);
+                uint32_t ta = swTextureAlpha(tex, idx);
+                uint16_t src;
+
+                if (ta == 0) continue;
+                src = srcRgb[idx];
+                src = swPack(tr[(src >> 11) & 31], tg[(src >> 5) & 63],
+                             tb[src & 31]);
+                if (ta == 255) {
+                    dstRgb[dstIdx] = src;
+                    if (t->alpha) t->alpha[dstIdx] = 255;
+                } else {
+                    swBlendRGB565(r, t, dstIdx, src, (uint8_t) ta, bm_normal);
+                }
+            }
+            v += vStep;
+        }
+        return;
+    }
 
     for (int32_t y = iy0; y < iy1; y++) {
         int32_t ty = v >> 16;
@@ -3263,22 +3419,27 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
 
     if (!tex || !tex->rgb || !r->wvpValid) return;
 
-    /* A sprite's texel rect is whole numbers, whose floor and ceiling are
+    /* Text never takes the coverage route, the rect's only reader. A
+     * sprite's texel rect is whole numbers, whose floor and ceiling are
      * themselves: no software float needed. */
-    if (swFloatIsInt(u0, &iu0) && swFloatIsInt(u1, &iu1) &&
-        swFloatIsInt(v0, &iv0) && swFloatIsInt(v1, &iv1)) {
-        s_srcRect.x0 = (iu0 < iu1 ? iu0 : iu1) - tex->cropX;
-        s_srcRect.x1 = (iu0 < iu1 ? iu1 : iu0) - tex->cropX - 1;
-        s_srcRect.y0 = (iv0 < iv1 ? iv0 : iv1) - tex->cropY;
-        s_srcRect.y1 = (iv0 < iv1 ? iv1 : iv0) - tex->cropY - 1;
+    if (s_drawingText) {
+        s_srcRect.valid = false;
     } else {
-        s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
-        s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
-        s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
-        s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
+        if (swFloatIsInt(u0, &iu0) && swFloatIsInt(u1, &iu1) &&
+            swFloatIsInt(v0, &iv0) && swFloatIsInt(v1, &iv1)) {
+            s_srcRect.x0 = (iu0 < iu1 ? iu0 : iu1) - tex->cropX;
+            s_srcRect.x1 = (iu0 < iu1 ? iu1 : iu0) - tex->cropX - 1;
+            s_srcRect.y0 = (iv0 < iv1 ? iv0 : iv1) - tex->cropY;
+            s_srcRect.y1 = (iv0 < iv1 ? iv1 : iv0) - tex->cropY - 1;
+        } else {
+            s_srcRect.x0 = (int32_t) floorf(u0 < u1 ? u0 : u1) - tex->cropX;
+            s_srcRect.x1 = (int32_t) ceilf(u0 < u1 ? u1 : u0) - tex->cropX - 1;
+            s_srcRect.y0 = (int32_t) floorf(v0 < v1 ? v0 : v1) - tex->cropY;
+            s_srcRect.y1 = (int32_t) ceilf(v0 < v1 ? v1 : v0) - tex->cropY - 1;
+        }
+        s_srcRect.valid = s_srcRect.x1 >= s_srcRect.x0 &&
+                          s_srcRect.y1 >= s_srcRect.y0;
     }
-    s_srcRect.valid = !s_drawingText && s_srcRect.x1 >= s_srcRect.x0 &&
-                      s_srcRect.y1 >= s_srcRect.y0;
     if (swDrawTextureQuadAxisFast(r, tex, u0, v0, u1, v1,
                                   x0, y0, x1, y3,
                                   c1, alpha, multiColor)) {
@@ -5338,11 +5499,12 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
             if (hasNext) nextCh = TextUtils_decodeUtf8(text + lineStart, lineLen, &pos);
 
             if (glyph != nullptr) {
-                float advance = (float) glyph->shift;
-                float leftFrac = lineWidth > 0.0f ? gradientX / lineWidth : 0.0f;
-                float rightFrac = lineWidth > 0.0f ? (gradientX + advance) / lineWidth : 1.0f;
                 uint32_t cc1 = c1, cc2 = c2, cc3 = c3, cc4 = c4;
                 if (needsLerp) {
+                    float advance = (float) glyph->shift;
+                    float leftFrac = lineWidth > 0.0f ? gradientX / lineWidth : 0.0f;
+                    float rightFrac = lineWidth > 0.0f ? (gradientX + advance) / lineWidth : 1.0f;
+
                     cc1 = (uint32_t) Color_lerp((int32_t) c1, (int32_t) c2, leftFrac);
                     cc2 = (uint32_t) Color_lerp((int32_t) c1, (int32_t) c2, rightFrac);
                     cc3 = (uint32_t) Color_lerp((int32_t) c4, (int32_t) c3, rightFrac);
