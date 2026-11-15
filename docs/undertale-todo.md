@@ -34,11 +34,15 @@
   some 350 pixels, and about 30 us that is really the merged darkening
   fill, applied by the first sprite drawn after it. Doing the axis route in
   fixed point is the next step; it has to stay bit-identical.
-- [ ] **Game logic for 370 bullets is 21-23 ms a frame**, and it is now
-  what holds the storm's peak at about 9 of 30 frames drawn: cheaper
-  sprites alone did not raise that count. Motion is about 13 us a bullet,
-  the fire step 12, then the outside-room checks, the end step and alarms.
-  Per-instance dispatch overhead is the next thing to measure.
+- [ ] **Game logic for 370 bullets was 21-23 ms a frame**, what held the
+  storm's peak at about 9 of 30 frames drawn. The soft-float work per
+  bullet is now mostly gone (QEMU instruction counts): motion 943 to 296
+  (the near-integer snap and the zero tests from the bits), the
+  outside-room box 949 to 581 plus its compares, and no locals frame (a
+  TLSF malloc and free) for the native fire and end steps. Not yet timed
+  on the player; the drawn count at the peak is the number to check.
+  Still left per bullet: the four adds of the box, the image_index add,
+  and the runner's dispatch of the two native steps.
 - [ ] **Read "drawn", not "work mean".** The game keeps 30 steps a second by
   skipping the drawing of late frames, so the mean frame time includes cheap
   undrawn frames. The stats line's "drawn n/30" is what the player sees.
