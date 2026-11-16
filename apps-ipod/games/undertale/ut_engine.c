@@ -103,10 +103,10 @@ static RendererVtable s_raw;
 
 /* Raster time and calls by renderer entry point, logged with the sections. */
 enum { R_SPRITE, R_PART, R_TILED, R_TEXT, R_RECT, R_SURFACE, R_CLEAR,
-       R_END, R_FB, R_CIRCLE, R_COUNT };
+       R_END, R_FB, R_COUNT };
 static const char *const s_raster_names[R_COUNT] =
     { "sprite", "part", "tiled", "text", "rect", "surface", "clear", "end",
-      "fb", "circle" };
+      "fb" };
 static uint32_t s_raster_us[R_COUNT];
 static uint32_t s_raster_calls[R_COUNT];
 
@@ -313,10 +313,13 @@ static void p_endFrameEnd(Renderer *r)
     DRAW(R_END, s_raw.endFrameEnd(r));
 }
 
+/* Not timed: a room draws hundreds of circles of a few pixels each, and a
+ * timer pair per circle costs more than the circle. */
 static void p_fillFan(Renderer *r, float cx, float cy, float rx, float ry,
                       int32_t n, uint32_t c, float a)
 {
-    DRAW(R_CIRCLE, s_raw.fillFan(r, cx, cy, rx, ry, n, c, a));
+    if (!discarded(r))
+        s_raw.fillFan(r, cx, cy, rx, ry, n, c, a);
 }
 
 /* Times the renderer's pixel work by wrapping its heaviest entry points. */
