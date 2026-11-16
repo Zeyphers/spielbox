@@ -167,6 +167,8 @@ typedef struct {
     bool (*shaderIsCompiled)(Renderer* renderer, int32_t shader);
     bool (*shadersSupported)(void);
     void (*setMatrix)(Renderer* renderer, int32_t matrixType, Matrix4f matrix);
+    // A solid draw_circle/draw_ellipse: the n triangles (center, rim[i-1], rim[i]), each filled as drawTriangle would fill it. NULL to draw them through drawTriangle.
+    void (*fillFan)(Renderer* renderer, float cx, float cy, const float* rimX, const float* rimY, int32_t n, uint32_t color, float alpha);
 } RendererVtable;
 
 // ===[ Renderer Base Struct ]===
@@ -180,6 +182,10 @@ struct Renderer {
     int32_t drawHalign;  // 0=left, 1=center, 2=right
     int32_t drawValign;  // 0=top, 1=middle, 2=bottom
     int32_t circlePrecision; // segments used by draw_circle/draw_ellipse, clamped to [4, 64] and rounded down to multiple of 4. Default 24.
+    // cosf/sinf of each segment's angle for circleTrigSegments segments (0: none yet), indexed 1..segments.
+    int32_t circleTrigSegments;
+    float circleCos[65];
+    float circleSin[65];
     //It's The Simplest Way I Found To Restore Previous Thingies For Rendering SORRY
     Matrix4f previousViewMatrix; //when you go fix the Legacy OpenGL renderer, please remove this, as we don't need this anymore I hope
     int32_t CPortX;
@@ -667,10 +673,31 @@ static inline void Renderer_drawEllipseColor(Renderer* renderer, float cx, float
     float prevX = cx + rx;
     float prevY = cy;
 
+    if (renderer->circleTrigSegments != segments) {
+        for (int32_t i = 1; segments >= i; i++) {
+            float angle = step * (float) i;
+            renderer->circleCos[i] = cosf(angle);
+            renderer->circleSin[i] = sinf(angle);
+        }
+        renderer->circleTrigSegments = segments;
+    }
+
+    if (!outline && col1 == col2 && renderer->vtable->fillFan != nullptr) {
+        float rimX[65], rimY[65];
+
+        rimX[0] = prevX;
+        rimY[0] = prevY;
+        for (int32_t i = 1; segments >= i; i++) {
+            rimX[i] = cx + rx * renderer->circleCos[i];
+            rimY[i] = cy + ry * renderer->circleSin[i];
+        }
+        renderer->vtable->fillFan(renderer, cx, cy, rimX, rimY, segments, col1, renderer->drawAlpha);
+        return;
+    }
+
     for (int32_t i = 1; segments >= i; i++) {
-        float angle = step * (float) i;
-        float curX = cx + rx * cosf(angle);
-        float curY = cy + ry * sinf(angle);
+        float curX = cx + rx * renderer->circleCos[i];
+        float curY = cy + ry * renderer->circleSin[i];
 
         if (outline) {
             renderer->vtable->drawLine(renderer, prevX, prevY, curX, curY, 1.0f, col2, renderer->drawAlpha);
