@@ -3907,7 +3907,7 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
  * made, which a later draw with the same clip and target size repeats in
  * the same order: the snow floor in room_tundra_snowpuzz draws the same
  * 400 circles every frame. */
-#define SW_FAN_CACHE_BITS 7         /* sets */
+#define SW_FAN_CACHE_BITS 8         /* sets */
 #define SW_FAN_CACHE_WAYS 4
 #define SW_FAN_CACHE_SIZE ((1 << SW_FAN_CACHE_BITS) * SW_FAN_CACHE_WAYS)
 #define SW_FAN_CACHE_MAX_N 24
