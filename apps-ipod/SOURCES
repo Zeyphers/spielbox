@@ -317,6 +317,7 @@ games/psp/psp_blob.c
 games/psp/psp_api.c
 games/games_menu.c
 games/game_options.c
+games/games_test.c
 
 screens/settings/display_settings.c
 screens/settings/eq_settings.c

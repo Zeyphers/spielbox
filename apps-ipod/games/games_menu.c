@@ -39,6 +39,7 @@
 #include "screens/video/video_test.h"
 #include "games/games_menu.h"
 #include "games/game_options.h"
+#include "games/games_test.h"
 #include "screens/wiki/wiki.h"
 #include "games/ps1/ps1.h"
 #include "games/n64/n64.h"
@@ -614,30 +615,18 @@ static int games_on_menu(void)
 }
 
 /* ---- the game panel ------------------------------------------------------
- * Select on a game with options pops a panel over the dimmed covers: the
+ * Select on a game with options opens a panel over the covers: the
  * cover on the left, the title and console beside it, then Play and
  * Options. Options opens in the same panel, each setting with its value;
  * Select turns one on or off. Prev goes back a step, MENU to the main menu
  * and PLAY starts the game, from either view. A game without options has
  * no panel: Select starts it. */
 
-#define PANEL_MARGIN 6
 #define PANEL_PAD    8
 
 static fb_data *s_panel_cover;  /* the game's cover, row-major, or NULL */
-
-/* Halves every pixel of the screen under the panel. */
-static void dim_area(const struct viewport *vp)
-{
-    lcd_set_viewport(NULL);
-    for (int y = vp->y; y < vp->y + vp->height; y++)
-    {
-        fb_data *p = FBADDR(vp->x, y);
-
-        for (int x = 0; x < vp->width; x++, p++)
-            *p = (*p >> 1) & 0x7BEF;
-    }
-}
+#define PANEL_OPTS_MAX 8
+static bool s_opt_on[PANEL_OPTS_MAX];   /* the game's options, read on open */
 
 /* The cover's .aat (column-major) into pix, row-major; s_panel_cover is
  * pix once it has all of it. */
@@ -701,27 +690,24 @@ static void panel_row(int x, int y, int w, int h, const char *label,
     lcd_set_drawmode(DRMODE_SOLID);
 }
 
-static void draw_panel(int g, bool options, int sel, bool dim)
+static void draw_panel(int g, bool options, int sel)
 {
     const struct game_opt *opts = game_opts(g);
     struct viewport ui, panel, text;
     char name[MAX_PATH];
     int ui_h, bold_h, row_h, y, cover_x, cover_y, count = 0;
 
+    /* All of the screen under the status bar, edge to edge: the theme's own
+     * area is inset, and the covers drew to the edges, so anything narrower
+     * leaves strips of them for the status bar to repaint bit by bit. */
     viewport_set_defaults(&ui, SCREEN_MAIN);
-    if (dim)
-        dim_area(&ui);
-
     panel = ui;
-    panel.x += PANEL_MARGIN;
-    panel.y += PANEL_MARGIN;
-    panel.width -= 2 * PANEL_MARGIN;
-    panel.height -= 2 * PANEL_MARGIN;
+    panel.x = 0;
+    panel.width = LCD_WIDTH;
+    panel.height = LCD_HEIGHT - panel.y;
     lcd_set_viewport(&panel);
     lcd_set_background(LCD_RGBPACK(0x12, 0x13, 0x17));
     lcd_clear_viewport();
-    lcd_set_foreground(LCD_RGBPACK(0x3a, 0x3e, 0x47));
-    lcd_drawrect(0, 0, panel.width, panel.height);
 
     cover_x = PANEL_PAD;
     cover_y = (panel.height - COVER) / 2;
@@ -760,7 +746,7 @@ static void draw_panel(int g, bool options, int sel, bool dim)
         while (opts[count].key)
         {
             const struct game_opt *o = &opts[count];
-            bool on = game_option_get(games[g].id, o->key, o->dflt);
+            bool on = s_opt_on[count];
 
             panel_row(0, y, text.width, row_h, o->label,
                       on ? str(LANG_ON) : str(LANG_OFF), sel == count);
@@ -774,8 +760,19 @@ static void draw_panel(int g, bool options, int sel, bool dim)
         y += row_h + 3;
         panel_row(0, y, text.width, row_h, "Options", ">", sel == 1);
     }
-    lcd_update();
+    /* Only the panel goes to the screen; the status bar keeps its own. */
     lcd_set_viewport(NULL);
+    lcd_update_rect(panel.x, panel.y, panel.width, panel.height);
+}
+
+/* For the test log: microseconds, or ticks on the simulator. */
+static unsigned long panel_us(void)
+{
+#ifdef SIMULATOR
+    return (unsigned long)current_tick * (1000000 / HZ);
+#else
+    return USEC_TIMER;
+#endif
 }
 
 static int option_count(int g)
@@ -783,7 +780,7 @@ static int option_count(int g)
     const struct game_opt *opts = game_opts(g);
     int n = 0;
 
-    while (opts && opts[n].key)
+    while (opts && opts[n].key && n < PANEL_OPTS_MAX)
         n++;
     return n;
 }
@@ -791,22 +788,31 @@ static int option_count(int g)
 /* The panel for game g: CAROUSEL_LAUNCH, CAROUSEL_MENU_STAY or GO_TO_ROOT. */
 static int game_panel(int g)
 {
-    bool options = false, dim = true;
+    bool options = false;
     int sel = 0, main_sel = 0, ret;
     int handle = core_alloc(COVER * COVER * sizeof(fb_data));
 
     /* Pinned while the panel is open: the cover is read in pieces and
      * drawn on every redraw. */
     load_panel_cover(g, handle > 0 ? core_get_data_pinned(handle) : NULL);
+    /* Read once: the file is on the disk, and the panel redraws on every
+     * turn of the wheel. */
+    for (int i = 0; i < option_count(g); i++)
+        s_opt_on[i] = game_option_get(games[g].id, game_opts(g)[i].key,
+                                      game_opts(g)[i].dflt);
     action_wait_for_release();
     while (1)
     {
         int count = options ? option_count(g) : 2;
+        unsigned long t0 = panel_us();
         int action;
 
-        draw_panel(g, options, sel, dim);
-        dim = false;
+        draw_panel(g, options, sel);
+        games_test_log("panel %s sel %d drawn in %lu us\n",
+                       options ? "options" : "main", sel, panel_us() - t0);
         action = get_action(CONTEXT_TREE, HZ);
+        if (action != ACTION_NONE)
+            games_test_log("panel action %d\n", action);
         switch (action)
         {
             case ACTION_STD_NEXT:
@@ -824,8 +830,8 @@ static int game_panel(int g)
                 {
                     const struct game_opt *o = &game_opts(g)[sel];
 
-                    game_option_set(games[g].id, o->key,
-                        !game_option_get(games[g].id, o->key, o->dflt));
+                    s_opt_on[sel] = !s_opt_on[sel];
+                    game_option_set(games[g].id, o->key, s_opt_on[sel]);
                 }
                 else if (sel == 0)
                 {

@@ -49,6 +49,7 @@
 #include "app_util.h"
 #include "shutdown.h"
 #include "games/undertale/undertale.h"
+#include "games/games_test.h"
 
 #ifdef BOOTFILE
 /* True once this cable session's "before" BOOTFILE mtime has been recorded. */
@@ -311,7 +312,8 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
                 check_bootfile(false); /* gets initial size */
             }
 #endif
-            gui_usb_screen_leave_on_eject(undertale_tests_expected());
+            gui_usb_screen_leave_on_eject(undertale_tests_expected()
+                                          || games_tests_expected());
             gui_usb_screen_run(false, seqnum);
 #ifdef BOOTFILE
             /* Only once the cable is really out, and only if the host could have
@@ -328,7 +330,10 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
             system_restore();
             /* Undertale tests queued over USB run as the cable comes out. */
             if (!usb_inserted())
+            {
                 undertale_tests_run();
+                games_tests_run();
+            }
             return SYS_USB_CONNECTED;
         }
 
@@ -467,7 +472,7 @@ void check_bootfile(bool do_rolo)
                     button_clear_queue(); /* Empty the keyboard buffer */
                     /* Queued Undertale tests are for the new firmware, and
                      * nobody is there to answer. */
-                    if(undertale_tests_queued() ||
+                    if(undertale_tests_queued() || games_tests_queued() ||
                        gui_syncyesno_run(&message, NULL, NULL) == YESNO_YES)
                     {
                         audio_hard_stop();
