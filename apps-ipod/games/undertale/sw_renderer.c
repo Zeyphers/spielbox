@@ -3893,7 +3893,8 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
  * on its centre, radii, segment count and the draw transform, so they are
  * kept for the next frame: the snow floor in room_tundra_snowpuzz draws
  * the same 386 circles every frame. */
-#define SW_FAN_CACHE_SIZE 512       /* a power of two */
+#define SW_FAN_CACHE_BITS 9
+#define SW_FAN_CACHE_SIZE (1 << SW_FAN_CACHE_BITS)
 #define SW_FAN_CACHE_MAX_N 24
 
 struct SWFanCacheEntry {
@@ -3922,8 +3923,11 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         if (!r->fanCache)
             r->fanCache = calloc(SW_FAN_CACHE_SIZE, sizeof(*r->fanCache));
         if (r->fanCache) {
-            uint32_t h = key[0] * 0x9E3779B1u ^ key[1] * 0x85EBCA77u ^ key[2] ^ (key[4] << 7);
-            e = &r->fanCache[(h ^ h >> 15) & (SW_FAN_CACHE_SIZE - 1)];
+            /* Whole-number coordinates leave a float's low bits zero, so
+             * the slot comes from the top of a multiplied hash. */
+            uint32_t h = key[0] ^ (key[1] >> 9 | key[1] << 23) ^ key[2] ^
+                         key[3] ^ key[4];
+            e = &r->fanCache[(h * 0x9E3779B1u) >> (32 - SW_FAN_CACHE_BITS)];
         }
     }
     if (e && memcmp(e->key, key, sizeof(key)) == 0 &&
