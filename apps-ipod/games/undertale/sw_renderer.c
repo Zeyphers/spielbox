@@ -211,6 +211,7 @@ typedef struct SWRenderer {
     Matrix4f wvp;
     Matrix4f drawTransform;
     struct SWFanCacheEntry* fanCache;   /* see swFillFan; NULL until used */
+    uint32_t fanVictim;
     bool wvpValid;
 
     int32_t gameW, gameH;
@@ -3893,8 +3894,9 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
  * on its centre, radii, segment count and the draw transform, so they are
  * kept for the next frame: the snow floor in room_tundra_snowpuzz draws
  * the same 386 circles every frame. */
-#define SW_FAN_CACHE_BITS 9
-#define SW_FAN_CACHE_SIZE (1 << SW_FAN_CACHE_BITS)
+#define SW_FAN_CACHE_BITS 8         /* sets */
+#define SW_FAN_CACHE_WAYS 4
+#define SW_FAN_CACHE_SIZE ((1 << SW_FAN_CACHE_BITS) * SW_FAN_CACHE_WAYS)
 #define SW_FAN_CACHE_MAX_N 24
 
 struct SWFanCacheEntry {
@@ -3909,6 +3911,7 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
     SWRenderer* r = swRenderer(renderer);
     uint8_t a = swAlphaByte(alpha);
     struct SWFanCacheEntry* e = NULL;
+    struct SWFanCacheEntry* hit = NULL;
     SWFillCorner centre, rimBuf[65];
     const SWFillCorner* rim = rimBuf;
     uint32_t key[5];
@@ -3927,13 +3930,23 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
              * the slot comes from the top of a multiplied hash. */
             uint32_t h = key[0] ^ (key[1] >> 9 | key[1] << 23) ^ key[2] ^
                          key[3] ^ key[4];
-            e = &r->fanCache[(h * 0x9E3779B1u) >> (32 - SW_FAN_CACHE_BITS)];
+            struct SWFanCacheEntry* set = &r->fanCache[
+                ((h * 0x9E3779B1u) >> (32 - SW_FAN_CACHE_BITS)) * SW_FAN_CACHE_WAYS];
+
+            for (int32_t w = 0; w < SW_FAN_CACHE_WAYS; w++) {
+                if (memcmp(set[w].key, key, sizeof(key)) == 0 &&
+                    memcmp(&set[w].transform, &r->drawTransform, sizeof(Matrix4f)) == 0) {
+                    hit = &set[w];
+                    break;
+                }
+                if (!e && set[w].key[4] == 0) e = &set[w];
+            }
+            if (!e) e = &set[r->fanVictim++ % SW_FAN_CACHE_WAYS];
         }
     }
-    if (e && memcmp(e->key, key, sizeof(key)) == 0 &&
-        memcmp(&e->transform, &r->drawTransform, sizeof(Matrix4f)) == 0) {
-        centre = e->centre;
-        rim = e->rim;
+    if (hit) {
+        centre = hit->centre;
+        rim = hit->rim;
     } else {
         float px, py;
 
