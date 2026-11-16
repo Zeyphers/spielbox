@@ -187,7 +187,6 @@ static bool fp_safe_text(const char *text, int32_t count)
         {
             case '%': /* face page: creates/destroys state */
             case '>': /* choice screen */
-            case '"':
             case '#':
                 goto unsupported;
             case '\\':
