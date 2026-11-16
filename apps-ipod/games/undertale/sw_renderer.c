@@ -212,6 +212,8 @@ typedef struct SWRenderer {
     Matrix4f drawTransform;
     struct SWFanCacheEntry* fanCache;   /* see swFillFan; NULL until used */
     uint32_t fanVictim;
+    uint32_t* fanRec;                   /* recording a fan's writes, or NULL */
+    int32_t fanRecN;
     bool wvpValid;
 
     int32_t gameW, gameH;
@@ -3823,6 +3825,9 @@ typedef struct {
     int32_t x, y, cx, cy;
 } SWFillCorner;
 
+/* The most pixel writes a cached circle's fan may record (swFillFan). */
+#define SW_FAN_MAX_PIX 48
+
 static void swFillCorner(float px, float py, SWFillCorner* c) {
     c->x = (int32_t)(px * 16.0f);
     c->y = (int32_t)(py * 16.0f);
@@ -3866,7 +3871,13 @@ static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner
             int32_t w1 = (x2 - x0) * (py - y0) - (y2 - y0) * (px - x0);
             int32_t w2 = (x0 - x1) * (py - y1) - (y0 - y1) * (px - x1);
             bool inside = positive ? (w0 >= 0 && w1 >= 0 && w2 >= 0) : (w0 <= 0 && w1 <= 0 && w2 <= 0);
-            if (inside) swBlendRGB565(r, t, idx, src, alpha, r->blendMode);
+            if (inside) {
+                if (r->fanRec) {
+                    if (r->fanRecN < SW_FAN_MAX_PIX) r->fanRec[r->fanRecN] = (uint32_t) idx;
+                    r->fanRecN++;
+                }
+                swBlendRGB565(r, t, idx, src, alpha, r->blendMode);
+            }
             idx++;
         }
     }
@@ -3892,9 +3903,11 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
  * triangles to drawTriangle, with each corner transformed and converted
  * once rather than once per triangle. The corners of a circle depend only
  * on its centre, radii, segment count and the draw transform, so they are
- * kept for the next frame: the snow floor in room_tundra_snowpuzz draws
- * the same 386 circles every frame. */
-#define SW_FAN_CACHE_BITS 8         /* sets */
+ * kept for the next frame, and with them the pixel writes its triangles
+ * made, which a later draw with the same clip and target size repeats in
+ * the same order: the snow floor in room_tundra_snowpuzz draws the same
+ * 400 circles every frame. */
+#define SW_FAN_CACHE_BITS 7         /* sets */
 #define SW_FAN_CACHE_WAYS 4
 #define SW_FAN_CACHE_SIZE ((1 << SW_FAN_CACHE_BITS) * SW_FAN_CACHE_WAYS)
 #define SW_FAN_CACHE_MAX_N 24
@@ -3904,6 +3917,11 @@ struct SWFanCacheEntry {
     Matrix4f transform;
     SWFillCorner centre;
     SWFillCorner rim[SW_FAN_CACHE_MAX_N + 1];
+    /* The pixel writes its triangles made, in order, for this clip and
+     * target size; pixCount -1 when not known. */
+    int32_t pixKey[6];
+    int32_t pixCount;
+    uint32_t pix[SW_FAN_MAX_PIX];
 };
 
 static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry,
@@ -3945,6 +3963,17 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         }
     }
     if (hit) {
+        SWTarget* t = swCurrentTarget(r);
+        if (!t || !t->rgb) return;
+        int32_t pixKey[6] = { r->clipX0, r->clipY0, r->clipX1, r->clipY1, t->w, t->h };
+
+        if (hit->pixCount >= 0 && memcmp(hit->pixKey, pixKey, sizeof(pixKey)) == 0) {
+            uint16_t src = swRGB565FromBGR(color);
+            if (r->fogEnabled) src = r->fogRGB;
+            for (int32_t i = 0; i < hit->pixCount; i++)
+                swBlendRGB565(r, t, (int32_t) hit->pix[i], src, a, r->blendMode);
+            return;
+        }
         centre = hit->centre;
         rim = hit->rim;
     } else {
@@ -3966,12 +3995,29 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
             e->transform = r->drawTransform;
             e->centre = centre;
             memcpy(e->rim, rimBuf, (size_t) (n + 1) * sizeof(SWFillCorner));
+            e->pixCount = -1;
         }
     }
+
+    struct SWFanCacheEntry* rec = hit ? hit : e;
+    SWTarget* t = NULL;
+
+    if (rec) {
+        rec->pixCount = -1;
+        r->fanRec = rec->pix;
+        r->fanRecN = 0;
+    }
     for (int32_t i = 1; n >= i; i++) {
-        SWTarget* t = swCurrentTarget(r);
-        if (!t || !t->rgb) return;
+        t = swCurrentTarget(r);
+        if (!t || !t->rgb) break;
         swFillTriangleSolidAt(r, t, &centre, &rim[i - 1], &rim[i], color, a);
+    }
+    r->fanRec = NULL;
+    if (rec && t && t->rgb && r->fanRecN <= SW_FAN_MAX_PIX) {
+        int32_t pixKey[6] = { r->clipX0, r->clipY0, r->clipX1, r->clipY1, t->w, t->h };
+
+        memcpy(rec->pixKey, pixKey, sizeof(pixKey));
+        rec->pixCount = r->fanRecN;
     }
 }
 
