@@ -1,7 +1,7 @@
 /***************************************************************************
  * GNU General Public License (version 2+)
  *
- * Undertale on PodBox: native fast paths for two hot events.
+ * Undertale on PodBox: native fast paths for hot events.
  *
  * obj_base_writer's Draw walks the visible part of the dialogue string once
  * per frame, drawing one transformed glyph per character. This file handles
@@ -11,6 +11,9 @@
  * obj_vaporized_new's Draw is an enemy turning to dust: each frame it reads
  * up to four rows of a run-length string and creates a particle per run.
  * The native version makes the same builtin calls in the same order.
+ *
+ * obj_snowfloor's Draw is room_tundra_snowpuzz's 400 snow dots; frames on
+ * which nothing touches them are drawn natively.
  ****************************************************************************/
 
 #include <stdlib.h>
@@ -1119,6 +1122,120 @@ static void vap_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath %s (native)\n", UT_VAP_SCRIPT);
 }
 
+/* ---- obj_snowfloor Draw -------------------------------------------- */
+
+/* room_tundra_snowpuzz's snow floor: 16 instances, each a 5x5 grid of dots
+ * it draws as circles and checks against the player. On almost every frame
+ * no dot touches the player and none is still settling (moveme <= 1), and
+ * then the event only sets the colour, draws the dots and leaves xx at 0
+ * and yy at 5. Every dot is checked for that before anything is drawn or
+ * set (collision_circle only asks); any other frame runs in the
+ * interpreter, which owns the pushing and its random() calls. */
+#define UT_SNOW_SCRIPT "gml_Object_obj_snowfloor_Draw_0"
+#define UT_SNOW_SCRIPT_LENGTH 2204u
+#define UT_SNOW_PLAYER 1576 /* obj_mainchara */
+
+static int32_t s_snow_code = -1;
+static int32_t s_sv_xx, s_sv_yy, s_sv_dodraw, s_sv_snowx, s_sv_snowy;
+static int32_t s_sv_moveme;
+static BuiltinFunc s_b_collision_circle, s_b_draw_circle, s_b_draw_set_color;
+
+static bool snow_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue dodraw, snowx, snowy, moveme, args[6], r;
+    int32_t xx, yy;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    dodraw = Instance_getSelfVar(self, s_sv_dodraw);
+    snowx = Instance_getSelfVar(self, s_sv_snowx);
+    snowy = Instance_getSelfVar(self, s_sv_snowy);
+    moveme = Instance_getSelfVar(self, s_sv_moveme);
+    if (dodraw.type != RVALUE_ARRAY || snowx.type != RVALUE_ARRAY ||
+        snowy.type != RVALUE_ARRAY || moveme.type != RVALUE_ARRAY)
+        return false;
+
+    for (yy = 0; yy < 5; yy++)
+    {
+        for (xx = 0; xx < 5; xx++)
+        {
+            int32_t i = xx * GML_LEGACY_ARRAY_STRIDE + yy;
+            RValue d = GMLArray_get(dodraw.array, i);
+            RValue x = GMLArray_get(snowx.array, i);
+            RValue y = GMLArray_get(snowy.array, i);
+            RValue m = GMLArray_get(moveme.array, i);
+
+            if (!fp_is_number(d) || !fp_is_number(x) || !fp_is_number(y) ||
+                !fp_is_number(m) || RValue_toReal(m) > 1.0)
+                return false;
+            args[0] = x;
+            args[1] = y;
+            args[2] = RValue_makeInt32(2);
+            args[3] = RValue_makeInt32(UT_SNOW_PLAYER);
+            args[4] = RValue_makeInt32(0);
+            args[5] = RValue_makeInt32(1);
+            r = s_b_collision_circle(ctx, args, 6);
+            if (!fp_is_number(r) || RValue_toReal(r) != -4.0)
+            {
+                RValue_free(&r);
+                return false;
+            }
+        }
+    }
+
+    args[0] = RValue_makeInt32(16777215);
+    r = s_b_draw_set_color(ctx, args, 1);
+    RValue_free(&r);
+    for (yy = 0; yy < 5; yy++)
+    {
+        for (xx = 0; xx < 5; xx++)
+        {
+            int32_t i = xx * GML_LEGACY_ARRAY_STRIDE + yy;
+
+            if (RValue_toReal(GMLArray_get(dodraw.array, i)) != 1.0)
+                continue;
+            args[0] = GMLArray_get(snowx.array, i);
+            args[1] = GMLArray_get(snowy.array, i);
+            args[2] = RValue_makeReal(2.8);
+            args[3] = RValue_makeInt32(0);
+            r = s_b_draw_circle(ctx, args, 4);
+            RValue_free(&r);
+        }
+    }
+    Instance_setSelfVar(self, s_sv_xx, RValue_makeInt32(0));
+    Instance_setSelfVar(self, s_sv_yy, RValue_makeInt32(5));
+    return true;
+}
+
+static void snow_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_SNOW_SCRIPT);
+
+    s_snow_code = -1;
+    if (code < 0 ||
+        ctx->dataWin->code.entries[code].length != UT_SNOW_SCRIPT_LENGTH ||
+        ctx->dataWin->objt.count <= UT_SNOW_PLAYER ||
+        ctx->dataWin->objt.objects[UT_SNOW_PLAYER].name == NULL ||
+        strcmp(ctx->dataWin->objt.objects[UT_SNOW_PLAYER].name,
+               "obj_mainchara") != 0)
+        return;
+    s_b_collision_circle = VM_findBuiltin(ctx, "collision_circle");
+    s_b_draw_circle = VM_findBuiltin(ctx, "draw_circle");
+    s_b_draw_set_color = VM_findBuiltin(ctx, "draw_set_color");
+    if (!s_b_collision_circle || !s_b_draw_circle || !s_b_draw_set_color)
+        return;
+    s_sv_xx = vap_var(ctx, "xx");
+    s_sv_yy = vap_var(ctx, "yy");
+    s_sv_dodraw = vap_var(ctx, "dodraw");
+    s_sv_snowx = vap_var(ctx, "snowx");
+    s_sv_snowy = vap_var(ctx, "snowy");
+    s_sv_moveme = vap_var(ctx, "moveme");
+    s_snow_code = code;
+    ut_log("UNDERTALE: fastpath %s (native)\n", UT_SNOW_SCRIPT);
+}
+
 /* ---- projectile Steps ------------------------------------------------ */
 
 /* Every projectile a battle spawns runs a Step of its own, so the
@@ -1782,6 +1899,7 @@ void ut_fastpath_init(VMContext *ctx)
     if (ctx->dataWin->gen8.wadVersion != 16)
         return;
     vap_init(ctx);
+    snow_init(ctx);
     proj_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -1869,6 +1987,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
 #endif
     if (code_index == s_vap_code && s_vap_code >= 0)
         return vap_native(ctx, result);
+    if (code_index == s_snow_code && s_snow_code >= 0)
+        return snow_native(ctx, result);
     if ((code_index == s_bul_code && s_bul_code >= 0) ||
         (code_index == s_blt_code && s_blt_code >= 0))
         return bul_native(ctx, result);
