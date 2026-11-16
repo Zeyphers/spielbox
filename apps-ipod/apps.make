@@ -78,7 +78,7 @@ UT_CODECLIB_DIR := $(ROOTDIR)/lib/rbcodec/codecs/lib
 # its buffers per decoder so several sounds can decode at once, and the rest
 # are the decoder's hot paths rewritten for the player's CPU with the same
 # output.
-UT_TREMOR_SHIM := block codebook floor1
+UT_TREMOR_SHIM := block codebook floor1 sharedbook
 UT_TREMOR_SOURCES := $(filter-out $(UT_TREMOR_DIR)/oggmalloc.c \
     $(UT_TREMOR_DIR)/ctype.c $(UT_TREMOR_SHIM:%=$(UT_TREMOR_DIR)/%.c), \
     $(wildcard $(UT_TREMOR_DIR)/*.c))
