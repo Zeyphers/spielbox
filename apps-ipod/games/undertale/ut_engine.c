@@ -181,8 +181,10 @@ static void p_drawRectangle(Renderer *r, float x1, float y1, float x2,
     DRAW(R_RECT, s_raw.drawRectangle(r, x1, y1, x2, y2, c, a, outline));
 }
 
-/* The game's Instruction screen names PC keys. The player has no keyboard,
- * so those tokens name the buttons it does have. */
+/* The game names PC keys: on the title and Instruction screens, and as [Z],
+ * [X] and [C] wherever a line asks for a key ("Press [X] to Finish"). The
+ * player has no keyboard, so those tokens name the buttons it does have.
+ * An escaped token ("\[C]", the fallen child's name) is left alone. */
 static const char *ut_button_text(const char *text)
 {
     static char buf[512];
@@ -192,20 +194,23 @@ static const char *ut_button_text(const char *text)
         const char *to;
     } map[] =
     {
+        { "[PRESS Z OR ENTER]", "[PRESS SELECT]" },
         { "[Z or ENTER]", "[Select]" },
         { "[X or SHIFT]", "[Wheel back]" },
         { "[C or CTRL]", "[Wheel forward]" },
+        { "[Z / ENTER]", "[Select]" },
+        { "[X / SHIFT]", "[Wheel back]" },
+        { "[C / CTRL]", "[Wheel forward]" },
+        { "[Z]", "[Select]" },
+        { "[X]", "[Wheel back]" },
+        { "[C]", "[Wheel forward]" },
         { "[F4] - Fullscreen", "Always fullscreen" },
         { "[Hold ESC] - Quit", "[Menu+Select] - Quit" },
     };
     const char *p = text;
     size_t out = 0;
 
-    if (strstr(text, "[Z or ENTER]") == NULL &&
-        strstr(text, "[X or SHIFT]") == NULL &&
-        strstr(text, "[C or CTRL]") == NULL &&
-        strstr(text, "[F4]") == NULL &&
-        strstr(text, "[Hold ESC]") == NULL)
+    if (strchr(text, '[') == NULL)
         return text;
 
     while (*p != '\0')
@@ -213,6 +218,14 @@ static const char *ut_button_text(const char *text)
         size_t i;
         bool matched = false;
 
+        if (p[0] == '\\' && p[1] != '\0')
+        {
+            if (out + 3 >= sizeof(buf))
+                return text;
+            buf[out++] = *p++;
+            buf[out++] = *p++;
+            continue;
+        }
         for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
         {
             size_t from = strlen(map[i].from);
@@ -899,6 +912,8 @@ static bool ut_data_file(const char *dir, char *path, size_t len)
 static DataWin *ut_parse_data_win(const char *path)
 {
     DataWinParserOptions options = {0};
+    DataWin *dw;
+    uint32_t i;
 
     options.parseGen8 = true;
     options.parseOptn = true;
@@ -929,7 +944,22 @@ static DataWin *ut_parse_data_win(const char *path)
     options.lazyLoadTextures = true;
     options.lazyLoadAudio = true;
 
-    return DataWin_parse(path, options);
+    dw = DataWin_parse(path, options);
+    /* The key names are swapped in the strings themselves, so a line is
+     * measured (and centred) with the text it shows. */
+    for (i = 0; dw && i < dw->strg.count; i++)
+    {
+        const char *s = dw->strg.strings[i];
+        const char *t = s ? ut_button_text(s) : s;
+        char *copy;
+
+        if (t == s || strcmp(t, s) == 0)
+            continue;
+        copy = malloc(strlen(t) + 1);
+        if (copy)
+            dw->strg.strings[i] = strcpy(copy, t);
+    }
+    return dw;
 }
 
 /* Sets GML globals from UNDERTALE_GLOBALS="name=value,..." before a step,
