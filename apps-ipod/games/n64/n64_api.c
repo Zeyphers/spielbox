@@ -26,6 +26,7 @@
 #include "kernel/include/thread.h"
 #include "games/n64/n64_api.h"
 #include "games/n64/n64_rom.h"
+#include "games/game_options.h"
 
 #ifdef SIMULATOR
 #include <sys/time.h>
@@ -216,10 +217,15 @@ static bool api_rom_read(struct n64_rom *rom, uint32_t off, void *buf, size_t n)
     return n64_rom_read(rom, off, buf, n);
 }
 
+/* The game's Debug log option, read at launch. */
 static void api_log(const char *line)
 {
-    int fd = open("/.rockbox/n64/sm64/log.txt", O_WRONLY | O_CREAT | O_APPEND,
-                  0666);
+    int fd;
+
+    if (!game_option("log", true))
+        return;
+    fd = open("/.rockbox/n64/sm64/log.txt", O_WRONLY | O_CREAT | O_APPEND,
+              0666);
 
     if (fd >= 0)
     {

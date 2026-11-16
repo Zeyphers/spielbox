@@ -35,6 +35,7 @@
 #include "kernel/include/thread.h"
 #include "games/psp/psp_api.h"
 #include "games/psp/psp_iso.h"
+#include "games/game_options.h"
 #ifdef HAVE_HARDWARE_CLICK
 #include "piezo.h"
 #endif
@@ -361,10 +362,14 @@ static uint32_t api_disc_size(void)
     return s_disc ? s_disc->bytes : 0;
 }
 
+/* The game's Debug log option, read at launch. */
 static void api_log(const char *line)
 {
-    int fd = open("/.rockbox/psp/log.txt", O_WRONLY | O_CREAT | O_APPEND,
-                  0666);
+    int fd;
+
+    if (!game_option("log", true))
+        return;
+    fd = open("/.rockbox/psp/log.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
 
     if (fd >= 0)
     {

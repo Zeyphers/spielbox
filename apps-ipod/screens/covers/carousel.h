@@ -88,12 +88,19 @@ enum pf_scroll_line_type {
  * collides with a GO_TO_* value. */
 #define CAROUSEL_PLAY_ALBUM    (-3)
 
+/* enter() or play() may return this to mean "exit; I recorded what to run".
+ * The games carousel uses it: a game needs the memory this screen holds, so it
+ * starts once carousel_run() has returned. */
+#define CAROUSEL_LAUNCH        (-4)
+
 /* The seam between the generic coverflow engine and the data it shows. */
 struct carousel_model {
     int  (*build_index)(void);                         /* build the slide data; SUCCESS/ERROR_* */
     int  (*count)(void);                               /* number of slides */
     unsigned int (*art_key)(int index);                /* art_cache key, or 0 */
-    int  (*enter)(int index);                          /* select: drill in; returns GO_TO_* */
+    /* select: drill in; returns GO_TO_*, CAROUSEL_PLAY_ALBUM or
+     * CAROUSEL_LAUNCH to exit, or CAROUSEL_MENU_* to stay */
+    int  (*enter)(int index);
     int  (*jump_prev)(void);                           /* jump to prev section (letter/year) */
     int  (*jump_next)(void);                           /* jump to next section */
     void (*draw_text)(void);                           /* center-slide caption */
@@ -104,7 +111,15 @@ struct carousel_model {
      * direct calls into a specific model's code. */
     int  (*on_menu)(void);   /* MENU-hold: run the in-screen menu; GO_TO_* or CAROUSEL_MENU_* */
     void (*prepare)(void);   /* one-off post-init setup (e.g. cache-version bookkeeping) */
+    /* The .aat file holding a slide's picture, written by the model itself;
+     * false when it has none. Used instead of art_key's shared cache. */
+    bool (*slide_file)(int index, char *buf, size_t len);
+    /* PLAY: act on the centre slide, returning as enter() does. Without it
+     * PLAY opens the WPS. */
+    int  (*play)(int index);
     bool owns_cache_version;                           /* honours pf_cfg.cache_version */
+    bool no_database;        /* slides do not come from the music database */
+    bool keeps_activity;     /* the caller has set the activity; leave it */
     const char *title;                                 /* status-bar title */
 };
 

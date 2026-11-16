@@ -1,8 +1,13 @@
 /***************************************************************************
  * GNU General Public License (version 2+)
  *
- * Games menu: every game in one list, under a bold heading for each console
- * (PlayStation 1, Nintendo 64, Native), with the selected game's cover.
+ * Games: every game as a cover in the carousel the Album Covers screen
+ * uses, the native games first and then each console's. Select opens the
+ * game's own menu (Play, and Options where the game has any); PLAY starts
+ * it straight away; Prev and Next jump between consoles.
+ *
+ * Parts: the game list, covers (rendered once to .aat files the carousel
+ * loads), the carousel model, the game menu and options, launching.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -17,24 +22,22 @@
 #include "lang.h"
 #include "lcd.h"
 #include "font.h"
-#include "backlight.h"
 #include "core_alloc.h"
-#include "audio.h"
 #include "settings/settings.h"
-#include "system/shutdown.h"
-#include "system/volume.h"
 #include "draw/viewport.h"
 #include "draw/bmp.h"
 #include "draw/jpeg_load.h"
-#include "screendump.h"
-#include "skin/statusbar_skinned.h"
 #include "root_menu.h"
 #include "system/activity.h"
 #include "widgets/list.h"
+#include "input/action.h"
 #include "widgets/splash.h"
-#include "events.h"
-#include "system/appevents.h"
+#include "metadata/art_cache.h"
+#include "screens/covers/carousel.h"
+#include "screens/covers/album_covers.h"
+#include "screens/video/video_test.h"
 #include "games/games_menu.h"
+#include "games/game_options.h"
 #include "screens/wiki/wiki.h"
 #include "games/ps1/ps1.h"
 #include "games/n64/n64.h"
@@ -97,73 +100,143 @@ void test_save_screen(const char *filename)
 }
 #endif
 
-/* One list for every game: a bold heading per console, its games under it.
- * A console with nothing found on disk is left out, heading and all. */
+/* ---- the game list --------------------------------------------------- */
 
-#define COVER_PAD 4
-#define ROW_MAX   80
+#define GAMES_MAX   80
+#define COVER       128             /* the carousel's slide size */
+#define COVER_DIR   "/.rockbox/games/coverflow"
+#define COVER_FORMAT 1              /* bump to render every cover again */
 
 enum console {
-    CONSOLE_PS1 = 0,
+    CONSOLE_NATIVE = 0,
+    CONSOLE_PS1,
     CONSOLE_N64,
     CONSOLE_PSP,
-    CONSOLE_NATIVE,
     CONSOLE_COUNT
 };
 
-struct row
+/* The options a game's menu offers, by the key game_options stores. */
+struct game_opt
 {
-    signed char console;
-    signed char heading;    /* 1 on a console's heading row */
-    short game;             /* index within that console's list */
+    const char *key;
+    const char *label;
+    bool dflt;
+};
+
+static const struct game_opt opts_undertale[] = {
+    { "fps", "Show FPS", true },
+    { "log", "Debug log", true },
+    { NULL, NULL, false },
+};
+
+static const struct game_opt opts_log[] = {
+    { "log", "Debug log", true },
+    { NULL, NULL, false },
 };
 
 struct native_game
 {
     const char *title;
-    const char *cover_id;
+    const char *id;
     const unsigned short *art;  /* built-in cover, used when no JPEG is found */
     short art_w, art_h;
     int (*launch)(void);
     bool (*cover_draw)(int x, int y, int size);
+    const struct game_opt *opts;
 };
 
 static const struct native_game native_games[] = {
     { "PodCraft", "podcraft", podcraftbox, BMPWIDTH_podcraftbox,
-      BMPHEIGHT_podcraftbox, podcraft_screen, NULL },
+      BMPHEIGHT_podcraftbox, podcraft_screen, NULL, NULL },
     { "Wikipedia", "wikipedia", wikipediabox, BMPWIDTH_wikipediabox,
-      BMPHEIGHT_wikipediabox, wiki_screen, NULL },
-    { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw },
+      BMPHEIGHT_wikipediabox, wiki_screen, NULL, NULL },
+    { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw, NULL },
     { "Undertale", "undertale", NULL, 0, 0, undertale_screen,
-      undertale_cover_draw },
+      undertale_cover_draw, opts_undertale },
 };
 
-static struct row rows[ROW_MAX];
-static int row_count;
-
-static struct viewport list_vp[NB_SCREENS];
-static struct viewport cover_vp;
-static int cover_side;
-static int cover_handle;
-static size_t cover_bytes;
-static struct gui_synclist *active_lists;
-static int cached_cover_row = -1;
-static int cached_cover_w;
-static int cached_cover_h;
-
-static int console_count(int console)
+struct game
 {
-    switch (console)
+    signed char console;
+    short index;                /* within that console's own list */
+    char id[40];                /* stable: names its options and cover */
+    char cover[16];             /* the .aat file's name, or "" */
+};
+
+static struct game games[GAMES_MAX];
+static int game_count;
+static int s_launch = -1;       /* the game PLAY or Play chose */
+static int s_last;              /* the slide to open on */
+
+static const char *game_name(int g, char *buf, size_t len)
+{
+    const struct game *gm = &games[g];
+
+    switch (gm->console)
     {
-        case CONSOLE_PS1:    return ps1_game_count();
-        case CONSOLE_N64:    return n64_game_count();
-        case CONSOLE_PSP:    return psp_game_count();
-        case CONSOLE_NATIVE: return ARRAYLEN(native_games);
-        default:             return 0;
+        case CONSOLE_PS1: return ps1_game_name(gm->index, buf, len);
+        case CONSOLE_N64: return n64_game_name(gm->index, buf, len);
+        case CONSOLE_PSP: return psp_game_name(gm->index, buf, len);
+        default:          return native_games[gm->index].title;
     }
 }
 
-static void build_rows(void)
+static const char *console_name(int console)
+{
+    switch (console)
+    {
+        case CONSOLE_PS1: return str(LANG_PS1_GAMES);
+        case CONSOLE_N64: return str(LANG_N64_GAMES);
+        case CONSOLE_PSP: return str(LANG_PSP_GAMES);
+        default:          return str(LANG_NATIVE_GAMES);
+    }
+}
+
+static const struct game_opt *game_opts(int g)
+{
+    switch (games[g].console)
+    {
+        case CONSOLE_N64:
+        case CONSOLE_PSP: return opts_log;
+        case CONSOLE_PS1: return NULL;
+        default:          return native_games[games[g].index].opts;
+    }
+}
+
+static void make_id(struct game *gm, const char *prefix, const char *name)
+{
+    size_t n = strlcpy(gm->id, prefix, sizeof(gm->id));
+
+    for (; *name && n + 1 < sizeof(gm->id); name++)
+    {
+        char c = *name;
+
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+            c = '-';
+        gm->id[n++] = c;
+    }
+    gm->id[n] = '\0';
+}
+
+static void add_console(int console, int count, const char *prefix)
+{
+    char name[MAX_PATH];
+
+    for (int i = 0; i < count && game_count < GAMES_MAX; i++)
+    {
+        struct game *gm = &games[game_count];
+
+        gm->console = console;
+        gm->index = i;
+        gm->cover[0] = '\0';
+        make_id(gm, prefix, game_name(game_count, name, sizeof(name)));
+        game_count++;
+    }
+}
+
+static void build_games(void)
 {
     mkdir(PS1_DIR);
     mkdir(N64_DIR);
@@ -172,60 +245,53 @@ static void build_rows(void)
     n64_scan();
     psp_scan();
 
-    row_count = 0;
-    for (int c = 0; c < CONSOLE_COUNT; c++)
+    game_count = 0;
+    for (size_t i = 0; i < ARRAYLEN(native_games); i++)
     {
-        int n = console_count(c);
+        struct game *gm = &games[game_count++];
 
-        if (n == 0 || row_count >= ROW_MAX)
-            continue;
-        rows[row_count++] = (struct row){ c, 1, 0 };
-        for (int g = 0; g < n && row_count < ROW_MAX; g++)
-            rows[row_count++] = (struct row){ c, 0, g };
+        gm->console = CONSOLE_NATIVE;
+        gm->index = i;
+        gm->cover[0] = '\0';
+        strlcpy(gm->id, native_games[i].id, sizeof(gm->id));
     }
+    add_console(CONSOLE_PS1, ps1_game_count(), "ps1-");
+    add_console(CONSOLE_N64, n64_game_count(), "n64-");
+    add_console(CONSOLE_PSP, psp_game_count(), "psp-");
+    if (s_last >= game_count)
+        s_last = 0;
 }
 
-static const char *row_name(int item, void *data, char *buf, size_t len)
-{
-    const struct row *r = &rows[item];
+/* ---- covers ------------------------------------------------------------
+ * Each cover is rendered once to a 128x128 .aat (the carousel's own slide
+ * format) named by a hash of the game and of where its picture came from,
+ * so a new or changed JPEG gets a new file. In order: a JPEG on the card,
+ * the game drawing its own (DOOM, Undertale), a built-in bitmap, or a tile
+ * in the console's colour with the title on it. */
 
-    (void)data;
-    if (r->heading)
-    {
-        switch (r->console)
-        {
-            case CONSOLE_PS1:    return str(LANG_PS1_GAMES);
-            case CONSOLE_N64:    return str(LANG_N64_GAMES);
-            case CONSOLE_PSP:    return str(LANG_PSP_GAMES);
-            default:             return str(LANG_NATIVE_GAMES);
-        }
-    }
-    switch (r->console)
-    {
-        case CONSOLE_PS1:    return ps1_game_name(r->game, buf, len);
-        case CONSOLE_N64:    return n64_game_name(r->game, buf, len);
-        case CONSOLE_PSP:    return psp_game_name(r->game, buf, len);
-        default:             return native_games[r->game].title;
-    }
+enum cover_src { SRC_JPEG, SRC_DRAW, SRC_ART, SRC_TILE };
+
+static fb_data *s_pix;              /* COVER x COVER, row-major */
+static int s_pix_handle, s_jpeg_handle;
+static size_t s_jpeg_bytes;
+
+static unsigned int fnv(const char *s, unsigned int h)
+{
+    while (*s)
+        h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
 }
 
-/* Headings in the theme's bold font. */
-static int row_font(int item, void *data)
+static bool native_jpeg(int index, char *path, size_t len)
 {
-    (void)data;
-    return rows[item].heading ? font_get_ui_bold() : -1;
-}
-
-static bool native_cover(int game, char *path, size_t len)
-{
-    const char *dirs[] = {
+    static const char *const dirs[] = {
         "/Games/covers", "/Games/Native/covers", "/Games",
         "/.rockbox/games/covers", "/PodCraft",
     };
 
     for (size_t d = 0; d < ARRAYLEN(dirs); d++)
     {
-        snprintf(path, len, "%s/%s.jpg", dirs[d], native_games[game].cover_id);
+        snprintf(path, len, "%s/%s.jpg", dirs[d], native_games[index].id);
         if (file_exists(path))
             return true;
         snprintf(path, len, "%s/cover.jpg", dirs[d]);
@@ -236,273 +302,451 @@ static bool native_cover(int game, char *path, size_t len)
     return false;
 }
 
-static bool row_cover(int item, char *path, size_t len)
+static bool game_jpeg(int g, char *path, size_t len)
 {
-    const struct row *r = &rows[item];
+    const struct game *gm = &games[g];
 
-    if (r->heading)
-        return false;
-    switch (r->console)
+    switch (gm->console)
     {
-        case CONSOLE_PS1:    return ps1_game_cover(r->game, path, len);
-        case CONSOLE_N64:    return n64_game_cover(r->game, path, len);
-        case CONSOLE_PSP:    return psp_game_cover(r->game, path, len);
-        default:             return native_cover(r->game, path, len);
+        case CONSOLE_PS1: return ps1_game_cover(gm->index, path, len);
+        case CONSOLE_N64: return n64_game_cover(gm->index, path, len);
+        case CONSOLE_PSP: return psp_game_cover(gm->index, path, len);
+        default:          return native_jpeg(gm->index, path, len);
     }
 }
 
-/* A square cover on the right, the list in what is left. */
-static void layout(void)
+static unsigned int console_colour(int console)
 {
-    struct viewport ui;
-
-    gui_synclist_set_viewport_defaults(&ui, SCREEN_MAIN);
-    cover_side = MIN(ui.height - 2 * COVER_PAD, 128);
-    cover_vp = ui;
-    cover_vp.width = cover_side + 2 * COVER_PAD;
-    cover_vp.x = ui.x + ui.width - cover_vp.width;
-
-    FOR_NB_SCREENS(i)
-        gui_synclist_set_viewport_defaults(&list_vp[i], i);
-    list_vp[SCREEN_MAIN].width -= cover_vp.width;
+    switch (console)
+    {
+        case CONSOLE_PS1: return LCD_RGBPACK(0x6d, 0x75, 0x93);
+        case CONSOLE_N64: return LCD_RGBPACK(0x23, 0x95, 0x5a);
+        case CONSOLE_PSP: return LCD_RGBPACK(0x4b, 0x56, 0x62);
+        default:          return LCD_RGBPACK(0xd6, 0x45, 0x3d);
+    }
 }
 
-/* When force_reload is false, re-blits the cover already decoded. */
-static void draw_cover(int item, bool force_reload)
+/* Draws the cover into s_pix through a viewport over it; false when this
+ * source has nothing to draw. */
+static bool render_cover(int g, enum cover_src src, const char *jpeg)
 {
-    char path[MAX_PATH];
-    struct bitmap bm;
+    static struct frame_buffer_t fb;
+    static struct viewport vp;
+    const struct native_game *ng = games[g].console == CONSOLE_NATIVE ?
+                                   &native_games[games[g].index] : NULL;
+    struct viewport *saved;
+    fb_data *backdrop;
+    bool ok = true;
 
-    lcd_set_viewport(&cover_vp);
+    memset(&vp, 0, sizeof(vp));
+    fb.fb_ptr = s_pix;
+    fb.elems = COVER * COVER;
+    fb.stride = STRIDE_MAIN(COVER, COVER);
+    fb.get_address_fn = NULL;
+    vp.width = COVER;
+    vp.height = COVER;
+    vp.buffer = &fb;
+    vp.font = FONT_UI;
+    vp.drawmode = DRMODE_SOLID;
+    /* The theme's backdrop is addressed relative to the screen's own
+     * buffer, so drawing over it here would read from nowhere. */
+    backdrop = lcd_get_backdrop();
+    lcd_set_backdrop(NULL);
+    saved = lcd_set_viewport(&vp);
+    lcd_set_background(LCD_BLACK);
+    lcd_set_foreground(LCD_WHITE);
     lcd_clear_viewport();
-    if (cover_handle > 0 && item >= 0 && item < row_count)
-    {
-        if (force_reload || item != cached_cover_row)
-        {
-            cached_cover_row = item;
-            cached_cover_w = 0;
-            cached_cover_h = 0;
-            if (row_cover(item, path, sizeof(path)))
-            {
-                memset(&bm, 0, sizeof(bm));
-                bm.width = cover_side;
-                bm.height = cover_side;
-                bm.data = core_get_data_pinned(cover_handle);
-                if (read_jpeg_file(path, &bm, (int)cover_bytes,
-                                   FORMAT_NATIVE | FORMAT_RESIZE
-                                   | FORMAT_DITHER, NULL) > 0)
-                {
-                    cached_cover_w = bm.width;
-                    cached_cover_h = bm.height;
-                }
-                core_unpin(cover_handle);
-            }
-        }
-        if (cached_cover_w > 0 && cached_cover_h > 0)
-        {
-            void *data = core_get_data_pinned(cover_handle);
-            lcd_bitmap((fb_data *)data,
-                       (cover_vp.width - cached_cover_w) / 2,
-                       (cover_vp.height - cached_cover_h) / 2,
-                       cached_cover_w, cached_cover_h);
-            core_unpin(cover_handle);
-        }
-        else if (!rows[item].heading && rows[item].console == CONSOLE_NATIVE)
-        {
-            const struct native_game *ng = &native_games[rows[item].game];
-            bool drawn = false;
 
-            if (ng->cover_draw)
-                drawn = ng->cover_draw((cover_vp.width - cover_side) / 2,
-                                       (cover_vp.height - cover_side) / 2,
-                                       cover_side);
-            if (!drawn && ng->art)
-                lcd_bitmap((const fb_data *)ng->art,
-                           (cover_vp.width - ng->art_w) / 2,
-                           (cover_vp.height - ng->art_h) / 2,
-                           ng->art_w, ng->art_h);
+    switch (src)
+    {
+        case SRC_JPEG:
+        {
+            struct bitmap bm;
+
+            memset(&bm, 0, sizeof(bm));
+            bm.width = COVER;
+            bm.height = COVER;
+            bm.data = core_get_data_pinned(s_jpeg_handle);
+            ok = read_jpeg_file(jpeg, &bm, (int)s_jpeg_bytes,
+                                FORMAT_NATIVE | FORMAT_RESIZE | FORMAT_DITHER,
+                                NULL) > 0;
+            if (ok)
+                lcd_bitmap((fb_data *)bm.data, (COVER - bm.width) / 2,
+                           (COVER - bm.height) / 2, bm.width, bm.height);
+            core_unpin(s_jpeg_handle);
+            break;
         }
+        case SRC_DRAW:
+            ok = ng && ng->cover_draw && ng->cover_draw(0, 0, COVER);
+            break;
+        case SRC_ART:
+            ok = ng && ng->art;
+            if (ok)
+                lcd_bitmap((const fb_data *)ng->art, (COVER - ng->art_w) / 2,
+                           (COVER - ng->art_h) / 2, ng->art_w, ng->art_h);
+            break;
+        case SRC_TILE:
+        {
+            char name[MAX_PATH];
+            const char *title = game_name(g, name, sizeof(name));
+            int w, h;
+
+            lcd_set_background(console_colour(games[g].console));
+            lcd_clear_viewport();
+            lcd_setfont(font_get_ui_bold());
+            lcd_getstringsize(title, &w, &h);
+            lcd_putsxy(w < COVER - 8 ? (COVER - w) / 2 : 4,
+                       (COVER - h) / 2, title);
+            lcd_setfont(FONT_UI);
+            break;
+        }
+    }
+    lcd_set_viewport(saved);
+    lcd_set_backdrop(backdrop);
+    return ok;
+}
+
+/* s_pix as an .aat: the header, then the pixels column by column, which is
+ * the order the carousel draws in. */
+static bool write_aat(const char *path)
+{
+    struct art_cache_header hdr = {
+        .magic = ART_CACHE_MAGIC, .version = ART_CACHE_FORMAT_VERSION,
+        .width = COVER, .height = COVER, .layout = AA_COLUMNS, .pad = 0,
+    };
+    fb_data col[COVER];
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok;
+
+    if (fd < 0)
+        return false;
+    ok = write(fd, &hdr, sizeof(hdr)) == sizeof(hdr);
+    for (int x = 0; ok && x < COVER; x++)
+    {
+        for (int y = 0; y < COVER; y++)
+            col[y] = s_pix[y * COVER + x];
+        ok = write(fd, col, sizeof(col)) == (ssize_t)sizeof(col);
+    }
+    close(fd);
+    if (!ok)
+        remove(path);
+    return ok;
+}
+
+static void cover_path(const char *name, char *path, size_t len)
+{
+    snprintf(path, len, COVER_DIR "/%s.aat", name);
+}
+
+/* Finds or renders the cover from src; false when src has none. */
+static bool try_cover(int g, enum cover_src src, const char *jpeg,
+                      bool *announced)
+{
+    char sig[MAX_PATH + 24], path[MAX_PATH];
+    unsigned int h;
+
+    if (src == SRC_JPEG)
+    {
+        int fd = open(jpeg, O_RDONLY);
+
+        if (fd < 0)
+            return false;
+        snprintf(sig, sizeof(sig), "|jpeg|%s|%ld", jpeg, (long)lseek(fd, 0, SEEK_END));
+        close(fd);
     }
     else
+        snprintf(sig, sizeof(sig), "|src%d", (int)src);
+    h = fnv(sig, fnv(games[g].id, 2166136261u + COVER_FORMAT));
+    snprintf(games[g].cover, sizeof(games[g].cover), "%08x", h);
+    cover_path(games[g].cover, path, sizeof(path));
+    if (file_exists(path))
+        return true;
+    if (!*announced)
     {
-        cached_cover_row = -1;
+        splash(0, "Preparing covers...");
+        *announced = true;
     }
-    lcd_update_viewport();
-    lcd_set_viewport(NULL);
+    if (render_cover(g, src, jpeg) && write_aat(path))
+        return true;
+    games[g].cover[0] = '\0';
+    return false;
 }
 
-static void cover_ui_update_cb(unsigned short id, void *event_data,
-                               void *user_data)
+static void prepare_covers(void)
 {
-    (void)id;
-    (void)event_data;
-    (void)user_data;
-    if (active_lists)
-        draw_cover(gui_synclist_get_sel_pos(active_lists), false);
-}
+    char jpeg[MAX_PATH];
+    bool announced = false;
 
-static void cover_theme_changed_cb(unsigned short id, void *event_data,
-                                   void *user_data)
-{
-    (void)id;
-    (void)event_data;
-    (void)user_data;
-    layout();
-    cached_cover_row = -1;
-    if (active_lists)
-        draw_cover(gui_synclist_get_sel_pos(active_lists), true);
-}
+    mkdir("/.rockbox/games");
+    mkdir(COVER_DIR);
+    s_jpeg_bytes = BM_SCALED_SIZE(COVER, COVER, FORMAT_NATIVE, 0)
+                   + JPEG_DECODE_OVERHEAD;
+    s_pix_handle = core_alloc(COVER * COVER * sizeof(fb_data));
+    s_jpeg_handle = core_alloc(s_jpeg_bytes);
+    if (s_pix_handle <= 0 || s_jpeg_handle <= 0)
+        goto out;
+    s_pix = core_get_data_pinned(s_pix_handle);
 
-/* The game row nearest 'item' going in direction 'step', wrapping round;
- * headings are never selected. */
-static int game_row(int item, int step)
-{
-    for (int n = 0; n < row_count; n++)
+    for (int g = 0; g < game_count; g++)
     {
-        item = (item + row_count) % row_count;
-        if (!rows[item].heading)
-            return item;
-        item += step;
+        const struct native_game *ng = games[g].console == CONSOLE_NATIVE ?
+                                       &native_games[games[g].index] : NULL;
+
+        if (game_jpeg(g, jpeg, sizeof(jpeg))
+            && try_cover(g, SRC_JPEG, jpeg, &announced))
+            continue;
+        if (ng && ng->cover_draw && try_cover(g, SRC_DRAW, NULL, &announced))
+            continue;
+        if (ng && ng->art && try_cover(g, SRC_ART, NULL, &announced))
+            continue;
+        try_cover(g, SRC_TILE, NULL, &announced);
     }
+    core_unpin(s_pix_handle);
+out:
+    s_pix = NULL;
+    if (s_pix_handle > 0)
+        s_pix_handle = core_free(s_pix_handle);
+    if (s_jpeg_handle > 0)
+        s_jpeg_handle = core_free(s_jpeg_handle);
+}
+
+/* ---- the carousel model --------------------------------------------- */
+
+static int games_build_index(void)
+{
+    return SUCCESS;
+}
+
+static int games_count(void)
+{
+    return game_count;
+}
+
+static unsigned int games_art_key(int index)
+{
+    (void)index;
     return 0;
 }
 
-/* Returns the chosen row, GO_TO_PREVIOUS or GO_TO_ROOT. */
-static int choose(int selection)
+static bool games_slide_file(int index, char *buf, size_t len)
 {
-    struct gui_synclist lists;
-    int action, sel, last, shown = -1, result;
+    if (index < 0 || index >= game_count || !games[index].cover[0])
+        return false;
+    cover_path(games[index].cover, buf, len);
+    return true;
+}
 
-    FOR_NB_SCREENS(i)
+/* The first game of the next or previous console. */
+static int games_jump_next(void)
+{
+    for (int i = center_index + 1; i < game_count; i++)
+        if (games[i].console != games[center_index].console)
+            return i;
+    return game_count - 1;
+}
+
+static int games_jump_prev(void)
+{
+    int i = center_index;
+
+    if (i > 0 && games[i - 1].console != games[i].console)
+        i--;
+    while (i > 0 && games[i - 1].console == games[i].console)
+        i--;
+    return i;
+}
+
+/* The game's name, and under it the console it runs on. */
+static void games_draw_text(void)
+{
+    char name[MAX_PATH];
+    const char *title, *console;
+    struct pf_caption cap;
+    struct viewport *saved_vp;
+    bool changed;
+
+    if (global_settings.album_covers_show_album_name == ALBUM_NAME_HIDE)
+        return;
+    title = game_name(center_index, name, sizeof(name));
+    console = console_name(games[center_index].console);
+    saved_vp = carousel_text_begin();
+    lcd_set_foreground(pf_fg_color);
+    changed = carousel_caption_changed(center_index, 0);
+    lcd_setfont(pf_bold_font);
+    if (changed)
+        set_scroll_line(title, PF_SCROLL_ALBUM);
+    carousel_caption_layout(true, &cap);
+    lcd_putsxy(get_scroll_line_offset(PF_SCROLL_ALBUM), cap.y1, title);
+    lcd_setfont(screens[SCREEN_MAIN].getuifont());
+    if (changed)
+        set_scroll_line(console, PF_SCROLL_ARTIST);
+    lcd_putsxy(get_scroll_line_offset(PF_SCROLL_ARTIST), cap.y2, console);
+    carousel_text_end(saved_vp);
+}
+
+static void games_sort_noop(void)
+{
+}
+
+static void games_set_initial(const char *selected_file)
+{
+    (void)selected_file;
+    set_current_slide(s_last);
+}
+
+/* The Carousel settings menu Album Covers opens, acted on the same way. */
+static int games_on_menu(void)
+{
+    int old_show_name = global_settings.album_covers_show_album_name;
+    bool old_statusbar = global_settings.album_covers_statusbar;
+
+    if (carousel_settings_menu() == MENU_ATTACHED_USB)
+        return GO_TO_ROOT;
+    if (global_settings.album_covers_show_album_name != old_show_name
+        || global_settings.album_covers_statusbar != old_statusbar)
     {
-        sb_set_persistent_title(str(LANG_GAMES), Icon_NOICON, i);
-        viewportmanager_theme_enable(i, true, NULL);
+        if (!carousel_reinit())
+            return GO_TO_PREVIOUS;
     }
-    layout();
-    cover_bytes = BM_SCALED_SIZE(cover_side, cover_side, FORMAT_NATIVE, 0)
-                  + JPEG_DECODE_OVERHEAD;
-    cover_handle = core_alloc(cover_bytes);
-    active_lists = &lists;
-    cached_cover_row = -1;
+    carousel_refresh();
+    return CAROUSEL_MENU_RELOADED;
+}
 
-    gui_synclist_init(&lists, row_name, NULL, false, 1, list_vp);
-    gui_synclist_set_font_callback(&lists, row_font);
-    gui_synclist_set_title(&lists, str(LANG_GAMES), Icon_NOICON);
-    gui_synclist_set_nb_items(&lists, row_count);
-    last = game_row(selection, 1);
-    gui_synclist_select_item(&lists, last);
-    gui_synclist_draw_settled(&lists);
+/* ---- the game menu and its options ---------------------------------- */
 
-    add_event_ex(GUI_EVENT_NEED_UI_UPDATE, false, cover_ui_update_cb, NULL);
-    add_event_ex(GUI_EVENT_THEME_CHANGED, false, cover_theme_changed_cb, NULL);
+static int s_menu_game;
 
-#ifdef SIMULATOR
-    if (getenv("ROCKBOX_AUTO_GAMES"))
+static const char *option_name(int item, void *data, char *buf, size_t len)
+{
+    const struct game_opt *o = &game_opts(s_menu_game)[item];
+
+    (void)data;
+    snprintf(buf, len, "%s: %s", o->label,
+             game_option_get(games[s_menu_game].id, o->key, o->dflt) ?
+             str(LANG_ON) : str(LANG_OFF));
+    return buf;
+}
+
+/* Select turns the highlighted option on or off; MENU goes back. True on
+ * USB or a jump to the main menu. */
+static bool options_menu(int g)
+{
+    const struct game_opt *opts = game_opts(g);
+    struct simplelist_info info;
+    char title[MAX_PATH];
+    int count = 0, sel = 0;
+
+    while (opts[count].key)
+        count++;
+    snprintf(title, sizeof(title), "%s", "Options");
+    s_menu_game = g;
+    while (1)
     {
-        const char *want = getenv("ROCKBOX_GAMES_ROW");
-        int item = last;
-
-        if (want)
-        {
-            for (int i = 0; i < row_count; i++)
-            {
-                if (!rows[i].heading && rows[i].console == CONSOLE_NATIVE &&
-                    !strcmp(native_games[rows[i].game].cover_id, want))
-                {
-                    item = i;
-                    break;
-                }
-            }
-            gui_synclist_select_item(&lists, item);
-        }
-        gui_synclist_draw(&lists);
-        draw_cover(item, true);
-        lcd_update();
-        test_save_screen("menu_01_games.bmp");
-        exit(0);
+        simplelist_info_init(&info, title, count, NULL);
+        info.get_name = option_name;
+        info.selection = sel;
+        if (simplelist_show_list(&info))
+            return true;
+        action_wait_for_release();
+        if (info.selection < 0)
+            return false;
+        sel = info.selection;
+        game_option_set(games[g].id, opts[sel].key,
+                        !game_option_get(games[g].id, opts[sel].key,
+                                         opts[sel].dflt));
     }
-#endif
+}
+
+static const char *game_menu_name(int item, void *data, char *buf,
+                                  size_t len)
+{
+    (void)data;
+    (void)buf;
+    (void)len;
+    if (item == 0)
+        return games[s_menu_game].console == CONSOLE_NATIVE
+               && !strcmp(games[s_menu_game].id, "wikipedia") ? "Open" : "Play";
+    return "Options";
+}
+
+/* Select on a cover: Play, and Options where the game has any. MENU goes
+ * back to the covers. */
+static int games_enter(int index)
+{
+    char name[MAX_PATH];
+    struct simplelist_info info;
+    int sel = 0;
 
     while (1)
     {
-        sel = gui_synclist_get_sel_pos(&lists);
-        if (rows[sel].heading)
+        s_menu_game = index;
+        simplelist_info_init(&info, (char *)game_name(index, name,
+                                                      sizeof(name)),
+                             game_opts(index) ? 2 : 1, NULL);
+        info.get_name = game_menu_name;
+        info.selection = sel;
+        if (simplelist_show_list(&info))
+            return GO_TO_ROOT;
+        /* The press that closed the list is not over yet, and its release
+         * would close whatever opens next as well. */
+        action_wait_for_release();
+        if (info.selection < 0)
+            return CAROUSEL_MENU_STAY;
+        if (info.selection == 0)
         {
-            /* Moving onto a heading carries on past it, the way the
-             * selection was going -- including the wrap from the bottom. */
-            bool down = sel > last || (sel == 0 && last == row_count - 1);
-            int step = down ? 1 : -1;
-            sel = game_row(sel + step, step);
-            gui_synclist_select_item(&lists, sel);
-            gui_synclist_draw(&lists);
+            s_launch = index;
+            return CAROUSEL_LAUNCH;
         }
-        last = sel;
-        if (sel != shown)
-        {
-            draw_cover(sel, true);
-            shown = sel;
-        }
-        list_do_action(CONTEXT_TREE, HZ / 10, &lists, &action);
-        if (action == ACTION_STD_OK)
-        {
-            result = gui_synclist_get_sel_pos(&lists);
-            break;
-        }
-        else if (action == ACTION_STD_CANCEL)
-        {
-            result = GO_TO_PREVIOUS;
-            break;
-        }
-        else if (action == ACTION_STD_MENU)
-        {
-            result = GO_TO_ROOT;
-            break;
-        }
-        else if (action == ACTION_REDRAW)
-        {
-            gui_synclist_draw(&lists);
-            draw_cover(sel, false);
-            shown = sel;
-        }
-        else if (default_event_handler(action) == SYS_USB_CONNECTED)
-        {
-            result = GO_TO_ROOT;
-            break;
-        }
+        sel = info.selection;
+        if (options_menu(index))
+            return GO_TO_ROOT;
     }
-
-    remove_event_ex(GUI_EVENT_NEED_UI_UPDATE, cover_ui_update_cb, NULL);
-    remove_event_ex(GUI_EVENT_THEME_CHANGED, cover_theme_changed_cb, NULL);
-    active_lists = NULL;
-    cached_cover_row = -1;
-    gui_synclist_scroll_stop(&lists);
-    if (cover_handle > 0)
-        cover_handle = core_free(cover_handle);
-
-    FOR_NB_SCREENS(i)
-    {
-        sb_set_persistent_title(str(LANG_GAMES), Icon_NOICON, i);
-        viewportmanager_theme_undo(i, false);
-    }
-    return result;
 }
 
-static int launch(int item)
+static int games_play(int index)
 {
-    const struct row *r = &rows[item];
+    s_launch = index;
+    return CAROUSEL_LAUNCH;
+}
 
-    switch (r->console)
+static struct carousel_model games_model = {
+    .build_index = games_build_index,
+    .count       = games_count,
+    .art_key     = games_art_key,
+    .enter       = games_enter,
+    .jump_prev   = games_jump_prev,
+    .jump_next   = games_jump_next,
+    .draw_text   = games_draw_text,
+    .sort_next   = games_sort_noop,
+    .sort_prev   = games_sort_noop,
+    .set_initial = games_set_initial,
+    .on_menu     = games_on_menu,
+    .slide_file  = games_slide_file,
+    .play        = games_play,
+    .owns_cache_version = false,
+    .no_database = true,
+    .keeps_activity = true,
+    .title       = NULL,
+};
+
+/* ---- launching -------------------------------------------------------- */
+
+static int launch(int g)
+{
+    const struct game *gm = &games[g];
+
+    game_options_begin(gm->id);
+    switch (gm->console)
     {
-        case CONSOLE_PS1:    return ps1_game_launch(r->game);
-        case CONSOLE_N64:    return n64_game_launch(r->game);
-        case CONSOLE_PSP:    return psp_game_launch(r->game);
-        default:             return native_games[r->game].launch();
+        case CONSOLE_PS1: return ps1_game_launch(gm->index);
+        case CONSOLE_N64: return n64_game_launch(gm->index);
+        case CONSOLE_PSP: return psp_game_launch(gm->index);
+        default:          return native_games[gm->index].launch();
     }
 }
 
 int games_screen(void)
 {
-    int sel = 0;
     int ret = GO_TO_PREVIOUS;
 
 #ifdef SIMULATOR
@@ -511,7 +755,7 @@ int games_screen(void)
 #endif
 
     push_current_activity(ACTIVITY_GAMES);
-    build_rows();
+    build_games();
 #ifdef SIMULATOR
     if (getenv("ROCKBOX_AUTO_DOOM"))
     {
@@ -537,29 +781,35 @@ int games_screen(void)
             runs = 1;
         for (i = 0; i < runs; i++)
         {
+            game_options_begin("undertale");
             undertale_screen();
             fprintf(stderr, "UNDERTALE: returned to Games\n");
         }
         if (getenv("UNDERTALE_RUN"))
             exit(0);
     }
+    /* VIDEO_KEYS / VIDEO_SHOTS drive this screen the way they drive Video:
+     * see screens/video/video_test.h. */
+    video_test_open();
 #endif
+    prepare_covers();
+    games_model.title = str(LANG_GAMES);
+
     while (1)
     {
-        sel = choose(sel);
-        if (sel == GO_TO_ROOT)
-        {
-            ret = GO_TO_ROOT;
+        s_launch = -1;
+        ret = carousel_run(&games_model, NULL);
+        if (ret != CAROUSEL_LAUNCH || s_launch < 0)
             break;
-        }
-        if (sel == GO_TO_PREVIOUS || sel < 0)
-            break;
-        if (launch(sel) == GO_TO_ROOT)
+        s_last = s_launch;
+        if (launch(s_launch) == GO_TO_ROOT)
         {
             ret = GO_TO_ROOT;
             break;
         }
     }
+    if (ret < 0)
+        ret = GO_TO_PREVIOUS;
 
     pop_current_activity();
     return ret;

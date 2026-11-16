@@ -35,6 +35,7 @@
 
 #include "games/undertale/undertale.h"
 #include "games/undertale/ut_devtest.h"
+#include "games/game_options.h"
 #include "games/undertale/ut_engine.h"
 #include "games/undertale/ut_input.h"
 #ifdef SIMULATOR
@@ -60,6 +61,8 @@ static size_t s_pool_size;
 static const char *s_dir;
 static int s_result;
 static int s_log_lines;
+/* The game's Debug log option, read at launch; a test build always logs. */
+static bool s_log_on = true;
 #ifndef SIMULATOR
 /* Log lines wait here and go to the card together: an open, append and
  * close per line costs about 6 ms on the player, so a stats block written
@@ -220,8 +223,9 @@ static void draw_volume_bar(void)
 }
 
 /* Drawn frames and game frames over the last second, bottom left. Game frames
- * hold at the room speed while drawn frames drop when the player is slow. */
-#define UT_SHOW_FPS 1
+ * hold at the room speed while drawn frames drop when the player is slow.
+ * The game's Show FPS option, read at launch. */
+static bool s_show_fps = true;
 
 static void draw_fps(void)
 {
@@ -315,13 +319,13 @@ static void ut_present_in_place(fb_data *fb)
     frame_vp.height = LCD_HEIGHT;
     frame_vp.buffer = &frame_fb;
     saved = lcd_set_viewport(&frame_vp);
-    if (UT_SHOW_FPS)
+    if (s_show_fps)
     {
         memcpy(under, rows, sizeof(under));
         draw_fps();
     }
     lcd_update();
-    if (UT_SHOW_FPS)
+    if (s_show_fps)
         memcpy(rows, under, sizeof(under));
     lcd_set_viewport(saved);
 }
@@ -354,7 +358,7 @@ void ut_present_frame(const uint16_t *fb, int w, int h)
         TIME_BEFORE(current_tick,
                     global_status.last_volume_change + UT_VOL_SHOW_TICKS))
         draw_volume_bar();
-    if (UT_SHOW_FPS)
+    if (s_show_fps)
         draw_fps();
     lcd_update();
     ut_devtest_shot(fb, w, h);
@@ -491,7 +495,7 @@ void ut_log(const char *fmt, ...)
 #ifdef SIMULATOR
     fputs(buf, stderr);
 #else
-    if (s_log_lines < UT_LOG_MAX_LINES)
+    if (s_log_on && s_log_lines < UT_LOG_MAX_LINES)
     {
         unsigned long t = current_tick;
         char line[sizeof(buf) + 24];
@@ -633,6 +637,8 @@ static int undertale_run_once(bool quiet)
     unsigned int id;
 
     s_log_lines = 0;
+    s_show_fps = game_option("fps", true);
+    s_log_on = game_option("log", true) || ut_devtest_active();
     ut_log("--- launch ---\n");
 
     if (!data_path(path, sizeof(path)))
@@ -763,6 +769,7 @@ int undertale_tests_run(void)
     count = ut_devtest_script_count();
     if (count <= 0)
         return 0;
+    s_log_on = true;
     ut_log("--- tests: %d script(s) ---\n", count);
     for (i = 0; i < count; i++)
     {

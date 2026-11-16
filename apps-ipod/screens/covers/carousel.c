@@ -1695,10 +1695,20 @@ static inline bool load_and_prepare_surface(const int slide_index,
     /* Prefer the shared, database-driven thumbnail cache. It is keyed by a hash
      * of the folder the tracks live in, which the album index resolved once
      * when it was built -- so this costs a file open, not a database search. */
-    unsigned int art_hash = model->art_key(slide_index);
-    if (pf_cover_size_idx >= 0 && art_hash != 0)
+    unsigned int art_hash = model->slide_file ? 0 : model->art_key(slide_index);
+    char aat_file[MAX_PATH];
+    bool have_file = false;
+
+    if (model->slide_file)
+        have_file = model->slide_file(slide_index, aat_file, sizeof(aat_file));
+    else if (pf_cover_size_idx >= 0 && art_hash != 0)
     {
-        char aat_file[MAX_PATH];
+        art_cache_thumb_path(art_hash, pf_cover_size_idx,
+                             aat_file, sizeof(aat_file));
+        have_file = true;
+    }
+    if (have_file)
+    {
         int fh;
 
         /* Opened rather than looked up: this runs while an animation is
@@ -1709,8 +1719,6 @@ static inline bool load_and_prepare_surface(const int slide_index,
          * the pass finishing drops these slides and loads them again (see
          * album_covers_loop), so real art replaces the empty slide when it
          * lands. */
-        art_cache_thumb_path(art_hash, pf_cover_size_idx,
-                             aat_file, sizeof(aat_file));
         fh = open(aat_file, O_RDONLY);
         if (fh >= 0)
         {
@@ -3929,6 +3937,25 @@ static void pf_stats_draw(void)
 }
 #endif /* PF_SHOW_STATS */
 
+/* Whether a model's answer from enter(), play() or on_menu() keeps the screen
+ * open: a CAROUSEL_MENU_* sentinel does, after the carousel's own status bar,
+ * viewport and (on a rebuild) colours are put back over whatever menu the
+ * model showed. Anything else is the loop's return value. */
+static bool carousel_stays(int ret)
+{
+    if (ret != CAROUSEL_MENU_STAY && ret != CAROUSEL_MENU_RELOADED)
+        return false;
+    sb_set_persistent_title(model->title, Icon_NOICON, SCREEN_MAIN);
+    lcd_set_viewport(&pf_vp);
+    if (ret == CAROUSEL_MENU_RELOADED)
+    {
+        lcd_set_background(pf_bg_color);
+        lcd_set_foreground(pf_fg_color);
+    }
+    lcd_set_drawmode(DRMODE_FG);
+    return true;
+}
+
 static int album_covers_loop(void)
 {
     int ret;
@@ -4248,7 +4275,14 @@ static int album_covers_loop(void)
         case PF_QUIT:
             return GO_TO_PREVIOUS;
         case PF_WPS:
-            return GO_TO_WPS;
+            if (!model->play)
+                return GO_TO_WPS;
+            if (pf_state == pf_scrolling)
+                set_current_slide(target);
+            ret = model->play(center_index);
+            if (!carousel_stays(ret))
+                return ret;
+            break;
         case PF_BACK:
             /* Whichever screen this was opened from, as anywhere else in the
              * firmware. Not the WPS: this is a main-menu screen in its own
@@ -4264,16 +4298,7 @@ static int album_covers_loop(void)
             ret = model->on_menu();
             if (ret >= 0)
                 return ret;   /* a GO_TO_* screen code */
-            /* Handled in place -- restore the carousel's own status bar/viewport
-             * after the menu overlay, and (on a rebuild) its colours. */
-            sb_set_persistent_title(model->title, Icon_NOICON, SCREEN_MAIN);
-            lcd_set_viewport(&pf_vp);
-            if (ret == CAROUSEL_MENU_RELOADED)
-            {
-                lcd_set_background(pf_bg_color);
-                lcd_set_foreground(pf_fg_color);
-            }
-            lcd_set_drawmode(DRMODE_FG);
+            carousel_stays(ret);
             break;
 
         case PF_NEXT:
@@ -4322,7 +4347,10 @@ static int album_covers_loop(void)
              * center_index is the one they picked, then let the model drill in. */
             if (pf_state == pf_scrolling)
                 set_current_slide(target);
-            return model->enter(center_index);
+            ret = model->enter(center_index);
+            if (!carousel_stays(ret))
+                return ret;
+            break;
         }
         default:
             if (default_event_handler(button) == SYS_USB_CONNECTED)
@@ -4345,10 +4373,12 @@ int carousel_run(const struct carousel_model *m, const char *selected_file)
      * directly from apps/gui/wps.c (the "coverflow" WPS select-action and
      * the custom STOP-opens-coverflow behavior), bypassing that dispatcher
      * entirely. This is what makes %cs report ACTIVITY_ALBUMCOVERS
-     * correctly regardless of which entry path was used. */
-    push_current_activity(ACTIVITY_ALBUMCOVERS);
+     * correctly regardless of which entry path was used. A model whose
+     * caller has already set its own activity (Games) keeps it. */
+    if (!model->keeps_activity)
+        push_current_activity(ACTIVITY_ALBUMCOVERS);
 
-    if (!check_database())
+    if (!model->no_database && !check_database())
     {
         /* Said out loud: the working indicator check_database() raises while
          * it waits stops with it, so without this the screen simply hands
@@ -4373,7 +4403,8 @@ int carousel_run(const struct carousel_model *m, const char *selected_file)
     if (!init())
     {
         cleanup();
-        pop_current_activity();
+        if (!model->keeps_activity)
+            pop_current_activity();
         return GO_TO_PREVIOUS;
     }
 
@@ -4395,11 +4426,14 @@ int carousel_run(const struct carousel_model *m, const char *selected_file)
     /* CAROUSEL_PLAY_ALBUM belongs with these: album_covers() turns it into
      * GO_TO_WPS, so the screen underneath is about to be replaced either way
      * and a refresh on the way past would only flash it. */
-    if (ret == GO_TO_WPS || ret == GO_TO_PREVIOUS_MUSIC || ret == GO_TO_PLUGIN
-        || ret == CAROUSEL_PLAY_ALBUM)
-        pop_current_activity_without_refresh();
-    else
-        pop_current_activity();
+    if (!model->keeps_activity)
+    {
+        if (ret == GO_TO_WPS || ret == GO_TO_PREVIOUS_MUSIC
+            || ret == GO_TO_PLUGIN || ret == CAROUSEL_PLAY_ALBUM)
+            pop_current_activity_without_refresh();
+        else
+            pop_current_activity();
+    }
 
     return ret;
 }
