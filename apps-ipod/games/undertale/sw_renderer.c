@@ -3813,16 +3813,10 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     }
 }
 
-static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
-                                uint32_t color, uint8_t alpha) {
-    SWTarget* t = swCurrentTarget(r);
-    if (!t || !t->rgb || alpha == 0) return;
-
-    float p0x, p0y, p1x, p1y, p2x, p2y;
-    Matrix4f_transformPoint(&r->drawTransform, ax, ay, &p0x, &p0y);
-    Matrix4f_transformPoint(&r->drawTransform, bx, by, &p1x, &p1y);
-    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &p2x, &p2y);
-
+/* A solid triangle whose corners have been through drawTransform. */
+static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, float p0x, float p0y,
+                                  float p1x, float p1y, float p2x, float p2y,
+                                  uint32_t color, uint8_t alpha) {
     int32_t x0 = (int32_t)(p0x * 16.0f), y0 = (int32_t)(p0y * 16.0f);
     int32_t x1 = (int32_t)(p1x * 16.0f), y1 = (int32_t)(p1y * 16.0f);
     int32_t x2 = (int32_t)(p2x * 16.0f), y2 = (int32_t)(p2y * 16.0f);
@@ -3864,6 +3858,38 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
             if (inside) swBlendRGB565(r, t, idx, src, alpha, r->blendMode);
             idx++;
         }
+    }
+}
+
+static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
+                                uint32_t color, uint8_t alpha) {
+    SWTarget* t = swCurrentTarget(r);
+    if (!t || !t->rgb || alpha == 0) return;
+
+    float p0x, p0y, p1x, p1y, p2x, p2y;
+    Matrix4f_transformPoint(&r->drawTransform, ax, ay, &p0x, &p0y);
+    Matrix4f_transformPoint(&r->drawTransform, bx, by, &p1x, &p1y);
+    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &p2x, &p2y);
+    swFillTriangleSolidAt(r, t, p0x, p0y, p1x, p1y, p2x, p2y, color, alpha);
+}
+
+/* A solid circle's fan as its triangles would be drawn one by one, with
+ * each corner transformed once instead of once per triangle: the snow
+ * floor in room_tundra_snowpuzz draws some 400 circles a frame. */
+static void swFillFan(Renderer* renderer, float cx, float cy, const float* rimX,
+                      const float* rimY, int32_t n, uint32_t color, float alpha) {
+    SWRenderer* r = swRenderer(renderer);
+    uint8_t a = swAlphaByte(alpha);
+    float px[65], py[65], ccx, ccy;
+
+    if (a == 0) return;
+    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &ccx, &ccy);
+    for (int32_t i = 0; n >= i; i++)
+        Matrix4f_transformPoint(&r->drawTransform, rimX[i], rimY[i], &px[i], &py[i]);
+    for (int32_t i = 1; n >= i; i++) {
+        SWTarget* t = swCurrentTarget(r);
+        if (!t || !t->rgb) return;
+        swFillTriangleSolidAt(r, t, ccx, ccy, px[i - 1], py[i - 1], px[i], py[i], color, a);
     }
 }
 
@@ -6731,6 +6757,7 @@ Renderer* SWRenderer_create(void) {
     swVtable.drawLine = swDrawLine;
     swVtable.drawLineColor = swDrawLineColor;
     swVtable.drawTriangle = swDrawTriangle;
+    swVtable.fillFan = swFillFan;
     swVtable.drawText = swDrawText;
     swVtable.drawTextColor = swDrawTextColor;
     swVtable.flush = swFlush;
