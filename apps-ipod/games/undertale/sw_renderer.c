@@ -3813,29 +3813,38 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
     }
 }
 
-/* A solid triangle whose corners have been through drawTransform. */
-static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, float p0x, float p0y,
-                                  float p1x, float p1y, float p2x, float p2y,
+/* A transformed corner as the solid fill uses it: 28.4 fixed point, and
+ * ceil(p - 0.5), the first pixel column or row at or past it. A triangle's
+ * box from its corners' ceilings is the ceiling of its float box, since
+ * ceilf only ever moves a value up. */
+typedef struct {
+    int32_t x, y, cx, cy;
+} SWFillCorner;
+
+static void swFillCorner(float px, float py, SWFillCorner* c) {
+    c->x = (int32_t)(px * 16.0f);
+    c->y = (int32_t)(py * 16.0f);
+    c->cx = (int32_t) ceilf(px - 0.5f);
+    c->cy = (int32_t) ceilf(py - 0.5f);
+}
+
+static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner* c0,
+                                  const SWFillCorner* c1, const SWFillCorner* c2,
                                   uint32_t color, uint8_t alpha) {
-    int32_t x0 = (int32_t)(p0x * 16.0f), y0 = (int32_t)(p0y * 16.0f);
-    int32_t x1 = (int32_t)(p1x * 16.0f), y1 = (int32_t)(p1y * 16.0f);
-    int32_t x2 = (int32_t)(p2x * 16.0f), y2 = (int32_t)(p2y * 16.0f);
+    int32_t x0 = c0->x, y0 = c0->y;
+    int32_t x1 = c1->x, y1 = c1->y;
+    int32_t x2 = c2->x, y2 = c2->y;
     int32_t area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
     if (area == 0) return;
 
-    float fminX = p0x < p1x ? p0x : p1x;
-    if (p2x < fminX) fminX = p2x;
-    float fmaxX = p0x > p1x ? p0x : p1x;
-    if (p2x > fmaxX) fmaxX = p2x;
-    float fminY = p0y < p1y ? p0y : p1y;
-    if (p2y < fminY) fminY = p2y;
-    float fmaxY = p0y > p1y ? p0y : p1y;
-    if (p2y > fmaxY) fmaxY = p2y;
-
-    int32_t ix0 = (int32_t) ceilf(fminX - 0.5f);
-    int32_t ix1 = (int32_t) ceilf(fmaxX - 0.5f);
-    int32_t iy0 = (int32_t) ceilf(fminY - 0.5f);
-    int32_t iy1 = (int32_t) ceilf(fmaxY - 0.5f);
+    int32_t ix0 = c0->cx < c1->cx ? c0->cx : c1->cx;
+    if (c2->cx < ix0) ix0 = c2->cx;
+    int32_t ix1 = c0->cx > c1->cx ? c0->cx : c1->cx;
+    if (c2->cx > ix1) ix1 = c2->cx;
+    int32_t iy0 = c0->cy < c1->cy ? c0->cy : c1->cy;
+    if (c2->cy < iy0) iy0 = c2->cy;
+    int32_t iy1 = c0->cy > c1->cy ? c0->cy : c1->cy;
+    if (c2->cy > iy1) iy1 = c2->cy;
     if (ix0 < r->clipX0) ix0 = r->clipX0;
     if (iy0 < r->clipY0) iy0 = r->clipY0;
     if (ix1 > r->clipX1) ix1 = r->clipX1;
@@ -3870,26 +3879,34 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
     Matrix4f_transformPoint(&r->drawTransform, ax, ay, &p0x, &p0y);
     Matrix4f_transformPoint(&r->drawTransform, bx, by, &p1x, &p1y);
     Matrix4f_transformPoint(&r->drawTransform, cx, cy, &p2x, &p2y);
-    swFillTriangleSolidAt(r, t, p0x, p0y, p1x, p1y, p2x, p2y, color, alpha);
+    SWFillCorner c0, c1, c2;
+    swFillCorner(p0x, p0y, &c0);
+    swFillCorner(p1x, p1y, &c1);
+    swFillCorner(p2x, p2y, &c2);
+    swFillTriangleSolidAt(r, t, &c0, &c1, &c2, color, alpha);
 }
 
 /* A solid circle's fan as its triangles would be drawn one by one, with
- * each corner transformed once instead of once per triangle: the snow
- * floor in room_tundra_snowpuzz draws some 400 circles a frame. */
+ * each corner transformed and converted once instead of once per triangle:
+ * the snow floor in room_tundra_snowpuzz draws some 400 circles a frame. */
 static void swFillFan(Renderer* renderer, float cx, float cy, const float* rimX,
                       const float* rimY, int32_t n, uint32_t color, float alpha) {
     SWRenderer* r = swRenderer(renderer);
     uint8_t a = swAlphaByte(alpha);
-    float px[65], py[65], ccx, ccy;
+    SWFillCorner centre, rim[65];
+    float px, py;
 
     if (a == 0) return;
-    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &ccx, &ccy);
-    for (int32_t i = 0; n >= i; i++)
-        Matrix4f_transformPoint(&r->drawTransform, rimX[i], rimY[i], &px[i], &py[i]);
+    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
+    swFillCorner(px, py, &centre);
+    for (int32_t i = 0; n >= i; i++) {
+        Matrix4f_transformPoint(&r->drawTransform, rimX[i], rimY[i], &px, &py);
+        swFillCorner(px, py, &rim[i]);
+    }
     for (int32_t i = 1; n >= i; i++) {
         SWTarget* t = swCurrentTarget(r);
         if (!t || !t->rgb) return;
-        swFillTriangleSolidAt(r, t, ccx, ccy, px[i - 1], py[i - 1], px[i], py[i], color, a);
+        swFillTriangleSolidAt(r, t, &centre, &rim[i - 1], &rim[i], color, a);
     }
 }
 
