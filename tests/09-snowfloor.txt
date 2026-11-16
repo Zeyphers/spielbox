@@ -1,0 +1,7 @@
+# The snow floor itself in room_tundra_snowpuzz: walks onto the patch with
+# the red X and through it, pushing the snow dots aside (obj_snowfloor's
+# Draw runs in the interpreter for the patches being touched).
+room room_tundra_snowpuzz
+frames 300
+keys 10:PLAY:30,45:LEFT:20,70:PLAY:60,135:RIGHT:8,155:PLAY:50,210:LEFT:20,235:MENU:15,255:RIGHT:20
+shots 180,250

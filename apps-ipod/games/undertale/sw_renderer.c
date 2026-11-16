@@ -3924,6 +3924,35 @@ struct SWFanCacheEntry {
     uint32_t pix[SW_FAN_MAX_PIX];
 };
 
+/* Whether a fan centred on screen point (px, py) misses the clip. Its
+ * corners lie within |m0| rx + |m4| ry across and |m1| rx + |m5| ry down of
+ * the centre, and the float rounding of both, under 2^-20 of the largest
+ * magnitude in the sums, stays within the pixel added to each. */
+static bool swFanOutside(const SWRenderer* r, float px, float py, float cx, float cy,
+                         float rx, float ry) {
+    const float* m = r->drawTransform.m;
+    float ax = fabsf(rx), ay = fabsf(ry);
+    float span = fabsf(cx) + fabsf(cy) + ax + ay;
+    float hx = fabsf(m[0]) * ax + fabsf(m[4]) * ay + 1.0f +
+               ((fabsf(m[0]) + fabsf(m[4])) * span + fabsf(m[12])) * (1.0f / 1048576.0f);
+    float hy = fabsf(m[1]) * ax + fabsf(m[5]) * ay + 1.0f +
+               ((fabsf(m[1]) + fabsf(m[5])) * span + fabsf(m[13])) * (1.0f / 1048576.0f);
+
+    return px + hx <= (float) r->clipX0 || px - hx >= (float) r->clipX1 ||
+           py + hy <= (float) r->clipY0 || py - hy >= (float) r->clipY1;
+}
+
+/* Every such circle is a fan within the box's half-size plus r of the
+ * box's centre, so the fan test of that larger ellipse covers them all. */
+static bool swCirclesOffClip(Renderer* renderer, float x0, float y0, float x1, float y1,
+                             float r) {
+    SWRenderer* sw = swRenderer(renderer);
+    float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, px, py;
+
+    Matrix4f_transformPoint(&sw->drawTransform, cx, cy, &px, &py);
+    return swFanOutside(sw, px, py, cx, cy, (x1 - x0) * 0.5f + r, (y1 - y0) * 0.5f + r);
+}
+
 static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry,
                       int32_t n, uint32_t color, float alpha) {
     SWRenderer* r = swRenderer(renderer);
@@ -3980,6 +4009,7 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         float px, py;
 
         Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
+        if (swFanOutside(r, px, py, cx, cy, rx, ry)) return;
         swFillCorner(px, py, &centre);
         Matrix4f_transformPoint(&r->drawTransform, cx + rx, cy, &px, &py);
         swFillCorner(px, py, &rimBuf[0]);
@@ -6887,6 +6917,7 @@ Renderer* SWRenderer_create(void) {
     swVtable.drawLineColor = swDrawLineColor;
     swVtable.drawTriangle = swDrawTriangle;
     swVtable.fillFan = swFillFan;
+    swVtable.circlesOffClip = swCirclesOffClip;
     swVtable.drawText = swDrawText;
     swVtable.drawTextColor = swDrawTextColor;
     swVtable.flush = swFlush;
