@@ -369,6 +369,20 @@ uint32_t ut_buttons(void)
         return ut_devtest_buttons();
     rb = button_status();
 
+    /* The wheel is never in button_status(): each turn is only an event in
+     * the queue. One turn, however long (its repeats are skipped), is one
+     * press of the key it stands for. */
+    {
+        long ev;
+
+        while ((ev = button_get(false)) != BUTTON_NONE)
+        {
+            if (IS_SYSEVENT(ev) || (ev & BUTTON_REPEAT))
+                continue;
+            rb |= ev & (BUTTON_SCROLL_FWD | BUTTON_SCROLL_BACK);
+        }
+    }
+
     if (rb & BUTTON_MENU)
         b |= UT_BTN_MENU;
     if (rb & BUTTON_PLAY)
