@@ -23,6 +23,7 @@
  *
  ****************************************************************************/
 #include "mpegplayer.h"
+#include "audiohw.h"
 
 /* PCM channel we're using */
 #define MPEG_PCM_CHANNEL    PCM_MIXER_CHAN_PLAYBACK
@@ -323,6 +324,11 @@ void pcm_output_play_pause(bool play)
         {
             mixer_channel_set_amplitude(MPEG_PCM_CHANNEL, MIX_AMP_UNITY);
             mixer_channel_play_data(MPEG_PCM_CHANNEL, &mixer_cbs, NULL, 0);
+#ifdef HAVE_CS42L55
+            /* Music that stopped left the DAC powered down and muted; it
+             * powers up only once the clock is running. */
+            audiohw_idle_powerup();
+#endif
         }
     }
 }
