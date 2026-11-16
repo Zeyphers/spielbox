@@ -210,6 +210,7 @@ typedef struct SWRenderer {
     int32_t clipX0, clipY0, clipX1, clipY1;
     Matrix4f wvp;
     Matrix4f drawTransform;
+    struct SWFanCacheEntry* fanCache;   /* see swFillFan; NULL until used */
     bool wvpValid;
 
     int32_t gameW, gameH;
@@ -3886,22 +3887,69 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
     swFillTriangleSolidAt(r, t, &c0, &c1, &c2, color, alpha);
 }
 
-/* A solid circle's fan as its triangles would be drawn one by one, with
- * each corner transformed and converted once instead of once per triangle:
- * the snow floor in room_tundra_snowpuzz draws some 400 circles a frame. */
-static void swFillFan(Renderer* renderer, float cx, float cy, const float* rimX,
-                      const float* rimY, int32_t n, uint32_t color, float alpha) {
+/* A solid circle's fan as Renderer_drawEllipseColor would pass its
+ * triangles to drawTriangle, with each corner transformed and converted
+ * once rather than once per triangle. The corners of a circle depend only
+ * on its centre, radii, segment count and the draw transform, so they are
+ * kept for the next frame: the snow floor in room_tundra_snowpuzz draws
+ * the same 386 circles every frame. */
+#define SW_FAN_CACHE_SIZE 512       /* a power of two */
+#define SW_FAN_CACHE_MAX_N 24
+
+struct SWFanCacheEntry {
+    uint32_t key[5];                /* cx, cy, rx, ry bits and n; 0: empty */
+    Matrix4f transform;
+    SWFillCorner centre;
+    SWFillCorner rim[SW_FAN_CACHE_MAX_N + 1];
+};
+
+static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry,
+                      int32_t n, uint32_t color, float alpha) {
     SWRenderer* r = swRenderer(renderer);
     uint8_t a = swAlphaByte(alpha);
-    SWFillCorner centre, rim[65];
-    float px, py;
+    struct SWFanCacheEntry* e = NULL;
+    SWFillCorner centre, rimBuf[65];
+    const SWFillCorner* rim = rimBuf;
+    uint32_t key[5];
 
     if (a == 0) return;
-    Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
-    swFillCorner(px, py, &centre);
-    for (int32_t i = 0; n >= i; i++) {
-        Matrix4f_transformPoint(&r->drawTransform, rimX[i], rimY[i], &px, &py);
-        swFillCorner(px, py, &rim[i]);
+    memcpy(&key[0], &cx, 4);
+    memcpy(&key[1], &cy, 4);
+    memcpy(&key[2], &rx, 4);
+    memcpy(&key[3], &ry, 4);
+    key[4] = (uint32_t) n;
+    if (n <= SW_FAN_CACHE_MAX_N) {
+        if (!r->fanCache)
+            r->fanCache = calloc(SW_FAN_CACHE_SIZE, sizeof(*r->fanCache));
+        if (r->fanCache) {
+            uint32_t h = key[0] * 0x9E3779B1u ^ key[1] * 0x85EBCA77u ^ key[2] ^ (key[4] << 7);
+            e = &r->fanCache[(h ^ h >> 15) & (SW_FAN_CACHE_SIZE - 1)];
+        }
+    }
+    if (e && memcmp(e->key, key, sizeof(key)) == 0 &&
+        memcmp(&e->transform, &r->drawTransform, sizeof(Matrix4f)) == 0) {
+        centre = e->centre;
+        rim = e->rim;
+    } else {
+        float px, py;
+
+        Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
+        swFillCorner(px, py, &centre);
+        Matrix4f_transformPoint(&r->drawTransform, cx + rx, cy, &px, &py);
+        swFillCorner(px, py, &rimBuf[0]);
+        for (int32_t i = 1; n >= i; i++) {
+            float x = cx + rx * renderer->circleCos[i];
+            float y = cy + ry * renderer->circleSin[i];
+
+            Matrix4f_transformPoint(&r->drawTransform, x, y, &px, &py);
+            swFillCorner(px, py, &rimBuf[i]);
+        }
+        if (e) {
+            memcpy(e->key, key, sizeof(key));
+            e->transform = r->drawTransform;
+            e->centre = centre;
+            memcpy(e->rim, rimBuf, (size_t) (n + 1) * sizeof(SWFillCorner));
+        }
     }
     for (int32_t i = 1; n >= i; i++) {
         SWTarget* t = swCurrentTarget(r);
@@ -6740,6 +6788,7 @@ static void swDestroy(Renderer* renderer) {
         free(r->surfaces);
     }
     swTileCacheReset(&r->tileCache);
+    free(r->fanCache);
     free(r->host.rgb);
     free(r->host.alpha);
     free(r->bubbleTpags);
