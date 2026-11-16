@@ -12,8 +12,8 @@
  * up to four rows of a run-length string and creates a particle per run.
  * The native version makes the same builtin calls in the same order.
  *
- * obj_snowfloor's Draw is room_tundra_snowpuzz's 400 snow dots; frames on
- * which nothing touches them are drawn natively.
+ * obj_snowfloor's Draw is room_tundra_snowpuzz's 400 snow dots, drawn and
+ * pushed natively.
  ****************************************************************************/
 
 #include <stdlib.h>
@@ -1124,27 +1124,97 @@ static void vap_init(VMContext *ctx)
 
 /* ---- obj_snowfloor Draw -------------------------------------------- */
 
-/* room_tundra_snowpuzz's snow floor: 16 instances, each a 5x5 grid of dots
- * it draws as circles and checks against the player. On almost every frame
- * no dot touches the player and none is still settling (moveme <= 1), and
- * then the event only sets the colour, draws the dots and leaves xx at 0
- * and yy at 5. Every dot is checked for that before anything is drawn or
- * set (collision_circle only asks); any other frame runs in the
- * interpreter, which owns the pushing and its random() calls. */
+/* room_tundra_snowpuzz's snow floor: 16 instances, each a 5x5 grid of dots.
+ * For each dot in turn the event draws it as a circle, asks
+ * collision_circle whether the player touches it (if so moveme becomes
+ * floor(random(4)) + 2), and while moveme > 1 pushes it out of the moving
+ * player's box, jiggles it by two random() calls and counts moveme down.
+ * The native version does the same in the same order, with the VM's own
+ * arithmetic: int32 with int32 stays int32, anything else is a float, and
+ * numbers compare within GML_MATH_EPSILON. It leaves to the interpreter
+ * only the push that would first set global.flag[64] in this room, and
+ * values that are not numbers. collision_circle is not asked when no
+ * player is near the grid, and draw_circle not called when the renderer
+ * says none of the grid's circles can reach the screen. */
 #define UT_SNOW_SCRIPT "gml_Object_obj_snowfloor_Draw_0"
 #define UT_SNOW_SCRIPT_LENGTH 2204u
 #define UT_SNOW_PLAYER 1576 /* obj_mainchara */
+#define UT_SNOW_ROOM 57     /* room_tundra_snowpuzz */
 
 static int32_t s_snow_code = -1;
 static int32_t s_sv_xx, s_sv_yy, s_sv_dodraw, s_sv_snowx, s_sv_snowy;
-static int32_t s_sv_moveme;
+static int32_t s_sv_moveme, s_sv_moving, s_sv_flag;
 static BuiltinFunc s_b_collision_circle, s_b_draw_circle, s_b_draw_set_color;
+static BuiltinFunc s_b_random, s_b_floor;
+
+/* Whether any player's box comes within 4 of the dots' box [x0, x1] x
+ * [y0, y1]. collision_circle with radius 2 cannot touch a player that is
+ * not, compatibility rounding moving its circle by at most a pixel. */
+static bool snow_player_near(VMContext *ctx, GMLReal x0, GMLReal y0,
+                             GMLReal x1, GMLReal y1)
+{
+    Instance **list = ctx->runner->instancesByObject[UT_SNOW_PLAYER];
+    int32_t i, n = (int32_t) arrlen(list);
+
+    for (i = 0; i < n; i++)
+    {
+        InstanceBBox b = Collision_computeBBox(ctx->runner, list[i]);
+
+        if (b.valid && b.left - 4 <= x1 && x0 <= b.right + 4 &&
+            b.top - 4 <= y1 && y0 <= b.bottom + 4)
+            return true;
+    }
+    return false;
+}
+
+/* The VM's Add, Sub and Div of two numbers, and its Cmp as -1, 0 or 1. */
+static RValue snow_add(RValue a, RValue b)
+{
+    if (a.type == RVALUE_INT32 && b.type == RVALUE_INT32)
+        return RValue_makeInt32((int32_t) ((uint32_t) a.int32 +
+                                           (uint32_t) b.int32));
+    return RValue_makeReal(RValue_toReal(a) + RValue_toReal(b));
+}
+
+static RValue snow_sub(RValue a, RValue b)
+{
+    if (a.type == RVALUE_INT32 && b.type == RVALUE_INT32)
+        return RValue_makeInt32((int32_t) ((uint32_t) a.int32 -
+                                           (uint32_t) b.int32));
+    return RValue_makeReal(RValue_toReal(a) - RValue_toReal(b));
+}
+
+static RValue snow_half(RValue a)
+{
+    return RValue_makeReal(RValue_toReal(a) / (GMLReal) 2.0);
+}
+
+static int snow_cmp(RValue a, RValue b)
+{
+    GMLReal d;
+
+    if (a.type == RVALUE_INT32 && b.type == RVALUE_INT32)
+        return a.int32 < b.int32 ? -1 : a.int32 > b.int32;
+    d = RValue_toReal(a) - RValue_toReal(b);
+    if (GMLReal_fabs(d) <= GML_MATH_EPSILON)
+        return 0;
+    return d < 0 ? -1 : 1;
+}
+
+static RValue snow_call1(VMContext *ctx, BuiltinFunc f, RValue a)
+{
+    return f(ctx, &a, 1);
+}
 
 static bool snow_native(VMContext *ctx, RValue *result)
 {
     Instance *self = ctx->currentInstance;
-    RValue dodraw, snowx, snowy, moveme, args[6], r;
-    int32_t xx, yy;
+    Instance *player;
+    RValue dodraw, snowx, snowy, moveme, args[6], r, one = RValue_makeInt32(1);
+    RValue box[4];
+    GMLReal x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool near, push = false, draw;
+    int32_t xx, yy, i;
 
     *result = RValue_makeUndefined();
     if (self == NULL)
@@ -1157,51 +1227,145 @@ static bool snow_native(VMContext *ctx, RValue *result)
         snowy.type != RVALUE_ARRAY || moveme.type != RVALUE_ARRAY)
         return false;
 
+    /* Only int32 and float dots, so the arithmetic above is the VM's. */
     for (yy = 0; yy < 5; yy++)
     {
         for (xx = 0; xx < 5; xx++)
         {
-            int32_t i = xx * GML_LEGACY_ARRAY_STRIDE + yy;
-            RValue d = GMLArray_get(dodraw.array, i);
-            RValue x = GMLArray_get(snowx.array, i);
-            RValue y = GMLArray_get(snowy.array, i);
-            RValue m = GMLArray_get(moveme.array, i);
+            RValue d, x, y, m;
+            GMLReal px, py;
 
-            if (!fp_is_number(d) || !fp_is_number(x) || !fp_is_number(y) ||
-                !fp_is_number(m) || RValue_toReal(m) > 1.0)
+            i = xx * GML_LEGACY_ARRAY_STRIDE + yy;
+            d = GMLArray_get(dodraw.array, i);
+            x = GMLArray_get(snowx.array, i);
+            y = GMLArray_get(snowy.array, i);
+            m = GMLArray_get(moveme.array, i);
+            if ((d.type != RVALUE_INT32 && d.type != RVALUE_REAL) ||
+                (x.type != RVALUE_INT32 && x.type != RVALUE_REAL) ||
+                (y.type != RVALUE_INT32 && y.type != RVALUE_REAL) ||
+                (m.type != RVALUE_INT32 && m.type != RVALUE_REAL))
                 return false;
-            args[0] = x;
-            args[1] = y;
-            args[2] = RValue_makeInt32(2);
-            args[3] = RValue_makeInt32(UT_SNOW_PLAYER);
-            args[4] = RValue_makeInt32(0);
-            args[5] = RValue_makeInt32(1);
-            r = s_b_collision_circle(ctx, args, 6);
-            if (!fp_is_number(r) || RValue_toReal(r) != -4.0)
-            {
-                RValue_free(&r);
+            if (snow_cmp(m, one) > 0)
+                push = true;
+            px = RValue_toReal(x);
+            py = RValue_toReal(y);
+            if ((xx | yy) == 0 || px < x0) x0 = px;
+            if ((xx | yy) == 0 || px > x1) x1 = px;
+            if ((xx | yy) == 0 || py < y0) y0 = py;
+            if ((xx | yy) == 0 || py > y1) y1 = py;
+        }
+    }
+    near = snow_player_near(ctx, x0, y0, x1, y1);
+
+    /* A dot can be pushed only if one is moving already or the player can
+     * touch one. Then the player's moving and box must be numbers, and the
+     * first push in this room, which sets global.flag[64], is the
+     * interpreter's. */
+    player = VM_findInstanceByTarget(ctx, UT_SNOW_PLAYER);
+    if (push || near)
+    {
+        RValue moving, flag;
+
+        if (player == NULL)
+            return false;
+        moving = Instance_getSelfVar(player, s_sv_moving);
+        if (moving.type != RVALUE_INT32 && moving.type != RVALUE_REAL)
+            return false;
+        push = snow_cmp(moving, one) == 0;
+        if (push && ctx->runner->currentRoomIndex == UT_SNOW_ROOM)
+        {
+            flag = Instance_getSelfVar(ctx->globalScopeInstance, s_sv_flag);
+            if (flag.type != RVALUE_ARRAY)
                 return false;
-            }
+            flag = GMLArray_get(flag.array, 64);
+            if (flag.type != RVALUE_INT32 && flag.type != RVALUE_REAL)
+                return false;
+            if (snow_cmp(flag, RValue_makeInt32(0)) == 0)
+                return false;
+        }
+        if (push)
+        {
+            box[0] = VMBuiltins_getVariable(ctx, player, BUILTIN_VAR_BBOX_LEFT,
+                                            "bbox_left", -1);
+            box[1] = VMBuiltins_getVariable(ctx, player, BUILTIN_VAR_BBOX_RIGHT,
+                                            "bbox_right", -1);
+            box[2] = VMBuiltins_getVariable(ctx, player, BUILTIN_VAR_BBOX_TOP,
+                                            "bbox_top", -1);
+            box[3] = VMBuiltins_getVariable(ctx, player,
+                                            BUILTIN_VAR_BBOX_BOTTOM,
+                                            "bbox_bottom", -1);
         }
     }
 
-    args[0] = RValue_makeInt32(16777215);
-    r = s_b_draw_set_color(ctx, args, 1);
+    /* draw_circle(x, y, 2.8) may add a pixel to x and y. */
+    draw = ctx->runner->renderer == NULL ||
+           ctx->runner->renderer->vtable->circlesOffClip == NULL ||
+           !ctx->runner->renderer->vtable->circlesOffClip(
+               ctx->runner->renderer, x0, y0, x1, y1, 2.8f + 1.0f);
+
+    r = snow_call1(ctx, s_b_draw_set_color, RValue_makeInt32(16777215));
     RValue_free(&r);
     for (yy = 0; yy < 5; yy++)
     {
         for (xx = 0; xx < 5; xx++)
         {
-            int32_t i = xx * GML_LEGACY_ARRAY_STRIDE + yy;
+            RValue x, y, m;
 
-            if (RValue_toReal(GMLArray_get(dodraw.array, i)) != 1.0)
+            i = xx * GML_LEGACY_ARRAY_STRIDE + yy;
+            if (draw && snow_cmp(GMLArray_get(dodraw.array, i), one) == 0)
+            {
+                args[0] = GMLArray_get(snowx.array, i);
+                args[1] = GMLArray_get(snowy.array, i);
+                args[2] = RValue_makeReal(2.8);
+                args[3] = RValue_makeInt32(0);
+                r = s_b_draw_circle(ctx, args, 4);
+                RValue_free(&r);
+            }
+            if (near)
+            {
+                args[0] = GMLArray_get(snowx.array, i);
+                args[1] = GMLArray_get(snowy.array, i);
+                args[2] = RValue_makeInt32(2);
+                args[3] = RValue_makeInt32(UT_SNOW_PLAYER);
+                args[4] = RValue_makeInt32(0);
+                args[5] = RValue_makeInt32(1);
+                r = s_b_collision_circle(ctx, args, 6);
+                if (snow_cmp(r, RValue_makeInt32(-4)) != 0)
+                {
+                    RValue f, g = snow_call1(ctx, s_b_random,
+                                             RValue_makeInt32(4));
+
+                    f = snow_call1(ctx, s_b_floor, g);
+                    GMLArray_set(moveme.array, i,
+                                 snow_add(f, RValue_makeInt32(2)));
+                }
+                RValue_free(&r);
+            }
+            m = GMLArray_get(moveme.array, i);
+            if (snow_cmp(m, one) <= 0)
                 continue;
-            args[0] = GMLArray_get(snowx.array, i);
-            args[1] = GMLArray_get(snowy.array, i);
-            args[2] = RValue_makeReal(2.8);
-            args[3] = RValue_makeInt32(0);
-            r = s_b_draw_circle(ctx, args, 4);
-            RValue_free(&r);
+            if (push)
+            {
+                x = GMLArray_get(snowx.array, i);
+                if (snow_cmp(box[0], x) > 0)
+                    x = snow_sub(x, m);
+                if (snow_cmp(box[1], x) < 0)
+                    x = snow_add(x, m);
+                y = GMLArray_get(snowy.array, i);
+                if (snow_cmp(box[2], y) > 0)
+                    y = snow_sub(y, m);
+                if (snow_cmp(box[3], y) < 0)
+                    y = snow_add(y, m);
+                r = snow_call1(ctx, s_b_random, m);
+                x = snow_add(x, RValue_makeReal(RValue_toReal(
+                                 snow_sub(r, snow_half(m))) / (GMLReal) 2.0));
+                r = snow_call1(ctx, s_b_random, m);
+                y = snow_add(y, RValue_makeReal(RValue_toReal(
+                                 snow_sub(r, snow_half(m))) / (GMLReal) 2.0));
+                GMLArray_set(snowx.array, i, x);
+                GMLArray_set(snowy.array, i, y);
+            }
+            GMLArray_set(moveme.array, i, snow_sub(m, one));
         }
     }
     Instance_setSelfVar(self, s_sv_xx, RValue_makeInt32(0));
@@ -1224,7 +1388,10 @@ static void snow_init(VMContext *ctx)
     s_b_collision_circle = VM_findBuiltin(ctx, "collision_circle");
     s_b_draw_circle = VM_findBuiltin(ctx, "draw_circle");
     s_b_draw_set_color = VM_findBuiltin(ctx, "draw_set_color");
-    if (!s_b_collision_circle || !s_b_draw_circle || !s_b_draw_set_color)
+    s_b_random = VM_findBuiltin(ctx, "random");
+    s_b_floor = VM_findBuiltin(ctx, "floor");
+    if (!s_b_collision_circle || !s_b_draw_circle || !s_b_draw_set_color ||
+        !s_b_random || !s_b_floor)
         return;
     s_sv_xx = vap_var(ctx, "xx");
     s_sv_yy = vap_var(ctx, "yy");
@@ -1232,6 +1399,8 @@ static void snow_init(VMContext *ctx)
     s_sv_snowx = vap_var(ctx, "snowx");
     s_sv_snowy = vap_var(ctx, "snowy");
     s_sv_moveme = vap_var(ctx, "moveme");
+    s_sv_moving = vap_var(ctx, "moving");
+    s_sv_flag = vap_var(ctx, "flag");
     s_snow_code = code;
     ut_log("UNDERTALE: fastpath %s (native)\n", UT_SNOW_SCRIPT);
 }

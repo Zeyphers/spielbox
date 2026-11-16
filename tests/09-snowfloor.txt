@@ -1,0 +1,8 @@
+# The snow floor itself in room_tundra_snowpuzz: walks onto the patch with
+# the red X and through it, pushing the snow dots aside (obj_snowfloor's
+# Draw pushes the dots it touches). A random encounter starts at about
+# frame 230, so the test stops before it.
+room room_tundra_snowpuzz
+frames 225
+keys 10:PLAY:30,45:LEFT:20,70:PLAY:60,135:RIGHT:8,155:PLAY:50,210:LEFT:15
+shots 120,183

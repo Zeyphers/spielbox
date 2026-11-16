@@ -169,6 +169,8 @@ typedef struct {
     void (*setMatrix)(Renderer* renderer, int32_t matrixType, Matrix4f matrix);
     // A solid draw_circle/draw_ellipse of n segments: the triangles Renderer_drawEllipseColor would pass to drawTriangle, rim point i being (cx + rx * circleCos[i], cy + ry * circleSin[i]) and point 0 (cx + rx, cy), each filled as drawTriangle would fill it. NULL to draw them through drawTriangle.
     void (*fillFan)(Renderer* renderer, float cx, float cy, float rx, float ry, int32_t n, uint32_t color, float alpha);
+    // Whether no solid circle of radius r centred in [x0, x1] x [y0, y1] can reach a pixel under the current transform and clip. NULL when the renderer cannot tell.
+    bool (*circlesOffClip)(Renderer* renderer, float x0, float y0, float x1, float y1, float r);
 } RendererVtable;
 
 // ===[ Renderer Base Struct ]===

@@ -124,20 +124,22 @@
 - [ ] **Battle frames run at 34-35 ms**, just over the 33 ms budget: raster
   about 12 ms, present 6-9 ms, step and audio about 7 ms each.
 
-- [ ] **The snow-floor room (room_tundra_snowpuzz) still draws about 11 of
-  30** (device test 08), down from under 3 fps: 16 obj_snowfloor instances
-  draw 400 small circles a frame and ask collision_circle about each.
-  Quiet frames run natively, circles keep their corners and pixel writes,
-  and frames not shown skip them. Standing still draws 22 of 30; walking
-  draws about 8, because the camera's move changes the draw transform and
-  every circle misses the table. Next: key the table so a whole-pixel
-  camera move still hits, exactly; then skip collision_circle for
-  instances the player's box is nowhere near.
+- [x] **The snow-floor room (room_tundra_snowpuzz)** walking past the
+  floor (device test 08) draws 30 of 30, up from 10: obj_snowfloor's Draw
+  runs natively, pushes included, collision_circle is skipped for patches
+  the player is nowhere near, and patches that cannot reach the screen
+  draw nothing.
+- [ ] **Walking on the snow floor draws 10-16 of 30** (device test 09):
+  about 400 visible dots miss the circle table every frame the camera
+  moves, at roughly 250 us each. The camera's translation is never a
+  whole number of pixels here (-22.000015 and the like), so a whole-pixel
+  key never hits; the corners have to come cheaper, exactly.
 
 ## Tests
 
-- Seven device tests in `tests/`, run with `scripts/devtest.sh run tests`:
+- Nine device tests in `tests/`, run with `scripts/devtest.sh run tests`:
   the opening, the firestorm, Toriel's house, the Snowdin forest (Sans, then
-  Papyrus), two battles with speech bubbles (groups 11 and 12), and a walk
-  along room_ruins2. Any button or Hold stops a batch, so leave the player
+  Papyrus), two battles with speech bubbles (groups 11 and 12), a walk
+  along room_ruins2, and the snow-floor room walked past (08) and across
+  (09). Any button or Hold stops a batch, so leave the player
   alone until it is back on the Mac.
