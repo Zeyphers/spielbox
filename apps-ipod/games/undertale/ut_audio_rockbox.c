@@ -14,6 +14,7 @@
 #include "config.h"
 #include "pcm_mixer.h"
 #include "audio.h"
+#include "audiohw.h"
 
 #include "ut_audio.h"
 #include "ut_engine.h"
@@ -53,8 +54,14 @@ bool ut_audio_output_open(void)
 
 void ut_audio_output_start(const void *data, size_t size)
 {
-    if (s_open)
-        mixer_channel_play_data(UT_PCM_CHANNEL, &ut_pcm_cbs, data, size);
+    if (!s_open)
+        return;
+    mixer_channel_play_data(UT_PCM_CHANNEL, &ut_pcm_cbs, data, size);
+#ifdef HAVE_CS42L55
+    /* Music that stopped left the DAC powered down and muted; it powers up
+     * only once the clock is running. */
+    audiohw_idle_powerup();
+#endif
 }
 
 void ut_audio_output_stop(void)

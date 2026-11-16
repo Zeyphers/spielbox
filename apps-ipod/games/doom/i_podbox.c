@@ -35,6 +35,7 @@
 #include "core_alloc.h"
 #include "audio.h"
 #include "pcm_mixer.h"
+#include "audiohw.h"
 #include "settings/settings.h"
 #include "system/activity.h"
 #include "draw/viewport.h"
@@ -176,6 +177,11 @@ static void doom_audio_start(void)
 #endif
     mixer_set_frequency(DOOM_OUT_RATE);
     mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &doom_pcm_cbs, NULL, 0);
+#ifdef HAVE_CS42L55
+    /* Music that stopped left the DAC powered down and muted; it powers up
+     * only once the clock is running. */
+    audiohw_idle_powerup();
+#endif
     doom_pcm_started = true;
 }
 
