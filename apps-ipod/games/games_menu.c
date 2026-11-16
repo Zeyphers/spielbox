@@ -2,12 +2,12 @@
  * GNU General Public License (version 2+)
  *
  * Games: every game as a cover in the carousel the Album Covers screen
- * uses, the native games first and then each console's. Select opens the
- * game's own menu (Play, and Options where the game has any); PLAY starts
- * it straight away; Prev and Next jump between consoles.
+ * uses, the native games first and then each console's. Select starts a
+ * game, or pops up its panel (Play, Options) when it has options to set;
+ * PLAY starts it straight away.
  *
  * Parts: the game list, covers (rendered once to .aat files the carousel
- * loads), the carousel model, the game menu and options, launching.
+ * loads), the carousel model, the game panel and options, launching.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -31,6 +31,7 @@
 #include "system/activity.h"
 #include "widgets/list.h"
 #include "input/action.h"
+#include "system/shutdown.h"
 #include "widgets/splash.h"
 #include "metadata/art_cache.h"
 #include "screens/covers/carousel.h"
@@ -612,95 +613,281 @@ static int games_on_menu(void)
     return CAROUSEL_MENU_RELOADED;
 }
 
-/* ---- the game menu and its options ---------------------------------- */
+/* ---- the game panel ------------------------------------------------------
+ * Select on a game with options pops a panel over the dimmed covers: the
+ * cover on the left, the title and console beside it, then Play and
+ * Options. Options opens in the same panel, each setting with its value;
+ * Select turns one on or off. Prev goes back a step, MENU to the main menu
+ * and PLAY starts the game, from either view. A game without options has
+ * no panel: Select starts it. */
 
-static int s_menu_game;
+#define PANEL_MARGIN 6
+#define PANEL_PAD    8
 
-static const char *option_name(int item, void *data, char *buf, size_t len)
+static fb_data *s_panel_cover;  /* the game's cover, row-major, or NULL */
+
+/* Halves every pixel of the screen under the panel. */
+static void dim_area(const struct viewport *vp)
 {
-    const struct game_opt *o = &game_opts(s_menu_game)[item];
+    lcd_set_viewport(NULL);
+    for (int y = vp->y; y < vp->y + vp->height; y++)
+    {
+        fb_data *p = FBADDR(vp->x, y);
 
-    (void)data;
-    snprintf(buf, len, "%s: %s", o->label,
-             game_option_get(games[s_menu_game].id, o->key, o->dflt) ?
-             str(LANG_ON) : str(LANG_OFF));
-    return buf;
+        for (int x = 0; x < vp->width; x++, p++)
+            *p = (*p >> 1) & 0x7BEF;
+    }
 }
 
-/* Select turns the highlighted option on or off; MENU goes back. True on
- * USB or a jump to the main menu. */
-static bool options_menu(int g)
+/* The cover's .aat (column-major) into pix, row-major; s_panel_cover is
+ * pix once it has all of it. */
+static void load_panel_cover(int g, fb_data *pix)
+{
+    char path[MAX_PATH];
+    struct art_cache_header hdr;
+    fb_data col[COVER];
+    int fd;
+
+    s_panel_cover = NULL;
+    if (!pix || !games_slide_file(g, path, sizeof(path)))
+        return;
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return;
+    if (read(fd, &hdr, sizeof(hdr)) == sizeof(hdr) && hdr.width == COVER
+        && hdr.height == COVER && hdr.layout == AA_COLUMNS)
+    {
+        int x;
+
+        for (x = 0; x < COVER; x++)
+        {
+            if (read(fd, col, sizeof(col)) != (ssize_t)sizeof(col))
+                break;
+            for (int y = 0; y < COVER; y++)
+                pix[y * COVER + x] = col[y];
+        }
+        if (x == COVER)
+            s_panel_cover = pix;
+    }
+    close(fd);
+}
+
+/* One row: the label, and the value on the right if there is one. */
+static void panel_row(int x, int y, int w, int h, const char *label,
+                      const char *value, bool selected)
+{
+    int tw, th;
+
+    if (selected)
+    {
+        lcd_set_foreground(global_settings.lss_color);
+        lcd_fillrect(x, y, w, h);
+        lcd_set_foreground(global_settings.lst_color);
+    }
+    else
+    {
+        lcd_set_foreground(LCD_RGBPACK(0x2a, 0x2d, 0x34));
+        lcd_fillrect(x, y, w, h);
+        lcd_set_foreground(LCD_WHITE);
+    }
+    lcd_set_drawmode(DRMODE_FG);
+    lcd_getstringsize(label, &tw, &th);
+    lcd_putsxy(x + 6, y + (h - th) / 2, label);
+    if (value)
+    {
+        lcd_getstringsize(value, &tw, &th);
+        lcd_putsxy(x + w - 6 - tw, y + (h - th) / 2, value);
+    }
+    lcd_set_drawmode(DRMODE_SOLID);
+}
+
+static void draw_panel(int g, bool options, int sel, bool dim)
 {
     const struct game_opt *opts = game_opts(g);
-    struct simplelist_info info;
-    char title[MAX_PATH];
-    int count = 0, sel = 0;
+    struct viewport ui, panel, text;
+    char name[MAX_PATH];
+    int ui_h, bold_h, row_h, y, cover_x, cover_y, count = 0;
 
-    while (opts[count].key)
-        count++;
-    snprintf(title, sizeof(title), "%s", "Options");
-    s_menu_game = g;
+    viewport_set_defaults(&ui, SCREEN_MAIN);
+    if (dim)
+        dim_area(&ui);
+
+    panel = ui;
+    panel.x += PANEL_MARGIN;
+    panel.y += PANEL_MARGIN;
+    panel.width -= 2 * PANEL_MARGIN;
+    panel.height -= 2 * PANEL_MARGIN;
+    lcd_set_viewport(&panel);
+    lcd_set_background(LCD_RGBPACK(0x12, 0x13, 0x17));
+    lcd_clear_viewport();
+    lcd_set_foreground(LCD_RGBPACK(0x3a, 0x3e, 0x47));
+    lcd_drawrect(0, 0, panel.width, panel.height);
+
+    cover_x = PANEL_PAD;
+    cover_y = (panel.height - COVER) / 2;
+    if (cover_y < PANEL_PAD)
+        cover_y = PANEL_PAD;
+    if (s_panel_cover)
+        lcd_bitmap(s_panel_cover, cover_x, cover_y, COVER, COVER);
+
+    /* The text column, its own viewport so a long title is clipped. */
+    text = panel;
+    text.x += cover_x + COVER + PANEL_PAD;
+    text.y += PANEL_PAD;
+    text.width = panel.width - (cover_x + COVER + 2 * PANEL_PAD);
+    text.height = panel.height - 2 * PANEL_PAD;
+    lcd_set_viewport(&text);
+    lcd_set_background(LCD_RGBPACK(0x12, 0x13, 0x17));
+
+    ui_h = font_get(screens[SCREEN_MAIN].getuifont())->height;
+    bold_h = font_get(font_get_ui_bold())->height;
+    row_h = ui_h + 8;
+    y = 0;
+    lcd_set_drawmode(DRMODE_FG);
+    lcd_setfont(font_get_ui_bold());
+    lcd_set_foreground(LCD_WHITE);
+    lcd_putsxy(0, y, options ? "Options" : game_name(g, name, sizeof(name)));
+    y += bold_h + 2;
+    lcd_setfont(screens[SCREEN_MAIN].getuifont());
+    lcd_set_foreground(LCD_RGBPACK(0x9a, 0xa1, 0xad));
+    lcd_putsxy(0, y, options ? game_name(g, name, sizeof(name))
+                             : console_name(games[g].console));
+    y += ui_h + 10;
+    lcd_set_drawmode(DRMODE_SOLID);
+
+    if (options)
+    {
+        while (opts[count].key)
+        {
+            const struct game_opt *o = &opts[count];
+            bool on = game_option_get(games[g].id, o->key, o->dflt);
+
+            panel_row(0, y, text.width, row_h, o->label,
+                      on ? str(LANG_ON) : str(LANG_OFF), sel == count);
+            y += row_h + 3;
+            count++;
+        }
+    }
+    else
+    {
+        panel_row(0, y, text.width, row_h, "Play", NULL, sel == 0);
+        y += row_h + 3;
+        panel_row(0, y, text.width, row_h, "Options", ">", sel == 1);
+    }
+    lcd_update();
+    lcd_set_viewport(NULL);
+}
+
+static int option_count(int g)
+{
+    const struct game_opt *opts = game_opts(g);
+    int n = 0;
+
+    while (opts && opts[n].key)
+        n++;
+    return n;
+}
+
+/* The panel for game g: CAROUSEL_LAUNCH, CAROUSEL_MENU_STAY or GO_TO_ROOT. */
+static int game_panel(int g)
+{
+    bool options = false, dim = true;
+    int sel = 0, main_sel = 0, ret;
+    int handle = core_alloc(COVER * COVER * sizeof(fb_data));
+
+    /* Pinned while the panel is open: the cover is read in pieces and
+     * drawn on every redraw. */
+    load_panel_cover(g, handle > 0 ? core_get_data_pinned(handle) : NULL);
+    action_wait_for_release();
     while (1)
     {
-        simplelist_info_init(&info, title, count, NULL);
-        info.get_name = option_name;
-        info.selection = sel;
-        if (simplelist_show_list(&info))
-            return true;
-        action_wait_for_release();
-        if (info.selection < 0)
-            return false;
-        sel = info.selection;
-        game_option_set(games[g].id, opts[sel].key,
-                        !game_option_get(games[g].id, opts[sel].key,
-                                         opts[sel].dflt));
+        int count = options ? option_count(g) : 2;
+        int action;
+
+        draw_panel(g, options, sel, dim);
+        dim = false;
+        action = get_action(CONTEXT_TREE, HZ);
+        switch (action)
+        {
+            case ACTION_STD_NEXT:
+            case ACTION_STD_NEXTREPEAT:
+                if (sel < count - 1)
+                    sel++;
+                break;
+            case ACTION_STD_PREV:
+            case ACTION_STD_PREVREPEAT:
+                if (sel > 0)
+                    sel--;
+                break;
+            case ACTION_STD_OK:
+                if (options)
+                {
+                    const struct game_opt *o = &game_opts(g)[sel];
+
+                    game_option_set(games[g].id, o->key,
+                        !game_option_get(games[g].id, o->key, o->dflt));
+                }
+                else if (sel == 0)
+                {
+                    ret = CAROUSEL_LAUNCH;
+                    goto out;
+                }
+                else
+                {
+                    options = true;
+                    main_sel = sel;
+                    sel = 0;
+                }
+                break;
+            case ACTION_TREE_WPS:
+                ret = CAROUSEL_LAUNCH;
+                goto out;
+            case ACTION_STD_CANCEL:
+                if (options)
+                {
+                    options = false;
+                    sel = main_sel;
+                    break;
+                }
+                ret = CAROUSEL_MENU_STAY;
+                goto out;
+            case ACTION_STD_MENU:
+                ret = GO_TO_ROOT;
+                goto out;
+            default:
+                if (default_event_handler(action) == SYS_USB_CONNECTED)
+                {
+                    ret = GO_TO_ROOT;
+                    goto out;
+                }
+                break;
+        }
     }
+out:
+    /* The press that closed the panel is not over yet, and its release
+     * would act on whatever comes next as well. */
+    action_wait_for_release();
+    s_panel_cover = NULL;
+    if (handle > 0)
+    {
+        core_unpin(handle);
+        core_free(handle);
+    }
+    if (ret == CAROUSEL_LAUNCH)
+        s_launch = g;
+    return ret;
 }
 
-static const char *game_menu_name(int item, void *data, char *buf,
-                                  size_t len)
-{
-    (void)data;
-    (void)buf;
-    (void)len;
-    if (item == 0)
-        return games[s_menu_game].console == CONSOLE_NATIVE
-               && !strcmp(games[s_menu_game].id, "wikipedia") ? "Open" : "Play";
-    return "Options";
-}
-
-/* Select on a cover: Play, and Options where the game has any. MENU goes
- * back to the covers. */
+/* Select on a cover: the game's panel, or the game itself when it has no
+ * options to set. */
 static int games_enter(int index)
 {
-    char name[MAX_PATH];
-    struct simplelist_info info;
-    int sel = 0;
-
-    while (1)
+    if (!option_count(index))
     {
-        s_menu_game = index;
-        simplelist_info_init(&info, (char *)game_name(index, name,
-                                                      sizeof(name)),
-                             game_opts(index) ? 2 : 1, NULL);
-        info.get_name = game_menu_name;
-        info.selection = sel;
-        if (simplelist_show_list(&info))
-            return GO_TO_ROOT;
-        /* The press that closed the list is not over yet, and its release
-         * would close whatever opens next as well. */
-        action_wait_for_release();
-        if (info.selection < 0)
-            return CAROUSEL_MENU_STAY;
-        if (info.selection == 0)
-        {
-            s_launch = index;
-            return CAROUSEL_LAUNCH;
-        }
-        sel = info.selection;
-        if (options_menu(index))
-            return GO_TO_ROOT;
+        s_launch = index;
+        return CAROUSEL_LAUNCH;
     }
+    return game_panel(index);
 }
 
 static int games_play(int index)
