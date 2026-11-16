@@ -124,6 +124,16 @@
 - [ ] **Battle frames run at 34-35 ms**, just over the 33 ms budget: raster
   about 12 ms, present 6-9 ms, step and audio about 7 ms each.
 
+- [ ] **The snow-floor room (room_tundra_snowpuzz) still draws about 11 of
+  30** (device test 08), down from under 3 fps: 16 obj_snowfloor instances
+  draw 400 small circles a frame and ask collision_circle about each.
+  Quiet frames run natively, circles keep their corners and pixel writes,
+  and frames not shown skip them. Standing still draws 22 of 30; walking
+  draws about 8, because the camera's move changes the draw transform and
+  every circle misses the table. Next: key the table so a whole-pixel
+  camera move still hits, exactly; then skip collision_circle for
+  instances the player's box is nowhere near.
+
 ## Tests
 
 - Seven device tests in `tests/`, run with `scripts/devtest.sh run tests`:
