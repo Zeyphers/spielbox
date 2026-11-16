@@ -167,8 +167,8 @@ typedef struct {
     bool (*shaderIsCompiled)(Renderer* renderer, int32_t shader);
     bool (*shadersSupported)(void);
     void (*setMatrix)(Renderer* renderer, int32_t matrixType, Matrix4f matrix);
-    // A solid draw_circle/draw_ellipse: the n triangles (center, rim[i-1], rim[i]), each filled as drawTriangle would fill it. NULL to draw them through drawTriangle.
-    void (*fillFan)(Renderer* renderer, float cx, float cy, const float* rimX, const float* rimY, int32_t n, uint32_t color, float alpha);
+    // A solid draw_circle/draw_ellipse of n segments: the triangles Renderer_drawEllipseColor would pass to drawTriangle, rim point i being (cx + rx * circleCos[i], cy + ry * circleSin[i]) and point 0 (cx + rx, cy), each filled as drawTriangle would fill it. NULL to draw them through drawTriangle.
+    void (*fillFan)(Renderer* renderer, float cx, float cy, float rx, float ry, int32_t n, uint32_t color, float alpha);
 } RendererVtable;
 
 // ===[ Renderer Base Struct ]===
@@ -683,15 +683,7 @@ static inline void Renderer_drawEllipseColor(Renderer* renderer, float cx, float
     }
 
     if (!outline && col1 == col2 && renderer->vtable->fillFan != nullptr) {
-        float rimX[65], rimY[65];
-
-        rimX[0] = prevX;
-        rimY[0] = prevY;
-        for (int32_t i = 1; segments >= i; i++) {
-            rimX[i] = cx + rx * renderer->circleCos[i];
-            rimY[i] = cy + ry * renderer->circleSin[i];
-        }
-        renderer->vtable->fillFan(renderer, cx, cy, rimX, rimY, segments, col1, renderer->drawAlpha);
+        renderer->vtable->fillFan(renderer, cx, cy, rx, ry, segments, col1, renderer->drawAlpha);
         return;
     }
 
