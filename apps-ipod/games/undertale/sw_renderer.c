@@ -4007,6 +4007,24 @@ static bool swFixCorner(int64_t v, int64_t t, int32_t* fx, int32_t* c) {
     return true;
 }
 
+/* The draw transform's translation (swFix32) when it neither scales nor
+ * shears; a corner is then the float x + t of its room point and the
+ * translation, which swFixCorner reproduces exactly. */
+static bool swFixTranslation(const SWRenderer* r, int64_t* tx, int64_t* ty) {
+    const float* m = r->drawTransform.m;
+
+    return m[0] == 1.0f && m[1] == 0.0f && m[4] == 0.0f && m[5] == 1.0f &&
+           swFix32(m[12], tx) && swFix32(m[13], ty);
+}
+
+/* swFillCorner of room point (x, y) under that translation. */
+static bool swFixPoint(int64_t tx, int64_t ty, float x, float y, SWFillCorner* d) {
+    int64_t vx, vy;
+
+    return swFix32(x, &vx) && swFix32(y, &vy) &&
+           swFixCorner(vx, tx, &d->x, &d->cx) && swFixCorner(vy, ty, &d->y, &d->cy);
+}
+
 /* Whether corners c (centre first) are f's moved by dx and dy pixels. */
 static bool swFanShifted(const struct SWFanShape* f, const SWFillCorner* c, int32_t n,
                          int32_t* dx, int32_t* dy) {
@@ -4022,31 +4040,22 @@ static bool swFanShifted(const struct SWFanShape* f, const SWFillCorner* c, int3
     return true;
 }
 
-/* Moves e to the current transform when that transform neither scales nor
- * shears: a corner is then the float x + t of its room point and the
- * translation, which swFixCorner reproduces exactly. A shape whose
+/* Moves e to the current transform when that is a translation
+ * (swFixTranslation). A shape whose
  * corners all moved by the same whole pixels moves with its pixel writes;
  * otherwise the corners replace the older shape, with no writes. False,
  * with e unchanged, when a corner is outside swFixCorner's range. */
 static bool swFanMove(SWRenderer* r, struct SWFanCacheEntry* e, float cx, float cy,
                       int32_t n) {
-    const float* m = r->drawTransform.m;
     SWFillCorner c[SW_FAN_CACHE_MAX_N + 2];
-    int64_t tx, ty, vx, vy;
+    int64_t tx, ty;
     int32_t dx, dy;
 
-    if (m[0] != 1.0f || m[1] != 0.0f || m[4] != 0.0f || m[5] != 1.0f ||
-        !swFix32(m[12], &tx) || !swFix32(m[13], &ty))
+    if (!swFixTranslation(r, &tx, &ty))
         return false;
-    for (int32_t i = -1; n >= i; i++) {
-        SWFillCorner* d = &c[i + 1];
-
-        if (!swFix32(i < 0 ? cx : e->rimX[i], &vx) ||
-            !swFix32(i < 0 ? cy : e->rimY[i], &vy) ||
-            !swFixCorner(vx, tx, &d->x, &d->cx) ||
-            !swFixCorner(vy, ty, &d->y, &d->cy))
+    for (int32_t i = -1; n >= i; i++)
+        if (!swFixPoint(tx, ty, i < 0 ? cx : e->rimX[i], i < 0 ? cy : e->rimY[i], &c[i + 1]))
             return false;
-    }
     e->transform = r->drawTransform;
     for (int32_t k = 0; k < 2; k++) {
         uint8_t v = (uint8_t) (k ? !e->cur : e->cur);
@@ -4174,23 +4183,21 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         centre = f->centre;
         rim = f->rim;
     } else {
-        float px, py, x = cx + rx;
+        float px, py;
+        int64_t tx, ty;
+        bool fix = swFixTranslation(r, &tx, &ty);
 
         Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
         if (swFanOutside(r, px, py, cx, cy, rx, ry)) return;
         swFillCorner(px, py, &centre);
-        Matrix4f_transformPoint(&r->drawTransform, x, cy, &px, &py);
-        swFillCorner(px, py, &rimBuf[0]);
-        if (e) {
-            e->rimX[0] = x;
-            e->rimY[0] = cy;
-        }
-        for (int32_t i = 1; n >= i; i++) {
-            float y = cy + ry * renderer->circleSin[i];
+        for (int32_t i = 0; n >= i; i++) {
+            float x = i ? cx + rx * renderer->circleCos[i] : cx + rx;
+            float y = i ? cy + ry * renderer->circleSin[i] : cy;
 
-            x = cx + rx * renderer->circleCos[i];
-            Matrix4f_transformPoint(&r->drawTransform, x, y, &px, &py);
-            swFillCorner(px, py, &rimBuf[i]);
+            if (!fix || !swFixPoint(tx, ty, x, y, &rimBuf[i])) {
+                Matrix4f_transformPoint(&r->drawTransform, x, y, &px, &py);
+                swFillCorner(px, py, &rimBuf[i]);
+            }
             if (e) {
                 e->rimX[i] = x;
                 e->rimY[i] = y;
