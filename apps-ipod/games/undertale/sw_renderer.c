@@ -132,9 +132,12 @@ typedef struct {
 
 /* A room tile cache composes maximal runs of consecutive tiles from the
  * runner's draw order, each into its own room-space buffer. The tile cache
- * section below states the exactness rules. */
-#define SW_TILE_CACHE_MAX_PIXELS (1024 * 1024)
+ * section below states the exactness rules. The budget, at 3 bytes a pixel,
+ * holds every run of Snowdin town (1.6M px) and the ice entrance (1.2M); a
+ * run left out is drawn tile by tile every frame, some 9 ms in the town. */
+#define SW_TILE_CACHE_MAX_PIXELS (2 * 1024 * 1024)
 #define SW_TILE_CACHE_MAX_SPANS  16384
+#define SW_TILE_CACHE_MAX_INSIDE 256
 
 typedef struct {
     int32_t y;
@@ -178,6 +181,16 @@ typedef struct {
     int32_t uStep, vStep;
     bool built;
     Room* diagnosedRoom;
+    /* The last walk that matched: the draw list it walked, and the
+     * instances it found inside a run (all hidden then). While the list is
+     * unchanged, a run's check needs only those instances. */
+    uint32_t walkVersion;
+    bool walkValid;
+    int32_t insideCount;
+    Instance* inside[SW_TILE_CACHE_MAX_INSIDE];
+    /* The runner's tileStateVersion when the tiles last matched. */
+    bool tilesChecked;
+    uint32_t tileVersion;
 } SWTileCache;
 
 typedef struct {
@@ -4638,6 +4651,7 @@ static void swTileCacheReset(SWTileCache* c) {
     c->acceptedEnd = 0;
     c->haveSet = false;
     c->contentTried = false;
+    c->tilesChecked = false;
     c->room = nullptr;
     c->diagnosedRoom = nullptr;
 }
@@ -4886,6 +4900,8 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
     int32_t k = 0;
     int32_t run = 0;
 
+    c->walkValid = false;
+    c->insideCount = 0;
     if (!c->haveSet) return false;
     for (int32_t i = 0; drawableCount > i; i++) {
         Drawable* d = &drawables[i];
@@ -4908,16 +4924,33 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
                 run++;
             }
         } else if (d->type == DRAWABLE_INSTANCE) {
-            if (d->instance == nullptr || !d->instance->active ||
-                !d->instance->visible)
+            if (d->instance == nullptr || swTileCacheIsBoundary(c, k))
                 continue;
-            if (!swTileCacheIsBoundary(c, k)) return false;
+            if (d->instance->active && d->instance->visible) return false;
+            if (c->insideCount < SW_TILE_CACHE_MAX_INSIDE)
+                c->inside[c->insideCount] = d->instance;
+            c->insideCount++;
         } else {
             break;
         }
     }
 
-    return k == c->count;
+    if (k != c->count) return false;
+    c->walkValid = c->insideCount <= SW_TILE_CACHE_MAX_INSIDE;
+    c->walkVersion = runner->drawableListVersion;
+    return true;
+}
+
+/* A run's check between full walks: the draw list is the one last walked,
+ * and every instance inside a run is still hidden. */
+static bool swTileCacheInsideStillHidden(const SWTileCache* c,
+                                         const Runner* runner) {
+    if (!c->walkValid || c->walkVersion != runner->drawableListVersion)
+        return false;
+    for (int32_t i = 0; c->insideCount > i; i++) {
+        if (c->inside[i]->active && c->inside[i]->visible) return false;
+    }
+    return true;
 }
 
 /* A run's tiles come in depth order, so a layer is looked up once for each
@@ -4951,8 +4984,18 @@ static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
     if (c->built && !swTileCacheScaleMatches(r, c)) swTileCacheFreeBuffers(c);
     if (c->contentTried && !swTileCacheContentScaleMatches(r, c))
         c->contentTried = false;
-    if (swTileCacheWalkMatches(r, runner, room, true)) return;
+    /* Comparing every tile reads all the room's tile data, 4 ms a frame in
+     * Snowdin town, so it is done only after something touched the tiles. */
+    if (c->tilesChecked && c->tileVersion == runner->tileStateVersion &&
+        swTileCacheInsideStillHidden(c, runner))
+        return;
+    if (swTileCacheWalkMatches(r, runner, room, true)) {
+        c->tilesChecked = true;
+        c->tileVersion = runner->tileStateVersion;
+        return;
+    }
 
+    c->tilesChecked = false;
     swTileCacheFreeBuffers(c);
     c->contentTried = false;
     swTileCacheCapture(r, runner, room);
@@ -5551,7 +5594,8 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
     if (k == run->firstTile) {
         /* A draw event between runs may have put a drawable inside this run or
          * changed a tile layer; then the run cannot be blitted as a unit. */
-        if (!swTileCacheWalkMatches(r, runner, room, false) ||
+        if (!(swTileCacheInsideStillHidden(c, runner) ||
+              swTileCacheWalkMatches(r, runner, room, false)) ||
             !swTileCacheRunLayersUsable(runner, c, run)) {
             c->nextTile = c->count;
             return false;

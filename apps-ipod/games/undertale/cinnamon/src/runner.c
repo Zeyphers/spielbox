@@ -998,6 +998,7 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         if (count > 1) {
             sortDrawables(runner->cachedDrawables, count);
         }
+        runner->drawableListVersion++;
         runner->drawableListStructureDirty = false;
         runner->drawableListSortDirty = false;
         return;
@@ -1008,6 +1009,7 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         refreshDrawableDepths(runner, runner->cachedDrawables, count);
         if (count > 1 && !isDrawableArraySorted(runner->cachedDrawables, count)) {
             sortDrawables(runner->cachedDrawables, count);
+            runner->drawableListVersion++;
         }
         runner->drawableListSortDirty = false;
     }
@@ -1692,6 +1694,7 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
         hmfree(runner->tileLayerMap);
         runner->tileLayerMap = savedState->tileLayerMap;
         savedState->tileLayerMap = nullptr;
+        runner->tileStateVersion++;
 
         // Restore runtime layers
         freeRuntimeLayersArray(&runner->runtimeLayers);
@@ -1731,6 +1734,7 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
     // Reset tile layer state for the new room
     hmfree(runner->tileLayerMap);
     runner->tileLayerMap = nullptr;
+    runner->tileStateVersion++;
 
     // Populate runtime layers from parsed room layers (GMS2+ only; empty for GMS1.x).
     // Dynamic layers created via layer_create are appended to this array later.
@@ -2155,6 +2159,7 @@ static void cleanupState(Runner* runner) {
     hmfree(runner->tileLayerMap);
     runner->tileLayerMap = nullptr;
     freeRuntimeLayersArray(&runner->runtimeLayers);
+    runner->tileStateVersion++;
     shfree(runner->disabledObjects);
     runner->disabledObjects = nullptr;
 
@@ -3813,6 +3818,7 @@ static void persistRoomState(Runner* runner, int32_t roomIndex) {
     // Transfer tile layer map ownership to saved state
     state->tileLayerMap = runner->tileLayerMap;
     runner->tileLayerMap = nullptr;
+    runner->tileStateVersion++;
 
     // Transfer runtime layer ownership to saved state
     state->runtimeLayers = runner->runtimeLayers;
