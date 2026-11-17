@@ -3906,23 +3906,180 @@ static void swFillTriangleSolid(SWRenderer* r, float ax, float ay, float bx, flo
  * kept for the next frame, and with them the pixel writes its triangles
  * made, which a later draw with the same clip and target size repeats in
  * the same order: the snow floor in room_tundra_snowpuzz draws the same
- * 400 circles every frame. */
+ * 400 circles every frame. A camera move changes only the translation;
+ * then the corners are recomputed exactly in integers (swFanMove) and,
+ * when they all moved by the same whole pixels, so do the writes. */
 #define SW_FAN_CACHE_BITS 8         /* sets */
 #define SW_FAN_CACHE_WAYS 4
 #define SW_FAN_CACHE_SIZE ((1 << SW_FAN_CACHE_BITS) * SW_FAN_CACHE_WAYS)
 #define SW_FAN_CACHE_MAX_N 24
 
-struct SWFanCacheEntry {
-    uint32_t key[5];                /* cx, cy, rx, ry bits and n; 0: empty */
-    Matrix4f transform;
+/* A circle's corners under one transform, and the pixel writes its
+ * triangles made, in order, for this clip and target size; pixCount -1
+ * when not known. pixFree: the corners' box lay inside that clip, so the
+ * writes hold for any clip around it. */
+struct SWFanShape {
     SWFillCorner centre;
     SWFillCorner rim[SW_FAN_CACHE_MAX_N + 1];
-    /* The pixel writes its triangles made, in order, for this clip and
-     * target size; pixCount -1 when not known. */
+    SWFillCorner lo, hi;            /* the corners' least and greatest */
     int32_t pixKey[6];
     int32_t pixCount;
+    bool pixFree;
     uint32_t pix[SW_FAN_MAX_PIX];
 };
+
+/* Two shapes: the camera's translation alternates between whole numbers
+ * and values just short of them, which round some corners a sixteenth of
+ * a pixel apart, and each kind of move then finds its own shape. */
+struct SWFanCacheEntry {
+    uint32_t key[5];                /* cx, cy, rx, ry bits and n; 0: empty */
+    Matrix4f transform;             /* that of shape[cur] */
+    float rimX[SW_FAN_CACHE_MAX_N + 1], rimY[SW_FAN_CACHE_MAX_N + 1];
+    struct SWFanShape shape[2];
+    uint8_t cur;
+    bool other;                     /* shape[!cur] holds corners */
+};
+
+static void swFanBounds(struct SWFanShape* f, int32_t n) {
+    f->lo = f->hi = f->centre;
+    for (int32_t i = 0; n >= i; i++) {
+        const SWFillCorner* c = &f->rim[i];
+
+        if (c->x < f->lo.x) f->lo.x = c->x;
+        if (c->y < f->lo.y) f->lo.y = c->y;
+        if (c->cx < f->lo.cx) f->lo.cx = c->cx;
+        if (c->cy < f->lo.cy) f->lo.cy = c->cy;
+        if (c->x > f->hi.x) f->hi.x = c->x;
+        if (c->y > f->hi.y) f->hi.y = c->y;
+        if (c->cx > f->hi.cx) f->hi.cx = c->cx;
+        if (c->cy > f->hi.cy) f->hi.cy = c->cy;
+    }
+}
+
+/* Whether every triangle's pixels, which lie in [lo, hi) of its corners,
+ * are inside the clip. */
+static bool swFanInside(const SWRenderer* r, const struct SWFanShape* f) {
+    return f->lo.cx >= r->clipX0 && f->lo.cy >= r->clipY0 &&
+           r->clipX1 >= f->hi.cx && r->clipY1 >= f->hi.cy;
+}
+
+/* v as a multiple of 2^-32 below 2^30 in size; false when it is not one
+ * or is smaller than 2^-9. */
+static bool swFix32(float v, int64_t* out) {
+    uint32_t b;
+    int32_t e;
+
+    memcpy(&b, &v, 4);
+    e = (int32_t) ((b >> 23) & 0xFF);
+    if ((b & 0x7FFFFFFF) == 0) {
+        *out = 0;
+        return true;
+    }
+    if (e < 118 || e > 156) return false;
+    *out = (int64_t) ((b & 0x7FFFFF) | 0x800000) << (e - 118);
+    if (b >> 31) *out = -*out;
+    return true;
+}
+
+/* swFillCorner's x and cx, or y and cy, of the float sum v + t, from v and
+ * t as multiples of 2^-32 (swFix32): the sum rounded to 24 bits, nearest
+ * and to even, as a float add rounds it. Between 0.5 and 2^22 the sum
+ * times 16 and the sum less 0.5 are exact, so both are integer shifts.
+ * False outside that range. */
+static bool swFixCorner(int64_t v, int64_t t, int32_t* fx, int32_t* c) {
+    int64_t s = v + t;
+    int32_t bits;
+
+    if (s <= 0) return false;
+    bits = 64 - __builtin_clzll((uint64_t) s);
+    if (bits > 24) {
+        int32_t sh = bits - 24;
+        int64_t q = s >> sh;
+        int64_t rem = s & (((int64_t) 1 << sh) - 1);
+        int64_t half = (int64_t) 1 << (sh - 1);
+
+        if (rem > half || (rem == half && (q & 1))) q++;
+        s = q << sh;
+    }
+    if (s < (int64_t) 1 << 31 || s >= (int64_t) 1 << 54) return false;
+    *fx = (int32_t) (s >> 28);
+    *c = (int32_t) ((s + ((int64_t) 1 << 31) - 1) >> 32);
+    return true;
+}
+
+/* Whether corners c (centre first) are f's moved by dx and dy pixels. */
+static bool swFanShifted(const struct SWFanShape* f, const SWFillCorner* c, int32_t n,
+                         int32_t* dx, int32_t* dy) {
+    *dx = c[0].cx - f->centre.cx;
+    *dy = c[0].cy - f->centre.cy;
+    for (int32_t i = -1; n >= i; i++) {
+        const SWFillCorner* o = i < 0 ? &f->centre : &f->rim[i];
+
+        if (c[i + 1].x != o->x + 16 * *dx || c[i + 1].y != o->y + 16 * *dy ||
+            c[i + 1].cx != o->cx + *dx || c[i + 1].cy != o->cy + *dy)
+            return false;
+    }
+    return true;
+}
+
+/* Moves e to the current transform when that transform neither scales nor
+ * shears: a corner is then the float x + t of its room point and the
+ * translation, which swFixCorner reproduces exactly. A shape whose
+ * corners all moved by the same whole pixels moves with its pixel writes;
+ * otherwise the corners replace the older shape, with no writes. False,
+ * with e unchanged, when a corner is outside swFixCorner's range. */
+static bool swFanMove(SWRenderer* r, struct SWFanCacheEntry* e, float cx, float cy,
+                      int32_t n) {
+    const float* m = r->drawTransform.m;
+    SWFillCorner c[SW_FAN_CACHE_MAX_N + 2];
+    int64_t tx, ty, vx, vy;
+    int32_t dx, dy;
+
+    if (m[0] != 1.0f || m[1] != 0.0f || m[4] != 0.0f || m[5] != 1.0f ||
+        !swFix32(m[12], &tx) || !swFix32(m[13], &ty))
+        return false;
+    for (int32_t i = -1; n >= i; i++) {
+        SWFillCorner* d = &c[i + 1];
+
+        if (!swFix32(i < 0 ? cx : e->rimX[i], &vx) ||
+            !swFix32(i < 0 ? cy : e->rimY[i], &vy) ||
+            !swFixCorner(vx, tx, &d->x, &d->cx) ||
+            !swFixCorner(vy, ty, &d->y, &d->cy))
+            return false;
+    }
+    e->transform = r->drawTransform;
+    for (int32_t k = 0; k < 2; k++) {
+        uint8_t v = (uint8_t) (k ? !e->cur : e->cur);
+        struct SWFanShape* f = &e->shape[v];
+
+        if ((k && !e->other) || !swFanShifted(f, c, n, &dx, &dy))
+            continue;
+        f->centre = c[0];
+        memcpy(f->rim, &c[1], (size_t) (n + 1) * sizeof(SWFillCorner));
+        f->lo.x += 16 * dx; f->lo.y += 16 * dy; f->lo.cx += dx; f->lo.cy += dy;
+        f->hi.x += 16 * dx; f->hi.y += 16 * dy; f->hi.cx += dx; f->hi.cy += dy;
+        if (f->pixCount >= 0 && f->pixFree) {
+            uint32_t off = (uint32_t) (dy * f->pixKey[4] + dx);
+
+            for (int32_t i = 0; i < f->pixCount; i++)
+                f->pix[i] += off;
+        } else {
+            f->pixCount = -1;
+        }
+        e->cur = v;
+        return true;
+    }
+
+    struct SWFanShape* f = &e->shape[!e->cur];
+
+    f->centre = c[0];
+    memcpy(f->rim, &c[1], (size_t) (n + 1) * sizeof(SWFillCorner));
+    swFanBounds(f, n);
+    f->pixCount = -1;
+    e->cur = (uint8_t) !e->cur;
+    e->other = true;
+    return true;
+}
 
 /* Whether a fan centred on screen point (px, py) misses the clip. Its
  * corners lie within |m0| rx + |m4| ry across and |m1| rx + |m5| ry down of
@@ -3959,6 +4116,7 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
     uint8_t a = swAlphaByte(alpha);
     struct SWFanCacheEntry* e = NULL;
     struct SWFanCacheEntry* hit = NULL;
+    struct SWFanShape* f = NULL;
     SWFillCorner centre, rimBuf[65];
     const SWFillCorner* rim = rimBuf;
     uint32_t key[5];
@@ -3979,16 +4137,20 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
                          key[3] ^ key[4];
             struct SWFanCacheEntry* set = &r->fanCache[
                 ((h * 0x9E3779B1u) >> (32 - SW_FAN_CACHE_BITS)) * SW_FAN_CACHE_WAYS];
+            struct SWFanCacheEntry* same = NULL;
 
             for (int32_t w = 0; w < SW_FAN_CACHE_WAYS; w++) {
-                if (memcmp(set[w].key, key, sizeof(key)) == 0 &&
-                    memcmp(&set[w].transform, &r->drawTransform, sizeof(Matrix4f)) == 0) {
-                    hit = &set[w];
-                    break;
+                if (memcmp(set[w].key, key, sizeof(key)) == 0) {
+                    if (memcmp(&set[w].transform, &r->drawTransform, sizeof(Matrix4f)) == 0) {
+                        hit = &set[w];
+                        break;
+                    }
+                    if (!same) same = &set[w];
                 }
                 if (!e && set[w].key[4] == 0) e = &set[w];
             }
-            if (!e) e = &set[r->fanVictim++ % SW_FAN_CACHE_WAYS];
+            if (!hit && same && swFanMove(r, same, cx, cy, n)) hit = same;
+            if (!hit && !e) e = &set[r->fanVictim++ % SW_FAN_CACHE_WAYS];
         }
     }
     if (hit) {
@@ -3996,45 +4158,61 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         if (!t || !t->rgb) return;
         int32_t pixKey[6] = { r->clipX0, r->clipY0, r->clipX1, r->clipY1, t->w, t->h };
 
-        if (hit->pixCount >= 0 && memcmp(hit->pixKey, pixKey, sizeof(pixKey)) == 0) {
+        f = &hit->shape[hit->cur];
+        if (f->hi.cx <= r->clipX0 || f->hi.cy <= r->clipY0 ||
+            f->lo.cx >= r->clipX1 || f->lo.cy >= r->clipY1)
+            return;
+        if (f->pixCount >= 0 && f->pixKey[4] == t->w && f->pixKey[5] == t->h &&
+            (f->pixFree ? swFanInside(r, f)
+                        : memcmp(f->pixKey, pixKey, sizeof(pixKey)) == 0)) {
             uint16_t src = swRGB565FromBGR(color);
             if (r->fogEnabled) src = r->fogRGB;
-            for (int32_t i = 0; i < hit->pixCount; i++)
-                swBlendRGB565(r, t, (int32_t) hit->pix[i], src, a, r->blendMode);
+            for (int32_t i = 0; i < f->pixCount; i++)
+                swBlendRGB565(r, t, (int32_t) f->pix[i], src, a, r->blendMode);
             return;
         }
-        centre = hit->centre;
-        rim = hit->rim;
+        centre = f->centre;
+        rim = f->rim;
     } else {
-        float px, py;
+        float px, py, x = cx + rx;
 
         Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
         if (swFanOutside(r, px, py, cx, cy, rx, ry)) return;
         swFillCorner(px, py, &centre);
-        Matrix4f_transformPoint(&r->drawTransform, cx + rx, cy, &px, &py);
+        Matrix4f_transformPoint(&r->drawTransform, x, cy, &px, &py);
         swFillCorner(px, py, &rimBuf[0]);
+        if (e) {
+            e->rimX[0] = x;
+            e->rimY[0] = cy;
+        }
         for (int32_t i = 1; n >= i; i++) {
-            float x = cx + rx * renderer->circleCos[i];
             float y = cy + ry * renderer->circleSin[i];
 
+            x = cx + rx * renderer->circleCos[i];
             Matrix4f_transformPoint(&r->drawTransform, x, y, &px, &py);
             swFillCorner(px, py, &rimBuf[i]);
+            if (e) {
+                e->rimX[i] = x;
+                e->rimY[i] = y;
+            }
         }
         if (e) {
             memcpy(e->key, key, sizeof(key));
             e->transform = r->drawTransform;
-            e->centre = centre;
-            memcpy(e->rim, rimBuf, (size_t) (n + 1) * sizeof(SWFillCorner));
-            e->pixCount = -1;
+            e->cur = 0;
+            e->other = false;
+            f = &e->shape[0];
+            f->centre = centre;
+            memcpy(f->rim, rimBuf, (size_t) (n + 1) * sizeof(SWFillCorner));
+            swFanBounds(f, n);
         }
     }
 
-    struct SWFanCacheEntry* rec = hit ? hit : e;
     SWTarget* t = NULL;
 
-    if (rec) {
-        rec->pixCount = -1;
-        r->fanRec = rec->pix;
+    if (f) {
+        f->pixCount = -1;
+        r->fanRec = f->pix;
         r->fanRecN = 0;
     }
     for (int32_t i = 1; n >= i; i++) {
@@ -4043,11 +4221,12 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         swFillTriangleSolidAt(r, t, &centre, &rim[i - 1], &rim[i], color, a);
     }
     r->fanRec = NULL;
-    if (rec && t && t->rgb && r->fanRecN <= SW_FAN_MAX_PIX) {
+    if (f && t && t->rgb && r->fanRecN <= SW_FAN_MAX_PIX) {
         int32_t pixKey[6] = { r->clipX0, r->clipY0, r->clipX1, r->clipY1, t->w, t->h };
 
-        memcpy(rec->pixKey, pixKey, sizeof(pixKey));
-        rec->pixCount = r->fanRecN;
+        memcpy(f->pixKey, pixKey, sizeof(pixKey));
+        f->pixCount = r->fanRecN;
+        f->pixFree = swFanInside(r, f);
     }
 }
 
