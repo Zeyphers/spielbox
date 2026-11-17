@@ -3934,7 +3934,10 @@ struct SWFanShape {
 struct SWFanCacheEntry {
     uint32_t key[5];                /* cx, cy, rx, ry bits and n; 0: empty */
     Matrix4f transform;             /* that of shape[cur] */
-    float rimX[SW_FAN_CACHE_MAX_N + 1], rimY[SW_FAN_CACHE_MAX_N + 1];
+    /* The room points, centre first, in 2^-17 (swFix17); vfix false when
+     * one is not such a multiple. */
+    int32_t vx[SW_FAN_CACHE_MAX_N + 2], vy[SW_FAN_CACHE_MAX_N + 2];
+    bool vfix;
     struct SWFanShape shape[2];
     uint8_t cur;
     bool other;                     /* shape[!cur] holds corners */
@@ -3963,10 +3966,9 @@ static bool swFanInside(const SWRenderer* r, const struct SWFanShape* f) {
            r->clipX1 >= f->hi.cx && r->clipY1 >= f->hi.cy;
 }
 
-/* v as a multiple of 2^-32 below 2^30 in size; false when it is not one
- * or is smaller than 2^-9. */
-static bool swFix32(float v, int64_t* out) {
-    uint32_t b;
+/* v as a multiple of 2^-17 below 2^13 in size; false when it is not one. */
+static bool swFix17(float v, int32_t* out) {
+    uint32_t b, m;
     int32_t e;
 
     memcpy(&b, &v, 4);
@@ -3975,54 +3977,44 @@ static bool swFix32(float v, int64_t* out) {
         *out = 0;
         return true;
     }
-    if (e < 118 || e > 156) return false;
-    *out = (int64_t) ((b & 0x7FFFFF) | 0x800000) << (e - 118);
+    if (e == 0 || e >= 140) return false;
+    m = (b & 0x7FFFFF) | 0x800000;
+    if (e >= 133) {
+        *out = (int32_t) (m << (e - 133));
+    } else {
+        if (133 - e >= 24 || (m & ((1u << (133 - e)) - 1)) != 0) return false;
+        *out = (int32_t) (m >> (133 - e));
+    }
     if (b >> 31) *out = -*out;
     return true;
 }
 
-/* swFillCorner's x and cx, or y and cy, of the float sum v + t, from v and
- * t as multiples of 2^-32 (swFix32): the sum rounded to 24 bits, nearest
- * and to even, as a float add rounds it. Between 0.5 and 2^22 the sum
- * times 16 and the sum less 0.5 are exact, so both are integer shifts.
- * False outside that range. */
-static bool swFixCorner(int64_t v, int64_t t, int32_t* fx, int32_t* c) {
-    int64_t s = v + t;
-    int32_t bits;
-
-    if (s <= 0) return false;
-    bits = 64 - __builtin_clzll((uint64_t) s);
-    if (bits > 24) {
-        int32_t sh = bits - 24;
-        int64_t q = s >> sh;
-        int64_t rem = s & (((int64_t) 1 << sh) - 1);
-        int64_t half = (int64_t) 1 << (sh - 1);
-
-        if (rem > half || (rem == half && (q & 1))) q++;
-        s = q << sh;
-    }
-    if (s < (int64_t) 1 << 31 || s >= (int64_t) 1 << 54) return false;
-    *fx = (int32_t) (s >> 28);
-    *c = (int32_t) ((s + ((int64_t) 1 << 31) - 1) >> 32);
-    return true;
-}
-
-/* The draw transform's translation (swFix32) when it neither scales nor
- * shears; a corner is then the float x + t of its room point and the
- * translation, which swFixCorner reproduces exactly. */
-static bool swFixTranslation(const SWRenderer* r, int64_t* tx, int64_t* ty) {
+/* swFillCorner of each room point v (swFix17) plus the translation t, when
+ * the transform is that translation: a corner is then the float sum v + t.
+ * A sum is exact when it has at most 24 significant bits, and then so are
+ * px * 16 and, from 0.5 on, px - 0.5. False when a sum would round, is
+ * below 0.5 or is 512 or more. */
+static bool swFix17Corners(const SWRenderer* r, const int32_t* vx, const int32_t* vy,
+                           int32_t count, SWFillCorner* c) {
     const float* m = r->drawTransform.m;
+    int32_t tx, ty;
 
-    return m[0] == 1.0f && m[1] == 0.0f && m[4] == 0.0f && m[5] == 1.0f &&
-           swFix32(m[12], tx) && swFix32(m[13], ty);
-}
+    if (m[0] != 1.0f || m[1] != 0.0f || m[4] != 0.0f || m[5] != 1.0f ||
+        !swFix17(m[12], &tx) || !swFix17(m[13], &ty))
+        return false;
+    for (int32_t i = 0; i < count; i++) {
+        int32_t sx = vx[i] + tx, sy = vy[i] + ty;
 
-/* swFillCorner of room point (x, y) under that translation. */
-static bool swFixPoint(int64_t tx, int64_t ty, float x, float y, SWFillCorner* d) {
-    int64_t vx, vy;
-
-    return swFix32(x, &vx) && swFix32(y, &vy) &&
-           swFixCorner(vx, tx, &d->x, &d->cx) && swFixCorner(vy, ty, &d->y, &d->cy);
+        if (sx < 65536 || sy < 65536 || sx >= 1 << 26 || sy >= 1 << 26 ||
+            (sx >= 1 << 24 && (sx & (sx >= 1 << 25 ? 3 : 1)) != 0) ||
+            (sy >= 1 << 24 && (sy & (sy >= 1 << 25 ? 3 : 1)) != 0))
+            return false;
+        c[i].x = sx >> 13;
+        c[i].y = sy >> 13;
+        c[i].cx = (sx + 65535) >> 17;
+        c[i].cy = (sy + 65535) >> 17;
+    }
+    return true;
 }
 
 /* Whether corners c (centre first) are f's moved by dx and dy pixels. */
@@ -4040,22 +4032,17 @@ static bool swFanShifted(const struct SWFanShape* f, const SWFillCorner* c, int3
     return true;
 }
 
-/* Moves e to the current transform when that is a translation
- * (swFixTranslation). A shape whose
- * corners all moved by the same whole pixels moves with its pixel writes;
- * otherwise the corners replace the older shape, with no writes. False,
- * with e unchanged, when a corner is outside swFixCorner's range. */
-static bool swFanMove(SWRenderer* r, struct SWFanCacheEntry* e, float cx, float cy,
-                      int32_t n) {
+/* Moves e to the current transform when that is a translation the
+ * corners follow exactly (swFix17Corners). A shape whose corners all moved
+ * by the same whole pixels moves with its pixel writes; otherwise the
+ * corners replace the older shape, with no writes. False, with e
+ * unchanged, when they cannot follow. */
+static bool swFanMove(SWRenderer* r, struct SWFanCacheEntry* e, int32_t n) {
     SWFillCorner c[SW_FAN_CACHE_MAX_N + 2];
-    int64_t tx, ty;
     int32_t dx, dy;
 
-    if (!swFixTranslation(r, &tx, &ty))
+    if (!e->vfix || !swFix17Corners(r, e->vx, e->vy, n + 2, c))
         return false;
-    for (int32_t i = -1; n >= i; i++)
-        if (!swFixPoint(tx, ty, i < 0 ? cx : e->rimX[i], i < 0 ? cy : e->rimY[i], &c[i + 1]))
-            return false;
     e->transform = r->drawTransform;
     for (int32_t k = 0; k < 2; k++) {
         uint8_t v = (uint8_t) (k ? !e->cur : e->cur);
@@ -4158,7 +4145,7 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
                 }
                 if (!e && set[w].key[4] == 0) e = &set[w];
             }
-            if (!hit && same && swFanMove(r, same, cx, cy, n)) hit = same;
+            if (!hit && same && swFanMove(r, same, n)) hit = same;
             if (!hit && !e) e = &set[r->fanVictim++ % SW_FAN_CACHE_WAYS];
         }
     }
@@ -4183,27 +4170,35 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         centre = f->centre;
         rim = f->rim;
     } else {
-        float px, py;
-        int64_t tx, ty;
-        bool fix = swFixTranslation(r, &tx, &ty);
+        float px, py, x[65], y[65];
+        int32_t vx[66], vy[66];
+        SWFillCorner c[66];
+        bool fix;
 
         Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
         if (swFanOutside(r, px, py, cx, cy, rx, ry)) return;
-        swFillCorner(px, py, &centre);
+        fix = swFix17(cx, &vx[0]) && swFix17(cy, &vy[0]);
         for (int32_t i = 0; n >= i; i++) {
-            float x = i ? cx + rx * renderer->circleCos[i] : cx + rx;
-            float y = i ? cy + ry * renderer->circleSin[i] : cy;
-
-            if (!fix || !swFixPoint(tx, ty, x, y, &rimBuf[i])) {
-                Matrix4f_transformPoint(&r->drawTransform, x, y, &px, &py);
+            x[i] = i ? cx + rx * renderer->circleCos[i] : cx + rx;
+            y[i] = i ? cy + ry * renderer->circleSin[i] : cy;
+            fix = fix && swFix17(x[i], &vx[i + 1]) && swFix17(y[i], &vy[i + 1]);
+        }
+        if (fix && swFix17Corners(r, vx, vy, n + 2, c)) {
+            centre = c[0];
+            memcpy(rimBuf, &c[1], (size_t) (n + 1) * sizeof(SWFillCorner));
+        } else {
+            swFillCorner(px, py, &centre);
+            for (int32_t i = 0; n >= i; i++) {
+                Matrix4f_transformPoint(&r->drawTransform, x[i], y[i], &px, &py);
                 swFillCorner(px, py, &rimBuf[i]);
-            }
-            if (e) {
-                e->rimX[i] = x;
-                e->rimY[i] = y;
             }
         }
         if (e) {
+            e->vfix = fix;
+            if (fix) {
+                memcpy(e->vx, vx, (size_t) (n + 2) * sizeof(int32_t));
+                memcpy(e->vy, vy, (size_t) (n + 2) * sizeof(int32_t));
+            }
             memcpy(e->key, key, sizeof(key));
             e->transform = r->drawTransform;
             e->cur = 0;
