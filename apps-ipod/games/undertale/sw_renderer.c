@@ -132,9 +132,12 @@ typedef struct {
 
 /* A room tile cache composes maximal runs of consecutive tiles from the
  * runner's draw order, each into its own room-space buffer. The tile cache
- * section below states the exactness rules. */
-#define SW_TILE_CACHE_MAX_PIXELS (1024 * 1024)
+ * section below states the exactness rules. The budget, at 3 bytes a pixel,
+ * holds every run of Snowdin town (1.6M px) and the ice entrance (1.2M); a
+ * run left out is drawn tile by tile every frame, some 9 ms in the town. */
+#define SW_TILE_CACHE_MAX_PIXELS (2 * 1024 * 1024)
 #define SW_TILE_CACHE_MAX_SPANS  16384
+#define SW_TILE_CACHE_MAX_INSIDE 256
 
 typedef struct {
     int32_t y;
@@ -178,6 +181,16 @@ typedef struct {
     int32_t uStep, vStep;
     bool built;
     Room* diagnosedRoom;
+    /* The last walk that matched: the draw list it walked, and the
+     * instances it found inside a run (all hidden then). While the list is
+     * unchanged, a run's check needs only those instances. */
+    uint32_t walkVersion;
+    bool walkValid;
+    int32_t insideCount;
+    Instance* inside[SW_TILE_CACHE_MAX_INSIDE];
+    /* The runner's tileStateVersion when the tiles last matched. */
+    bool tilesChecked;
+    uint32_t tileVersion;
 } SWTileCache;
 
 typedef struct {
@@ -3934,7 +3947,10 @@ struct SWFanShape {
 struct SWFanCacheEntry {
     uint32_t key[5];                /* cx, cy, rx, ry bits and n; 0: empty */
     Matrix4f transform;             /* that of shape[cur] */
-    float rimX[SW_FAN_CACHE_MAX_N + 1], rimY[SW_FAN_CACHE_MAX_N + 1];
+    /* The room points, centre first, in 2^-17 (swFix17); vfix false when
+     * one is not such a multiple. */
+    int32_t vx[SW_FAN_CACHE_MAX_N + 2], vy[SW_FAN_CACHE_MAX_N + 2];
+    bool vfix;
     struct SWFanShape shape[2];
     uint8_t cur;
     bool other;                     /* shape[!cur] holds corners */
@@ -3963,10 +3979,9 @@ static bool swFanInside(const SWRenderer* r, const struct SWFanShape* f) {
            r->clipX1 >= f->hi.cx && r->clipY1 >= f->hi.cy;
 }
 
-/* v as a multiple of 2^-32 below 2^30 in size; false when it is not one
- * or is smaller than 2^-9. */
-static bool swFix32(float v, int64_t* out) {
-    uint32_t b;
+/* v as a multiple of 2^-17 below 2^13 in size; false when it is not one. */
+static bool swFix17(float v, int32_t* out) {
+    uint32_t b, m;
     int32_t e;
 
     memcpy(&b, &v, 4);
@@ -3975,35 +3990,43 @@ static bool swFix32(float v, int64_t* out) {
         *out = 0;
         return true;
     }
-    if (e < 118 || e > 156) return false;
-    *out = (int64_t) ((b & 0x7FFFFF) | 0x800000) << (e - 118);
+    if (e == 0 || e >= 140) return false;
+    m = (b & 0x7FFFFF) | 0x800000;
+    if (e >= 133) {
+        *out = (int32_t) (m << (e - 133));
+    } else {
+        if (133 - e >= 24 || (m & ((1u << (133 - e)) - 1)) != 0) return false;
+        *out = (int32_t) (m >> (133 - e));
+    }
     if (b >> 31) *out = -*out;
     return true;
 }
 
-/* swFillCorner's x and cx, or y and cy, of the float sum v + t, from v and
- * t as multiples of 2^-32 (swFix32): the sum rounded to 24 bits, nearest
- * and to even, as a float add rounds it. Between 0.5 and 2^22 the sum
- * times 16 and the sum less 0.5 are exact, so both are integer shifts.
- * False outside that range. */
-static bool swFixCorner(int64_t v, int64_t t, int32_t* fx, int32_t* c) {
-    int64_t s = v + t;
-    int32_t bits;
+/* swFillCorner of each room point v (swFix17) plus the translation t, when
+ * the transform is that translation: a corner is then the float sum v + t.
+ * A sum is exact when it has at most 24 significant bits, and then so are
+ * px * 16 and, from 0.5 on, px - 0.5. False when a sum would round, is
+ * below 0.5 or is 512 or more. */
+static bool swFix17Corners(const SWRenderer* r, const int32_t* vx, const int32_t* vy,
+                           int32_t count, SWFillCorner* c) {
+    const float* m = r->drawTransform.m;
+    int32_t tx, ty;
 
-    if (s <= 0) return false;
-    bits = 64 - __builtin_clzll((uint64_t) s);
-    if (bits > 24) {
-        int32_t sh = bits - 24;
-        int64_t q = s >> sh;
-        int64_t rem = s & (((int64_t) 1 << sh) - 1);
-        int64_t half = (int64_t) 1 << (sh - 1);
+    if (m[0] != 1.0f || m[1] != 0.0f || m[4] != 0.0f || m[5] != 1.0f ||
+        !swFix17(m[12], &tx) || !swFix17(m[13], &ty))
+        return false;
+    for (int32_t i = 0; i < count; i++) {
+        int32_t sx = vx[i] + tx, sy = vy[i] + ty;
 
-        if (rem > half || (rem == half && (q & 1))) q++;
-        s = q << sh;
+        if (sx < 65536 || sy < 65536 || sx >= 1 << 26 || sy >= 1 << 26 ||
+            (sx >= 1 << 24 && (sx & (sx >= 1 << 25 ? 3 : 1)) != 0) ||
+            (sy >= 1 << 24 && (sy & (sy >= 1 << 25 ? 3 : 1)) != 0))
+            return false;
+        c[i].x = sx >> 13;
+        c[i].y = sy >> 13;
+        c[i].cx = (sx + 65535) >> 17;
+        c[i].cy = (sy + 65535) >> 17;
     }
-    if (s < (int64_t) 1 << 31 || s >= (int64_t) 1 << 54) return false;
-    *fx = (int32_t) (s >> 28);
-    *c = (int32_t) ((s + ((int64_t) 1 << 31) - 1) >> 32);
     return true;
 }
 
@@ -4022,31 +4045,17 @@ static bool swFanShifted(const struct SWFanShape* f, const SWFillCorner* c, int3
     return true;
 }
 
-/* Moves e to the current transform when that transform neither scales nor
- * shears: a corner is then the float x + t of its room point and the
- * translation, which swFixCorner reproduces exactly. A shape whose
- * corners all moved by the same whole pixels moves with its pixel writes;
- * otherwise the corners replace the older shape, with no writes. False,
- * with e unchanged, when a corner is outside swFixCorner's range. */
-static bool swFanMove(SWRenderer* r, struct SWFanCacheEntry* e, float cx, float cy,
-                      int32_t n) {
-    const float* m = r->drawTransform.m;
+/* Moves e to the current transform when that is a translation the
+ * corners follow exactly (swFix17Corners). A shape whose corners all moved
+ * by the same whole pixels moves with its pixel writes; otherwise the
+ * corners replace the older shape, with no writes. False, with e
+ * unchanged, when they cannot follow. */
+static bool swFanMove(SWRenderer* r, struct SWFanCacheEntry* e, int32_t n) {
     SWFillCorner c[SW_FAN_CACHE_MAX_N + 2];
-    int64_t tx, ty, vx, vy;
     int32_t dx, dy;
 
-    if (m[0] != 1.0f || m[1] != 0.0f || m[4] != 0.0f || m[5] != 1.0f ||
-        !swFix32(m[12], &tx) || !swFix32(m[13], &ty))
+    if (!e->vfix || !swFix17Corners(r, e->vx, e->vy, n + 2, c))
         return false;
-    for (int32_t i = -1; n >= i; i++) {
-        SWFillCorner* d = &c[i + 1];
-
-        if (!swFix32(i < 0 ? cx : e->rimX[i], &vx) ||
-            !swFix32(i < 0 ? cy : e->rimY[i], &vy) ||
-            !swFixCorner(vx, tx, &d->x, &d->cx) ||
-            !swFixCorner(vy, ty, &d->y, &d->cy))
-            return false;
-    }
     e->transform = r->drawTransform;
     for (int32_t k = 0; k < 2; k++) {
         uint8_t v = (uint8_t) (k ? !e->cur : e->cur);
@@ -4149,7 +4158,7 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
                 }
                 if (!e && set[w].key[4] == 0) e = &set[w];
             }
-            if (!hit && same && swFanMove(r, same, cx, cy, n)) hit = same;
+            if (!hit && same && swFanMove(r, same, n)) hit = same;
             if (!hit && !e) e = &set[r->fanVictim++ % SW_FAN_CACHE_WAYS];
         }
     }
@@ -4174,29 +4183,35 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         centre = f->centre;
         rim = f->rim;
     } else {
-        float px, py, x = cx + rx;
+        float px, py, x[65], y[65];
+        int32_t vx[66], vy[66];
+        SWFillCorner c[66];
+        bool fix;
 
         Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
         if (swFanOutside(r, px, py, cx, cy, rx, ry)) return;
-        swFillCorner(px, py, &centre);
-        Matrix4f_transformPoint(&r->drawTransform, x, cy, &px, &py);
-        swFillCorner(px, py, &rimBuf[0]);
-        if (e) {
-            e->rimX[0] = x;
-            e->rimY[0] = cy;
+        fix = swFix17(cx, &vx[0]) && swFix17(cy, &vy[0]);
+        for (int32_t i = 0; n >= i; i++) {
+            x[i] = i ? cx + rx * renderer->circleCos[i] : cx + rx;
+            y[i] = i ? cy + ry * renderer->circleSin[i] : cy;
+            fix = fix && swFix17(x[i], &vx[i + 1]) && swFix17(y[i], &vy[i + 1]);
         }
-        for (int32_t i = 1; n >= i; i++) {
-            float y = cy + ry * renderer->circleSin[i];
-
-            x = cx + rx * renderer->circleCos[i];
-            Matrix4f_transformPoint(&r->drawTransform, x, y, &px, &py);
-            swFillCorner(px, py, &rimBuf[i]);
-            if (e) {
-                e->rimX[i] = x;
-                e->rimY[i] = y;
+        if (fix && swFix17Corners(r, vx, vy, n + 2, c)) {
+            centre = c[0];
+            memcpy(rimBuf, &c[1], (size_t) (n + 1) * sizeof(SWFillCorner));
+        } else {
+            swFillCorner(px, py, &centre);
+            for (int32_t i = 0; n >= i; i++) {
+                Matrix4f_transformPoint(&r->drawTransform, x[i], y[i], &px, &py);
+                swFillCorner(px, py, &rimBuf[i]);
             }
         }
         if (e) {
+            e->vfix = fix;
+            if (fix) {
+                memcpy(e->vx, vx, (size_t) (n + 2) * sizeof(int32_t));
+                memcpy(e->vy, vy, (size_t) (n + 2) * sizeof(int32_t));
+            }
             memcpy(e->key, key, sizeof(key));
             e->transform = r->drawTransform;
             e->cur = 0;
@@ -4631,6 +4646,7 @@ static void swTileCacheReset(SWTileCache* c) {
     c->acceptedEnd = 0;
     c->haveSet = false;
     c->contentTried = false;
+    c->tilesChecked = false;
     c->room = nullptr;
     c->diagnosedRoom = nullptr;
 }
@@ -4879,6 +4895,8 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
     int32_t k = 0;
     int32_t run = 0;
 
+    c->walkValid = false;
+    c->insideCount = 0;
     if (!c->haveSet) return false;
     for (int32_t i = 0; drawableCount > i; i++) {
         Drawable* d = &drawables[i];
@@ -4901,16 +4919,33 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
                 run++;
             }
         } else if (d->type == DRAWABLE_INSTANCE) {
-            if (d->instance == nullptr || !d->instance->active ||
-                !d->instance->visible)
+            if (d->instance == nullptr || swTileCacheIsBoundary(c, k))
                 continue;
-            if (!swTileCacheIsBoundary(c, k)) return false;
+            if (d->instance->active && d->instance->visible) return false;
+            if (c->insideCount < SW_TILE_CACHE_MAX_INSIDE)
+                c->inside[c->insideCount] = d->instance;
+            c->insideCount++;
         } else {
             break;
         }
     }
 
-    return k == c->count;
+    if (k != c->count) return false;
+    c->walkValid = c->insideCount <= SW_TILE_CACHE_MAX_INSIDE;
+    c->walkVersion = runner->drawableListVersion;
+    return true;
+}
+
+/* A run's check between full walks: the draw list is the one last walked,
+ * and every instance inside a run is still hidden. */
+static bool swTileCacheInsideStillHidden(const SWTileCache* c,
+                                         const Runner* runner) {
+    if (!c->walkValid || c->walkVersion != runner->drawableListVersion)
+        return false;
+    for (int32_t i = 0; c->insideCount > i; i++) {
+        if (c->inside[i]->active && c->inside[i]->visible) return false;
+    }
+    return true;
 }
 
 /* A run's tiles come in depth order, so a layer is looked up once for each
@@ -4944,8 +4979,18 @@ static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
     if (c->built && !swTileCacheScaleMatches(r, c)) swTileCacheFreeBuffers(c);
     if (c->contentTried && !swTileCacheContentScaleMatches(r, c))
         c->contentTried = false;
-    if (swTileCacheWalkMatches(r, runner, room, true)) return;
+    /* Comparing every tile reads all the room's tile data, 4 ms a frame in
+     * Snowdin town, so it is done only after something touched the tiles. */
+    if (c->tilesChecked && c->tileVersion == runner->tileStateVersion &&
+        swTileCacheInsideStillHidden(c, runner))
+        return;
+    if (swTileCacheWalkMatches(r, runner, room, true)) {
+        c->tilesChecked = true;
+        c->tileVersion = runner->tileStateVersion;
+        return;
+    }
 
+    c->tilesChecked = false;
     swTileCacheFreeBuffers(c);
     c->contentTried = false;
     swTileCacheCapture(r, runner, room);
@@ -5544,7 +5589,8 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
     if (k == run->firstTile) {
         /* A draw event between runs may have put a drawable inside this run or
          * changed a tile layer; then the run cannot be blitted as a unit. */
-        if (!swTileCacheWalkMatches(r, runner, room, false) ||
+        if (!(swTileCacheInsideStillHidden(c, runner) ||
+              swTileCacheWalkMatches(r, runner, room, false)) ||
             !swTileCacheRunLayersUsable(runner, c, run)) {
             c->nextTile = c->count;
             return false;

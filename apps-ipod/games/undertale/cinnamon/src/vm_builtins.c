@@ -13114,6 +13114,8 @@ static RValue builtin_action_draw_variable(VMContext* ctx, RValue* args, MAYBE_U
 // ===[ Tile Layer Functions ]===
 
 static TileLayerState* getOrCreateTileLayer(Runner* runner, int32_t depth) {
+    // Every caller changes the layer.
+    runner->tileStateVersion++;
     ptrdiff_t idx = hmgeti(runner->tileLayerMap, depth);
     if (0 > idx) {
         TileLayerState defaultVal = {0};
@@ -13182,6 +13184,7 @@ static RValue builtin_tile_add(VMContext* ctx, RValue* args, MAYBE_UNUSED int32_
     tile->color = 0xFFFFFFFFu;
     tile->alpha = 1.0f;
     room->tileCount = newCount;
+    runner->tileStateVersion++;
 
     runner->drawableListStructureDirty = true;
     return RValue_makeReal((GMLReal) newId);
@@ -13250,6 +13253,7 @@ static RValue builtin_tile_layer_delete(VMContext* ctx, RValue* args, MAYBE_UNUS
         write++;
     }
     room->tileCount = write;
+    runner->tileStateVersion++;
     if (removedAny) runner->drawableListStructureDirty = true;
     return RValue_makeUndefined();
 }
@@ -13278,6 +13282,7 @@ static RValue builtin_tile_layer_delete_at(VMContext* ctx, RValue* args, MAYBE_U
         write++;
     }
     room->tileCount = write;
+    runner->tileStateVersion++;
     if (removedAny) runner->drawableListStructureDirty = true;
     return RValue_makeUndefined();
 }
@@ -13293,6 +13298,7 @@ static RValue builtin_tile_delete(VMContext* ctx, RValue* args, MAYBE_UNUSED int
         uint32_t tailLen = room->tileCount - i - 1;
         if (tailLen > 0) memmove(&room->tiles[i], &room->tiles[i + 1], tailLen * sizeof(RoomTile));
         room->tileCount--;
+        runner->tileStateVersion++;
         runner->drawableListStructureDirty = true;
         return RValue_makeUndefined();
     }
@@ -13310,6 +13316,7 @@ static RValue builtin_tile_set_alpha(VMContext* ctx, RValue* args, MAYBE_UNUSED 
     repeat(room->tileCount, i) {
         if (room->tiles[i].instanceID != id) continue;
         room->tiles[i].alpha = alpha;
+        runner->tileStateVersion++;
         return RValue_makeUndefined();
     }
     logWarn("VM: tile_set_alpha: tile does not exist (%u)\n", id);

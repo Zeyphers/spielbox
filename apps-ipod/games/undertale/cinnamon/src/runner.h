@@ -544,6 +544,10 @@ struct Runner {
     Drawable* cachedDrawables; // stb_ds array
     bool drawableListStructureDirty;
     bool drawableListSortDirty;
+    // Bumped whenever cachedDrawables is rebuilt or reordered, so a reader can tell that positions it noted still hold.
+    uint32_t drawableListVersion;
+    // Bumped whenever a room tile or a tile layer's visibility or offset may have changed.
+    uint32_t tileStateVersion;
     // Struct instances created by @@NewGMLObject@@. Reuses Instance with objectIndex=STRUCT_OBJECT_INDEX.
     // Tracked separately so event/step/draw iteration over runner->instances stays clean.
     Instance** structInstances;

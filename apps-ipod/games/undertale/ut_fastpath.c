@@ -1133,9 +1133,9 @@ static void vap_init(VMContext *ctx)
  * arithmetic: int32 with int32 stays int32, anything else is a float, and
  * numbers compare within GML_MATH_EPSILON. It leaves to the interpreter
  * only the push that would first set global.flag[64] in this room, and
- * values that are not numbers. collision_circle is not asked when no
- * player is near the grid, and draw_circle not called when the renderer
- * says none of the grid's circles can reach the screen. */
+ * values that are not numbers. collision_circle is not asked about a dot
+ * no player is near, and draw_circle not called when the renderer says
+ * none of the grid's circles can reach the screen. */
 #define UT_SNOW_SCRIPT "gml_Object_obj_snowfloor_Draw_0"
 #define UT_SNOW_SCRIPT_LENGTH 2204u
 #define UT_SNOW_PLAYER 1576 /* obj_mainchara */
@@ -1147,23 +1147,49 @@ static int32_t s_sv_moveme, s_sv_moving, s_sv_flag;
 static BuiltinFunc s_b_collision_circle, s_b_draw_circle, s_b_draw_set_color;
 static BuiltinFunc s_b_random, s_b_floor;
 
-/* Whether any player's box comes within 4 of the dots' box [x0, x1] x
- * [y0, y1]. collision_circle with radius 2 cannot touch a player that is
- * not, compatibility rounding moving its circle by at most a pixel. */
-static bool snow_player_near(VMContext *ctx, GMLReal x0, GMLReal y0,
-                             GMLReal x1, GMLReal y1)
+/* The players' boxes, grown by 4: collision_circle with radius 2 cannot
+ * touch a player whose grown box misses the dot, compatibility rounding
+ * moving its circle by at most a pixel. */
+#define UT_SNOW_MAX_PLAYERS 4
+static InstanceBBox s_snow_box[UT_SNOW_MAX_PLAYERS];
+static int32_t s_snow_nbox;
+
+static void snow_player_boxes(VMContext *ctx)
 {
     Instance **list = ctx->runner->instancesByObject[UT_SNOW_PLAYER];
     int32_t i, n = (int32_t) arrlen(list);
 
+    s_snow_nbox = 0;
     for (i = 0; i < n; i++)
     {
         InstanceBBox b = Collision_computeBBox(ctx->runner, list[i]);
 
-        if (b.valid && b.left - 4 <= x1 && x0 <= b.right + 4 &&
-            b.top - 4 <= y1 && y0 <= b.bottom + 4)
-            return true;
+        if (!b.valid)
+            continue;
+        if (s_snow_nbox == UT_SNOW_MAX_PLAYERS)
+        {
+            s_snow_nbox = -1;   /* too many: every dot is near */
+            return;
+        }
+        b.left -= 4;
+        b.top -= 4;
+        b.right += 4;
+        b.bottom += 4;
+        s_snow_box[s_snow_nbox++] = b;
     }
+}
+
+/* Whether a player's grown box meets [x0, x1] x [y0, y1]. */
+static bool snow_player_near(GMLReal x0, GMLReal y0, GMLReal x1, GMLReal y1)
+{
+    int32_t i;
+
+    if (s_snow_nbox < 0)
+        return true;
+    for (i = 0; i < s_snow_nbox; i++)
+        if (s_snow_box[i].left <= x1 && x0 <= s_snow_box[i].right &&
+            s_snow_box[i].top <= y1 && y0 <= s_snow_box[i].bottom)
+            return true;
     return false;
 }
 
@@ -1255,7 +1281,8 @@ static bool snow_native(VMContext *ctx, RValue *result)
             if ((xx | yy) == 0 || py > y1) y1 = py;
         }
     }
-    near = snow_player_near(ctx, x0, y0, x1, y1);
+    snow_player_boxes(ctx);
+    near = snow_player_near(x0, y0, x1, y1);
 
     /* A dot can be pushed only if one is moving already or the player can
      * touch one. Then the player's moving and box must be numbers, and the
@@ -1321,10 +1348,13 @@ static bool snow_native(VMContext *ctx, RValue *result)
                 r = s_b_draw_circle(ctx, args, 4);
                 RValue_free(&r);
             }
-            if (near)
+            x = GMLArray_get(snowx.array, i);
+            y = GMLArray_get(snowy.array, i);
+            if (near && snow_player_near(RValue_toReal(x), RValue_toReal(y),
+                                         RValue_toReal(x), RValue_toReal(y)))
             {
-                args[0] = GMLArray_get(snowx.array, i);
-                args[1] = GMLArray_get(snowy.array, i);
+                args[0] = x;
+                args[1] = y;
                 args[2] = RValue_makeInt32(2);
                 args[3] = RValue_makeInt32(UT_SNOW_PLAYER);
                 args[4] = RValue_makeInt32(0);
