@@ -129,11 +129,11 @@
   runs natively, pushes included, collision_circle is skipped for patches
   the player is nowhere near, and patches that cannot reach the screen
   draw nothing.
-- [ ] **Walking on the snow floor draws 10-16 of 30** (device test 09):
-  about 400 visible dots miss the circle table every frame the camera
-  moves, at roughly 250 us each. The camera's translation is never a
-  whole number of pixels here (-22.000015 and the like), so a whole-pixel
-  key never hits; the corners have to come cheaper, exactly.
+- [ ] **Walking on the snow floor draws 8-30 of 30** (device test 09):
+  a camera move now replays each still dot's cached pixels shifted, and
+  the snow floor's Draw costs 8-24 ms a frame there (was 10-37). What is
+  left is the dots being pushed: their centres change every frame, so
+  each misses the circle table and is built from float corners again.
 
 ## Tests
 
