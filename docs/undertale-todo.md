@@ -129,11 +129,13 @@
   runs natively, pushes included, collision_circle is skipped for patches
   the player is nowhere near, and patches that cannot reach the screen
   draw nothing.
-- [ ] **Walking on the snow floor draws 8-30 of 30** (device test 09):
-  a camera move now replays each still dot's cached pixels shifted, and
-  the snow floor's Draw costs 8-24 ms a frame there (was 10-37). What is
-  left is the dots being pushed: their centres change every frame, so
-  each misses the circle table and is built from float corners again.
+- [ ] **Pushing through the snow floor draws 11-27 of 30** (device test
+  09, frames 120-210; 30 of 30 before the player reaches the dots). The
+  snow floor's Draw costs 8-18 ms a frame there, against 3 ms standing
+  still. On the host those frames make 17-58 collision_circle calls and
+  rebuild 20-96 circles, but cutting both changed the device little, so
+  the next step is timing the event's parts on the iPod, not counting
+  on the host.
 
 ## Tests
 
