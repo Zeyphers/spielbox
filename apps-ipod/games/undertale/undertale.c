@@ -44,7 +44,9 @@
 #define UT_DIR          "/Undertale"
 #define UT_SAVE_DIR     "/Undertale/save"
 #define UT_LOG          "/Undertale/log.txt"
-#define UT_LOG_MAX_LINES 2000
+/* Lines a launch may log. A test build reports a dozen lines a second,
+ * so this is about an hour of play there. */
+#define UT_LOG_MAX_LINES 40000
 #define UT_HEAP_MAX     (56 * 1024 * 1024)
 #define UT_HEAP_MIN     (28 * 1024 * 1024)
 #define UT_RESERVE      (2 * 1024 * 1024)
