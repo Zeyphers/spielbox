@@ -4483,6 +4483,51 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
     }
 }
 
+/* floor(n / m) for m > 0, as n steps by dn: the quotient and remainder
+ * carried, no division after the first. */
+typedef struct {
+    int64_t q, r, dq, dr, m;
+} SWFloorStep;
+
+static void swFloorInit(SWFloorStep* s, int64_t n, int64_t m, int64_t dn) {
+    s->m = m;
+    s->q = n / m;
+    s->r = n % m;
+    if (s->r < 0) { s->r += m; s->q--; }
+    s->dq = dn / m;
+    s->dr = dn % m;
+    if (s->dr < 0) { s->dr += m; s->dq--; }
+}
+
+static inline void swFloorStep(SWFloorStep* s) {
+    s->q += s->dq;
+    s->r += s->dr;
+    if (s->r >= s->m) { s->r -= s->m; s->q++; }
+}
+
+/* C's truncating n / d, for d != 0, as n steps by dn: a floor step of
+ * the same sign-adjusted quotient, rounded toward zero. */
+typedef struct {
+    SWFloorStep f;
+    int64_t n, dn;
+} SWTruncStep;
+
+static void swTruncInit(SWTruncStep* s, int64_t n, int64_t dn, int64_t d) {
+    if (d < 0) { n = -n; dn = -dn; d = -d; }
+    s->n = n;
+    s->dn = dn;
+    swFloorInit(&s->f, n, d, dn);
+}
+
+static inline int64_t swTruncValue(const SWTruncStep* s) {
+    return s->f.q + (s->n < 0 && s->f.r != 0 ? 1 : 0);
+}
+
+static inline void swTruncStep(SWTruncStep* s) {
+    s->n += s->dn;
+    swFloorStep(&s->f);
+}
+
 static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
                                    uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha) {
     SWTarget* t = swCurrentTarget(r);
@@ -4545,36 +4590,99 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
     int32_t cbY = (int32_t)((cb[0] * g0y + cb[1] * g1y + cb[2] * g2y) * invArea * 65536.0f);
 
     bool positive = area > 0;
+    int32_t py2 = (iy0 << 4) + 8;
+    (void) crBase; (void) cgBase; (void) cbBase;
+    (void) crY; (void) cgY; (void) cbY;
+    (void) w0; (void) w1; (void) w2;
+
+    /* A row's covered pixels, from each edge's limit stepped down the rows
+     * instead of each pixel of the box tested: a long thin line, as a web
+     * strand is, covers a sliver of its box. Edge i at pixel centre pxx is
+     * K - D * pxx; the limit is a floor division, stepped exactly. */
+    SWFloorStep lim[3];
+    int8_t limKind[3];          /* +1 upper bound, -1 lower bound, 0 none */
+    int64_t flatK[3], flatDk[3];
+    {
+        const int32_t ex[3] = { x1 - x2, x2 - x0, x0 - x1 };
+        const int32_t ey[3] = { y1 - y2, y2 - y0, y0 - y1 };
+        const int32_t qx[3] = { x2, x0, x1 };
+        const int32_t qy[3] = { y2, y0, y1 };
+
+        for (int i = 0; i < 3; i++) {
+            int64_t k = (int64_t) ex[i] * (py2 - qy[i]) + (int64_t) ey[i] * qx[i]
+                        - 8 * (int64_t) ey[i];
+            int64_t m = 16 * (int64_t) ey[i];
+            int64_t dk = 16 * (int64_t) ex[i];
+
+            if (!positive) { k = -k; m = -m; dk = -dk; }
+            /* covered where k - m * x >= 0 */
+            if (m > 0) {
+                limKind[i] = 1;
+                swFloorInit(&lim[i], k, m, dk);
+            } else if (m < 0) {
+                /* k + |m| x >= 0: x >= ceil(-k / |m|) = -floor(k / |m|) */
+                limKind[i] = -1;
+                swFloorInit(&lim[i], k, -m, dk);
+            } else {
+                limKind[i] = 0;
+                flatK[i] = k;
+                flatDk[i] = dk;
+            }
+        }
+    }
+    /* The colour at the row's first box pixel, a truncated division of a
+     * numerator that steps by the same amount each row. */
+    SWTruncStep colR, colG, colB;
+    {
+        int64_t ww0 = (int64_t) (x1 - x2) * (py2 - y2) - (int64_t) (y1 - y2) * (px - x2);
+        int64_t ww1 = (int64_t) (x2 - x0) * (py2 - y0) - (int64_t) (y2 - y0) * (px - x0);
+        int64_t ww2 = (int64_t) (x0 - x1) * (py2 - y1) - (int64_t) (y0 - y1) * (px - x1);
+        int64_t d0 = 16 * (int64_t) (x1 - x2), d1 = 16 * (int64_t) (x2 - x0);
+        int64_t d2 = 16 * (int64_t) (x0 - x1);
+
+        swTruncInit(&colR, ((int64_t) cr[0] * ww0 + (int64_t) cr[1] * ww1 + (int64_t) cr[2] * ww2) * 65536,
+                    ((int64_t) cr[0] * d0 + (int64_t) cr[1] * d1 + (int64_t) cr[2] * d2) * 65536, area);
+        swTruncInit(&colG, ((int64_t) cg[0] * ww0 + (int64_t) cg[1] * ww1 + (int64_t) cg[2] * ww2) * 65536,
+                    ((int64_t) cg[0] * d0 + (int64_t) cg[1] * d1 + (int64_t) cg[2] * d2) * 65536, area);
+        swTruncInit(&colB, ((int64_t) cb[0] * ww0 + (int64_t) cb[1] * ww1 + (int64_t) cb[2] * ww2) * 65536,
+                    ((int64_t) cb[0] * d0 + (int64_t) cb[1] * d1 + (int64_t) cb[2] * d2) * 65536, area);
+    }
 
     for (int32_t y = iy0; y < iy1; y++) {
-        int32_t py2 = (y << 4) + 8;
-        int32_t ww0 = (x1 - x2) * (py2 - y2) - (y1 - y2) * (px - x2);
-        int32_t ww1 = (x2 - x0) * (py2 - y0) - (y2 - y0) * (px - x0);
-        int32_t ww2 = (x0 - x1) * (py2 - y1) - (y0 - y1) * (px - x1);
-        int64_t rr = ((int64_t) cr[0] * ww0 + (int64_t) cr[1] * ww1 + (int64_t) cr[2] * ww2) * 65536 / area;
-        int64_t gg = ((int64_t) cg[0] * ww0 + (int64_t) cg[1] * ww1 + (int64_t) cg[2] * ww2) * 65536 / area;
-        int64_t bb = ((int64_t) cb[0] * ww0 + (int64_t) cb[1] * ww1 + (int64_t) cb[2] * ww2) * 65536 / area;
-        int32_t idx = y * t->w + ix0;
-        for (int32_t x = ix0; x < ix1; x++) {
-            int32_t pxx = (x << 4) + 8;
-            int32_t e0 = (x1 - x2) * (py2 - y2) - (y1 - y2) * (pxx - x2);
-            int32_t e1 = (x2 - x0) * (py2 - y0) - (y2 - y0) * (pxx - x0);
-            int32_t e2 = (x0 - x1) * (py2 - y1) - (y0 - y1) * (pxx - x1);
-            bool inside = positive ? (e0 >= 0 && e1 >= 0 && e2 >= 0) : (e0 <= 0 && e1 <= 0 && e2 <= 0);
-            if (inside) {
-                int32_t outR = (int32_t)(rr >> 16);
-                int32_t outG = (int32_t)(gg >> 16);
-                int32_t outB = (int32_t)(bb >> 16);
-                swBlendColor(r, t, idx, outR, outG, outB, alpha);
+        int32_t xs = ix0, xe = ix1;    /* covered: [xs, xe) */
+        bool none = false;
+
+        for (int i = 0; i < 3; i++) {
+            if (limKind[i] > 0) {
+                if (lim[i].q + 1 < xe) xe = (int32_t) (lim[i].q + 1);
+            } else if (limKind[i] < 0) {
+                if (-lim[i].q > xs) xs = (int32_t) -lim[i].q;
+            } else if (flatK[i] < 0) {
+                none = true;
             }
-            rr += crX;
-            gg += cgX;
-            bb += cbX;
-            idx++;
         }
-        (void) crBase; (void) cgBase; (void) cbBase;
-        (void) crY; (void) cgY; (void) cbY;
-        (void) w0; (void) w1; (void) w2;
+        if (!none && xs < xe) {
+            int32_t idx = y * t->w + xs;
+            int64_t rr = swTruncValue(&colR) + (int64_t) crX * (xs - ix0);
+            int64_t gg = swTruncValue(&colG) + (int64_t) cgX * (xs - ix0);
+            int64_t bb = swTruncValue(&colB) + (int64_t) cbX * (xs - ix0);
+
+            for (int32_t x = xs; x < xe; x++) {
+                swBlendColor(r, t, idx, (int32_t) (rr >> 16), (int32_t) (gg >> 16),
+                             (int32_t) (bb >> 16), alpha);
+                rr += crX;
+                gg += cgX;
+                bb += cbX;
+                idx++;
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            if (limKind[i] != 0) swFloorStep(&lim[i]);
+            else flatK[i] += flatDk[i];
+        }
+        swTruncStep(&colR);
+        swTruncStep(&colG);
+        swTruncStep(&colB);
     }
 }
 
