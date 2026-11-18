@@ -133,9 +133,9 @@ typedef struct {
 /* A room tile cache composes maximal runs of consecutive tiles from the
  * runner's draw order, each into its own room-space buffer. The tile cache
  * section below states the exactness rules. The budget, at 3 bytes a pixel,
- * holds every run of Snowdin town (1.6M px) and the ice entrance (1.2M); a
+ * holds every run of Snowdin town (1.6M px) and Undyne's bridge (3.2M); a
  * run left out is drawn tile by tile every frame, some 9 ms in the town. */
-#define SW_TILE_CACHE_MAX_PIXELS (2 * 1024 * 1024)
+#define SW_TILE_CACHE_MAX_PIXELS (7 * 512 * 1024)
 #define SW_TILE_CACHE_MAX_SPANS  16384
 #define SW_TILE_CACHE_MAX_INSIDE 256
 
