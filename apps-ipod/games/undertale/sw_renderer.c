@@ -2556,7 +2556,9 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
          * sample with shifts. */
         if (uInside && drawA == 255 && uStep >= 4096 &&
             (uStep & (uStep - 1)) == 0 &&
-            (ix1 - ix0) * (iy1 - iy0) >= SW_SPAN_MIN_AREA &&
+            (tex->spans != NULL ||
+             (ix1 - ix0) * (iy1 - iy0) >= SW_SPAN_MIN_AREA ||
+             texW * texH <= 65536) &&
             swTextureSpans((SWTexture*) tex)) {
             int32_t sh = 31 - __builtin_clz((uint32_t) uStep);
             int32_t w = ix1 - ix0;

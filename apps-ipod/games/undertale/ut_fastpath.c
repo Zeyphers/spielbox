@@ -2207,6 +2207,235 @@ static void glow_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath glow particle step (native)\n");
 }
 
+/* ---- scr_true_lavawaver ---------------------------------------------- */
+
+/* Hotland's lava surface: forty two-pixel rows of the sprite, each row
+ * shifted by a sine, drawn in a 4 x 8 grid, 640 draw_sprite_part calls a
+ * frame. The native script makes the same calls with the same arguments
+ * and float arithmetic, and leaves self.a as the script does:
+ *     b = argument0; c = argument1; a += 3;
+ *     for (i = 0; i < 40; i += 2) { a += 1; xx = x + sin(a / b) * c;
+ *       repeat 4 { yy = y + i; repeat 8 { draw_sprite_part(sprite_index,
+ *         image_index, 0, i, sprite_width, 2, xx, yy); yy += 40 }
+ *       xx += 100 } } */
+#define UT_LAVA_SCRIPT "gml_Script_scr_true_lavawaver"
+#define UT_LAVA_LENGTH 472u
+
+static int32_t s_lava_code = -1, s_lava_a;
+static int16_t s_lava_arg0, s_lava_arg1, s_lava_spr, s_lava_img, s_lava_sw;
+static BuiltinFunc s_lava_part;
+
+static bool lava_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue av, spr, img, sw;
+    GMLReal b, c, a, x, y, i, g, f, xx, yy;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    av = Instance_getSelfVar(self, s_lava_a);
+    if (!fp_is_number(av))
+        return false;
+    b = vap_get(ctx, self, s_lava_arg0, "argument0");
+    c = vap_get(ctx, self, s_lava_arg1, "argument1");
+    a = RValue_toReal(av) + (GMLReal) 3;
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    spr = VMBuiltins_getVariable(ctx, self, s_lava_spr, "sprite_index", -1);
+    img = VMBuiltins_getVariable(ctx, self, s_lava_img, "image_index", -1);
+    sw = VMBuiltins_getVariable(ctx, self, s_lava_sw, "sprite_width", -1);
+    for (i = 0; fp_cmp(i, 40) < 0; i = i + (GMLReal) 2)
+    {
+        a = a + (GMLReal) 1;
+        xx = x + GMLReal_sin(a / b) * c;
+        for (g = 0; fp_cmp(g, 4) < 0; g = g + (GMLReal) 1)
+        {
+            yy = y + i;
+            for (f = 0; fp_cmp(f, 8) < 0; f = f + (GMLReal) 1)
+            {
+                RValue args[8], r;
+
+                args[0] = spr;
+                args[1] = img;
+                args[2] = RValue_makeInt32(0);
+                args[3] = i == 0 ? RValue_makeInt32(0) : RValue_makeReal(i);
+                args[4] = sw;
+                args[5] = RValue_makeInt32(2);
+                args[6] = RValue_makeReal(xx);
+                args[7] = RValue_makeReal(yy);
+                r = s_lava_part(ctx, args, 8);
+                RValue_free(&r);
+                yy = yy + (GMLReal) 40;
+            }
+            xx = xx + (GMLReal) 100;
+        }
+    }
+    RValue_free(&spr);
+    RValue_free(&img);
+    RValue_free(&sw);
+    Instance_setSelfVar(self, s_lava_a, RValue_makeReal(a));
+    return true;
+}
+
+static void lava_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_LAVA_SCRIPT);
+
+    s_lava_code = -1;
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_LAVA_LENGTH)
+        return;
+    s_lava_part = VM_findBuiltin(ctx, "draw_sprite_part");
+    s_lava_a = vap_var(ctx, "a");
+    s_lava_arg0 = (int16_t) VMBuiltins_resolveBuiltinVarId("argument0");
+    s_lava_arg1 = (int16_t) VMBuiltins_resolveBuiltinVarId("argument1");
+    s_lava_spr = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_index");
+    s_lava_img = (int16_t) VMBuiltins_resolveBuiltinVarId("image_index");
+    s_lava_sw = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_width");
+    if (s_lava_part == NULL || s_lava_arg0 == BUILTIN_VAR_UNKNOWN ||
+        s_lava_arg1 == BUILTIN_VAR_UNKNOWN || s_lava_spr == BUILTIN_VAR_UNKNOWN ||
+        s_lava_img == BUILTIN_VAR_UNKNOWN || s_lava_sw == BUILTIN_VAR_UNKNOWN ||
+        s_wf_x == BUILTIN_VAR_UNKNOWN || s_wf_y == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_lava_code = code;
+    ut_log("UNDERTALE: fastpath lava waver (native)\n");
+}
+
+/* ---- ossafe_fill_rectangle, obj_true_antiwaver Draw ------------------- */
+
+/* The game's filled rectangle, used for boxes everywhere: the corners
+ * ordered, a pixel added on two console platforms, then draw_rectangle.
+ * The native script passes the same values through. obj_true_antiwaver
+ * shades Hotland's lava edges with eight such rectangles at falling alpha. */
+#define UT_OFR_SCRIPT "gml_Script_ossafe_fill_rectangle"
+#define UT_OFR_LENGTH 356u
+#define UT_ANTI_SCRIPT "gml_Object_obj_true_antiwaver_Draw_0"
+#define UT_ANTI_LENGTH 348u
+
+static int32_t s_ofr_code = -1, s_anti_code = -1;
+static int16_t s_ofr_arg[4], s_ofr_os;
+static BuiltinFunc s_ofr_rect, s_anti_alpha, s_anti_color;
+
+static void ofr_draw(VMContext *ctx, Instance *self, RValue x1, RValue y1,
+                     RValue x2, RValue y2)
+{
+    RValue args[5], r, tmp;
+    GMLReal os;
+
+    if (fp_cmp(RValue_toReal(x1), RValue_toReal(x2)) > 0)
+    {
+        tmp = x1; x1 = x2; x2 = tmp;
+    }
+    if (fp_cmp(RValue_toReal(y1), RValue_toReal(y2)) > 0)
+    {
+        tmp = y1; y1 = y2; y2 = tmp;
+    }
+    os = vap_get(ctx, self, s_ofr_os, "os_type");
+    if (fp_cmp(os, 14) == 0 || fp_cmp(os, 12) == 0)
+    {
+        x2 = RValue_makeReal(RValue_toReal(x2) + (GMLReal) 1);
+        y2 = RValue_makeReal(RValue_toReal(y2) + (GMLReal) 1);
+    }
+    args[0] = x1;
+    args[1] = y1;
+    args[2] = x2;
+    args[3] = y2;
+    args[4] = RValue_makeInt32(0);
+    r = vap_call(ctx, s_ofr_rect, args, 5);
+    RValue_free(&r);
+}
+
+static bool ofr_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue a[4];
+
+    *result = RValue_makeUndefined();
+    for (int i = 0; i < 4; i++)
+    {
+        a[i] = VMBuiltins_getVariable(ctx, self, s_ofr_arg[i], "argument", -1);
+        if (!fp_is_number(a[i]))
+        {
+            for (int j = 0; j <= i; j++)
+                RValue_free(&a[j]);
+            return false;
+        }
+    }
+    ofr_draw(ctx, self, a[0], a[1], a[2], a[3]);
+    return true;
+}
+
+static void anti_call1(VMContext *ctx, BuiltinFunc fn, RValue v)
+{
+    RValue r = vap_call(ctx, fn, &v, 1);
+
+    RValue_free(&r);
+}
+
+static bool anti_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue siner;
+    GMLReal sn, x, y, xs, i;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    siner = Instance_getSelfVar(self, s_wf_siner);
+    if (!fp_is_number(siner))
+        return false;
+    sn = RValue_toReal(siner) + (GMLReal) 1;
+    Instance_setSelfVar(self, s_wf_siner, RValue_makeReal(sn));
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
+    for (i = wf_counter(self, s_wf_i, true, 0); fp_cmp(i, 8) < 0;
+         i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
+    {
+        anti_call1(ctx, s_anti_alpha,
+                   RValue_makeReal((GMLReal_sin(sn / (GMLReal) 12) *
+                                    (GMLReal) 0.5 + (GMLReal) 0.5) *
+                                   ((GMLReal) 1 - i / (GMLReal) 8)));
+        anti_call1(ctx, s_anti_color, RValue_makeInt32(0));
+        ofr_draw(ctx, self, RValue_makeReal(x),
+                 RValue_makeReal((y + (GMLReal) 16) - i * (GMLReal) 5),
+                 RValue_makeReal(x + (GMLReal) 20 * xs),
+                 RValue_makeReal((y + (GMLReal) 20) - i * (GMLReal) 5));
+        anti_call1(ctx, s_anti_alpha, RValue_makeInt32(1));
+    }
+    return true;
+}
+
+static void ofr_init(VMContext *ctx)
+{
+    static const char *names[4] = { "argument0", "argument1", "argument2",
+                                    "argument3" };
+    int32_t code = fp_find_code(ctx, UT_OFR_SCRIPT);
+
+    s_ofr_code = s_anti_code = -1;
+    s_ofr_rect = VM_findBuiltin(ctx, "draw_rectangle");
+    s_anti_alpha = VM_findBuiltin(ctx, "draw_set_alpha");
+    s_anti_color = VM_findBuiltin(ctx, "draw_set_color");
+    s_ofr_os = (int16_t) VMBuiltins_resolveBuiltinVarId("os_type");
+    for (int i = 0; i < 4; i++)
+    {
+        s_ofr_arg[i] = (int16_t) VMBuiltins_resolveBuiltinVarId(names[i]);
+        if (s_ofr_arg[i] == BUILTIN_VAR_UNKNOWN)
+            return;
+    }
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_OFR_LENGTH ||
+        s_ofr_rect == NULL || s_ofr_os == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_ofr_code = code;
+    code = fp_find_code(ctx, UT_ANTI_SCRIPT);
+    if (code >= 0 && ctx->dataWin->code.entries[code].length == UT_ANTI_LENGTH &&
+        s_anti_alpha != NULL && s_anti_color != NULL &&
+        s_wf_x != BUILTIN_VAR_UNKNOWN && s_wf_y != BUILTIN_VAR_UNKNOWN &&
+        s_wf_xscale != BUILTIN_VAR_UNKNOWN)
+        s_anti_code = code;
+    ut_log("UNDERTALE: fastpath fill rectangle (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -2641,6 +2870,8 @@ void ut_fastpath_init(VMContext *ctx)
     div_init(ctx);
     wf_init(ctx);
     glow_init(ctx);
+    lava_init(ctx);
+    ofr_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -2745,6 +2976,12 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return fg_native(ctx, result);
     if (code_index >= 0 && code_index == s_glow_code)
         return glow_native(ctx, result);
+    if (code_index >= 0 && code_index == s_lava_code)
+        return lava_native(ctx, result);
+    if (code_index >= 0 && code_index == s_ofr_code)
+        return ofr_native(ctx, result);
+    if (code_index >= 0 && code_index == s_anti_code)
+        return anti_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
