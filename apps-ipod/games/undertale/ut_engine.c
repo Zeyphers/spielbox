@@ -669,6 +669,7 @@ static char *ut_strdup(const char *s)
 #define UT_MAX_SKIP     4       /* at least one frame in five is drawn */
 
 static bool s_bench_freeze_room;
+static int s_bench_held_frame;  /* the last frame a room change was held */
 
 /* Bench-only: create an object at a frame so one effect can be timed without
  * playing up to it. Coordinates default to the middle of the room. */
@@ -1184,6 +1185,7 @@ int ut_engine_run(const char *dir)
 
     /* One session's bench state must not reach the next game. */
     s_bench_freeze_room = false;
+    s_bench_held_frame = -2;
     s_spawn_count = 0;
     ut_apply_globals(runner);
 
@@ -1474,7 +1476,19 @@ int ut_engine_run(const char *dir)
                 }
             }
             if (s_bench_freeze_room && !jump)
+            {
+                /* Logged once per stretch of held frames. The room sweep
+                 * stops counting at a door: a player held on one starts a
+                 * new fade-out every frame. */
+                if (runner->pendingRoom >= 0)
+                {
+                    if (ut_frames != s_bench_held_frame + 1)
+                        ut_log("UNDERTALE: frame %d: room change held\n",
+                               ut_frames);
+                    s_bench_held_frame = ut_frames;
+                }
                 runner->pendingRoom = -1;
+            }
             room_change = jump || !s_bench_freeze_room;
             if (room_change)
             {
