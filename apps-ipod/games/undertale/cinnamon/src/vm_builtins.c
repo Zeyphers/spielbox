@@ -13126,10 +13126,22 @@ static TileLayerState* getOrCreateTileLayer(Runner* runner, int32_t depth) {
     return &runner->tileLayerMap[idx].value;
 }
 
+/* Visibility is not tile state: the runner skips a hidden layer's tiles as
+ * it draws, so showing or hiding one leaves the tile cache valid. A script
+ * that hides a layer every frame would otherwise have it re-checked every
+ * frame. */
+static TileLayerState* tileLayerForVisibility(Runner* runner, int32_t depth) {
+    uint32_t version = runner->tileStateVersion;
+    TileLayerState* layer = getOrCreateTileLayer(runner, depth);
+
+    runner->tileStateVersion = version;
+    return layer;
+}
+
 static RValue builtin_tile_layer_hide(MAYBE_UNUSED VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     int32_t depth = RValue_toInt32(args[0]);
-    TileLayerState* layer = getOrCreateTileLayer(runner, depth);
+    TileLayerState* layer = tileLayerForVisibility(runner, depth);
     layer->visible = false;
     return RValue_makeUndefined();
 }
@@ -13137,7 +13149,7 @@ static RValue builtin_tile_layer_hide(MAYBE_UNUSED VMContext* ctx, RValue* args,
 static RValue builtin_tile_layer_show(MAYBE_UNUSED VMContext* ctx, RValue* args, MAYBE_UNUSED int32_t argCount) {
     Runner* runner = ctx->runner;
     int32_t depth = RValue_toInt32(args[0]);
-    TileLayerState* layer = getOrCreateTileLayer(runner, depth);
+    TileLayerState* layer = tileLayerForVisibility(runner, depth);
     layer->visible = true;
     return RValue_makeUndefined();
 }

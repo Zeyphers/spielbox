@@ -4936,12 +4936,6 @@ static bool swTileCacheLayerShift(Runner* runner, const RoomTile* tile,
     return true;
 }
 
-static bool swTileCacheLayerUsable(Runner* runner, const RoomTile* tile) {
-    float ox, oy;
-
-    return swTileCacheLayerShift(runner, tile, &ox, &oy);
-}
-
 static bool swSameRoomTile(const RoomTile* a, const RoomTile* b) {
     return a->x == b->x && a->y == b->y &&
            a->useSpriteDefinition == b->useSpriteDefinition &&
@@ -5128,8 +5122,7 @@ static bool swTileCacheWalkMatches(SWRenderer* r, Runner* runner, Room* room,
                 (uint32_t) index >= room->tileCount)
                 return false;
             if (compareTiles &&
-                (!swSameRoomTile(&room->tiles[index], &c->tiles[k]) ||
-                 !swTileCacheLayerUsable(runner, &room->tiles[index])))
+                !swSameRoomTile(&room->tiles[index], &c->tiles[k]))
                 return false;
             k++;
             while (run < c->runCount &&
@@ -5171,7 +5164,8 @@ static bool swTileCacheInsideStillHidden(const SWTileCache* c,
 /* A run's tiles come in depth order, so a layer is looked up once for each
  * depth rather than once for each tile. */
 /* Every layer in the run visible and shifted alike, as one blit draws
- * them; the shift is (*ox, *oy). */
+ * them; the shift is (*ox, *oy). *mixed: the run's layers differ, in
+ * visibility or shift, so a run per depth would do. */
 static bool swTileCacheRunLayersUsable(Runner* runner, const SWTileCache* c,
                                        const SWTileCacheRun* run,
                                        float* ox, float* oy, bool* mixed) {
@@ -5186,7 +5180,12 @@ static bool swTileCacheRunLayersUsable(Runner* runner, const SWTileCache* c,
         float lx, ly;
 
         if (known && tile->tileDepth == depth) continue;
-        if (!swTileCacheLayerShift(runner, tile, &lx, &ly)) return false;
+        if (!swTileCacheLayerShift(runner, tile, &lx, &ly)) {
+            *mixed = run->tileCount > 0 &&
+                     c->tiles[run->firstTile].tileDepth !=
+                         c->tiles[run->firstTile + run->tileCount - 1].tileDepth;
+            return false;
+        }
         if (!known) {
             *ox = lx;
             *oy = ly;
@@ -5393,11 +5392,6 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         TexturePageItem* tpag;
         SWTexture* tex;
 
-        if (!swTileCacheLayerUsable(runner, tile)) {
-            swTileCacheReject(c, room,
-                              "cached tile layer is hidden or shifted");
-            return false;
-        }
         if (tile->alpha != 1.0f || tile->scaleX != 1.0f ||
             tile->scaleY != 1.0f ||
             (tile->color & 0x00FFFFFFu) != 0x00FFFFFFu) {
@@ -5862,6 +5856,18 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
         return false;
     }
     if (0 > c->nextTile || c->nextTile >= c->count) return false;
+    /* A hidden layer's run is skipped whole by the runner: carry on at the
+     * run this tile starts. */
+    if (tile != &room->tiles[c->indices[c->nextTile]]) {
+        for (int32_t q = c->nextRun; q < c->runCount; q++) {
+            if (c->runs[q].firstTile >= c->nextTile &&
+                tile == &room->tiles[c->indices[c->runs[q].firstTile]]) {
+                c->nextTile = c->runs[q].firstTile;
+                c->nextRun = q;
+                break;
+            }
+        }
+    }
     if (tile != &room->tiles[c->indices[c->nextTile]]) {
         swTileCacheReject(c, room, "tiles drawn out of the cached order");
         c->nextTile = c->count;
