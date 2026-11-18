@@ -44,8 +44,12 @@
 #define UT_QUEUE_TARGET     (UT_RATE * 300 / 1000)
 #define UT_IDLE_HOLD        1.0f    /* seconds of quiet before the output stops */
 #define UT_GAIN_ONE         65536
-#define UT_INSTANCE_BASE    0x40000000
-#define UT_STREAM_BASE      0x20000000
+/* Instance and stream ids reach the game as GML reals, which are floats
+ * here: above 2^24 they round, and a sound stopped by its id would be
+ * missed. Every id stays below that. */
+#define UT_STREAM_BASE      0x00080000
+#define UT_INSTANCE_BASE    0x00100000
+#define UT_INSTANCE_END     0x01000000
 
 /* libtremor returns 24-bit-ish fixed-point samples; 16-bit output is >>9. */
 #define UT_OGG_SHIFT        9
@@ -1105,6 +1109,13 @@ static struct ut_voice *voice_alloc(int32_t priority)
     return best;
 }
 
+static uint32_t next_instance_id(void)
+{
+    if (s_next_id >= UT_INSTANCE_END)
+        s_next_id = UT_INSTANCE_BASE + 1;
+    return s_next_id++;
+}
+
 static bool is_sound_index(int32_t value)
 {
     return value >= 0 && (uint32_t)value < s_audio->sound_count;
@@ -1191,7 +1202,7 @@ static int32_t play_sound(AudioSystem *base, int32_t sound_index,
     v->priority = priority;
     v->loop = loop;
     v->serial = ++s_serial;
-    v->id = s_next_id++;
+    v->id = next_instance_id();
     v->base_gain = snd ? (int32_t)(snd->volume * 65536.0f) : UT_GAIN_ONE;
     if (v->base_gain <= 0)
         v->base_gain = UT_GAIN_ONE;
@@ -1785,7 +1796,7 @@ void ut_audio_bench(const char *dir, const char *const *files,
         v->priority = 0;
         v->loop = true;
         v->serial = ++s_serial;
-        v->id = s_next_id++;
+        v->id = next_instance_id();
         v->base_gain = UT_GAIN_ONE;
         v->asset_pitch = 1.0f;
         v->user_pitch = pitches ? pitches[i] : 1.0f;

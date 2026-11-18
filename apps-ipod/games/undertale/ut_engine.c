@@ -975,7 +975,8 @@ static DataWin *ut_parse_data_win(const char *path)
 
 /* Sets GML globals from UNDERTALE_GLOBALS="name=value,..." before a step,
  * so a bench can trigger an encounter (global.encounter) or pick a battle
- * group (global.battlegroup) the way a scripted encounter does. */
+ * group (global.battlegroup) the way a scripted encounter does.
+ * "name[i]=value" sets one element of an existing array (global.flag). */
 static void ut_apply_globals(Runner *runner)
 {
     const char *spec = getenv("UNDERTALE_GLOBALS");
@@ -1002,6 +1003,27 @@ static void ut_apply_globals(Runner *runner)
         if (eq == NULL)
             continue;
         *eq++ = '\0';
+        {
+            char *br = strchr(tok, '[');
+
+            if (br != NULL)
+            {
+                int idx = atoi(br + 1);
+                RValue arr;
+                RValue *slot;
+
+                *br = '\0';
+                arr = Instance_getSelfVar(global,
+                                          VM_getOrAllocateVarID(gvm, tok));
+                if (arr.type != RVALUE_ARRAY || idx < 0)
+                    continue;
+                GMLArray_growTo(arr.array, idx + 1);
+                slot = GMLArray_slot(arr.array, idx);
+                if (slot != NULL)
+                    *slot = RValue_makeReal((GMLReal) atoi(eq));
+                continue;
+            }
+        }
         Instance_setSelfVar(global, VM_getOrAllocateVarID(gvm, tok),
                             RValue_makeReal((GMLReal) atoi(eq)));
     }
