@@ -90,20 +90,53 @@ double round(double x)
     return x < 0.0 ? ceil(x - 0.5) : floor(x + 0.5);
 }
 
+/* fdlibm's digit-by-digit square root: integer operations only, rounded to
+ * nearest like an FPU's (checked against every positive float). */
 float sqrtf(float x)
 {
-    float r;
-    int i;
+    union { float f; int32_t i; } v = { x };
+    int32_t ix = v.i, m, s, q, t;
+    uint32_t r;
 
-    if (x < 0.0f)
-        return 0.0f / 0.0f;
-    if (x == 0.0f)
+    if ((ix & 0x7fffffff) == 0)
         return 0.0f;
+    if (ix < 0)
+        return 0.0f / 0.0f;
+    if (ix >= 0x7f800000)
+        return x;
+    m = ix >> 23;
+    if (m == 0)
+    {
+        int32_t i;
 
-    r = x > 1.0f ? x : 1.0f;
-    for (i = 0; i < 24; i++)
-        r = 0.5f * (r + x / r);
-    return r;
+        for (i = 0; (ix & 0x00800000) == 0; i++)
+            ix <<= 1;
+        m -= i - 1;
+    }
+    m -= 127;
+    ix = (ix & 0x007fffff) | 0x00800000;
+    if (m & 1)
+        ix += ix;
+    m >>= 1;
+    ix += ix;
+    q = s = 0;
+    r = 0x01000000;
+    while (r != 0)
+    {
+        t = s + (int32_t) r;
+        if (t <= ix)
+        {
+            s = t + (int32_t) r;
+            ix -= t;
+            q += (int32_t) r;
+        }
+        ix += ix;
+        r >>= 1;
+    }
+    if (ix != 0)
+        q += q & 1;
+    v.i = (q >> 1) + 0x3f000000 + (m << 23);
+    return v.f;
 }
 
 double sqrt(double x)
