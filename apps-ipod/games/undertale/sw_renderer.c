@@ -309,6 +309,18 @@ static inline __attribute__((always_inline)) uint32_t swDiv255(uint32_t x) {
     return (x + 1u + (x >> 8)) >> 8;
 }
 
+/* Source over destination at alpha a (0-255), the three channels at once:
+ * spread to 0x07E0F81F, alpha rounded to 32 steps. Within one step of the
+ * exact /255 blend in every channel, at a third of the instructions. */
+static inline __attribute__((always_inline)) uint16_t swBlendFast(
+    uint16_t s, uint16_t d, uint32_t a) {
+    uint32_t s32 = ((uint32_t) s | ((uint32_t) s << 16)) & 0x07E0F81Fu;
+    uint32_t d32 = ((uint32_t) d | ((uint32_t) d << 16)) & 0x07E0F81Fu;
+    uint32_t r = (d32 + (((s32 - d32) * ((a + 4u) >> 3)) >> 5)) & 0x07E0F81Fu;
+
+    return (uint16_t) (r | (r >> 16));
+}
+
 static void swFillRGB565Row(uint16_t* dst, size_t count, uint16_t c)
 {
     uint8_t lo = (uint8_t) (c & 0xFFu);
@@ -2121,10 +2133,7 @@ blend:;
             }
             uint16_t d = dstRgb[dstIdx];
             uint32_t invA = 255u - a;
-            int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
-            int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
-            int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
-            dstRgb[dstIdx] = swPack(or_, og, ob);
+            dstRgb[dstIdx] = swBlendFast(s, d, a);
             if (dstAlpha) {
                 int32_t da = dstAlpha[dstIdx];
                 int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
@@ -2199,16 +2208,12 @@ static bool swTextureSpans(SWTexture* t)
     return true;
 }
 
-/* Blending at one alpha a, as a fade or a see-through overlay draws: each
- * channel's result for every source and destination value, so a pixel is
- * three lookups instead of three multiplies and divides, with the same
- * results. Worth building only for a large draw. */
+/* What a large draw at one alpha needs once: the target alpha after each
+ * value. */
 #define SW_CONST_BLEND_MIN_AREA 4096
 typedef struct {
     bool valid;
     uint8_t a;
-    uint8_t rb[32 * 32];        /* [s << 5 | d], red and blue */
-    uint8_t g[64 * 64];         /* [s << 6 | d] */
     uint8_t la[256];            /* destination alpha after */
 } SWConstBlend;
 
@@ -2223,12 +2228,6 @@ static const SWConstBlend* swConstBlend(uint32_t a) {
     b = &cache[next++ & 1];
     b->valid = true;
     b->a = (uint8_t) a;
-    for (uint32_t s = 0; s < 32; s++)
-        for (uint32_t d = 0; d < 32; d++)
-            b->rb[s << 5 | d] = (uint8_t) swDiv255(s * a + d * invA);
-    for (uint32_t s = 0; s < 64; s++)
-        for (uint32_t d = 0; d < 64; d++)
-            b->g[s << 6 | d] = (uint8_t) swDiv255(s * a + d * invA);
     for (uint32_t d = 0; d < 256; d++) {
         uint32_t oa = a + swDiv255(d * invA);
         b->la[d] = (uint8_t) (oa > 255 ? 255 : oa);
@@ -2238,9 +2237,7 @@ static const SWConstBlend* swConstBlend(uint32_t a) {
 
 static inline uint16_t swConstBlendPixel(const SWConstBlend* b, uint16_t s,
                                          uint16_t d) {
-    return (uint16_t) ((b->rb[(s >> 11) << 5 | d >> 11] << 11) |
-                       (b->g[((s >> 5) & 63) << 6 | ((d >> 5) & 63)] << 5) |
-                       b->rb[(s & 31) << 5 | (d & 31)]);
+    return swBlendFast(s, d, b->a);
 }
 
 /* One row a texel a pixel at one alpha. Its own function: inside the big
@@ -2251,6 +2248,9 @@ static inline uint16_t swConstBlendPixel(const SWConstBlend* b, uint16_t s,
 static inline __attribute__((always_inline)) void swConstBlendRowImpl(
     uint16_t* dst, uint8_t* dstA, const uint16_t* src, const uint8_t* mask,
     uint32_t bit, int32_t n, const SWConstBlend* b) {
+    /* Read once: a byte store through dstA could be b->a, so the compiler
+     * would otherwise reload it every pixel. */
+    const uint32_t a = b->a;
     int32_t k = 0;
 
     /* A mask byte that is all shown or all hidden is eight pixels with no
@@ -2258,7 +2258,7 @@ static inline __attribute__((always_inline)) void swConstBlendRowImpl(
     if (mask) {
         for (; k < n && (bit & 7); k++, bit++) {
             if (!(mask[bit >> 3] & (1u << (bit & 7)))) continue;
-            dst[k] = swConstBlendPixel(b, src[k], dst[k]);
+            dst[k] = swBlendFast(src[k], dst[k], a);
             if (dstA) dstA[k] = b->la[dstA[k]];
         }
         for (; k + 8 <= n; k += 8, bit += 8) {
@@ -2267,14 +2267,14 @@ static inline __attribute__((always_inline)) void swConstBlendRowImpl(
             if (m == 0) continue;
             for (int32_t j = 0; j < 8; j++) {
                 if (m != 0xFF && !(m & (1u << j))) continue;
-                dst[k + j] = swConstBlendPixel(b, src[k + j], dst[k + j]);
+                dst[k + j] = swBlendFast(src[k + j], dst[k + j], a);
                 if (dstA) dstA[k + j] = b->la[dstA[k + j]];
             }
         }
     }
     for (; k < n; k++, bit++) {
         if (mask && !(mask[bit >> 3] & (1u << (bit & 7)))) continue;
-        dst[k] = swConstBlendPixel(b, src[k], dst[k]);
+        dst[k] = swBlendFast(src[k], dst[k], a);
         if (dstA) dstA[k] = b->la[dstA[k]];
     }
 }
@@ -2303,20 +2303,6 @@ static void swConstBlendRow(uint16_t* dst, uint8_t* dstA, const uint16_t* src,
             dst, dstA, src, mask, bit, n, b);
 }
 
-/* swDiv255(s * a + d * (255 - a)) for each channel, red and blue together
- * in the two halves of one word: neither half reaches 2^16, so the two
- * never carry into each other and the result is the per-channel one. */
-static inline uint16_t swBlendExact(uint16_t s, uint16_t d, uint32_t a) {
-    uint32_t invA = 255u - a;
-    uint32_t x = ((uint32_t) (s >> 11) | ((uint32_t) (s & 31) << 16)) * a +
-                 ((uint32_t) (d >> 11) | ((uint32_t) (d & 31) << 16)) * invA;
-    uint32_t g = swDiv255(((uint32_t) (s >> 5) & 63) * a +
-                          ((uint32_t) (d >> 5) & 63) * invA);
-
-    x = (x + 0x00010001u + ((x >> 8) & 0x00FF00FFu)) >> 8;
-    return (uint16_t) (((x & 31) << 11) | (g << 5) | ((x >> 16) & 31));
-}
-
 /* One row of a texture with an alpha channel at the draw's alpha, as the
  * general loop below draws it; on its own for the registers, as above. The
  * common case, every sample inside the texture and no target alpha, gets a
@@ -2341,7 +2327,7 @@ static inline __attribute__((always_inline)) void swBlendRowAlphaImpl(
             if (dstA) dstA[k] = 255;
             continue;
         }
-        dst[k] = swBlendExact(srcRow[tx], dst[k], a);
+        dst[k] = swBlendFast(srcRow[tx], dst[k], a);
         if (dstA) {
             uint32_t oa = a + swDiv255(dstA[k] * (255u - a));
             dstA[k] = (uint8_t) (oa > 255 ? 255 : oa);
@@ -2566,10 +2552,7 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                         }
                         uint16_t d = *dst;
                         uint32_t invA = 255u - a;
-                        int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
-                        int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
-                        int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
-                        *dst = swPack(or_, og, ob);
+                        *dst = swBlendFast(s, d, a);
                         if (dstARow) {
                             int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (dstARow[k] * invA));
                             dstARow[k] = (uint8_t) (oa > 255 ? 255 : oa);
@@ -2599,10 +2582,7 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     }
                     uint16_t d = *dst;
                     uint32_t invA = 255u - a;
-                    int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
-                    int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
-                    int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
-                    *dst = swPack(or_, og, ob);
+                    *dst = swBlendFast(s, d, a);
                 }
                 v += vStep;
             }
@@ -2631,10 +2611,7 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     }
                     uint16_t d = *dst;
                     uint32_t invA = 255u - a;
-                    int32_t or_ = (int32_t) swDiv255((uint32_t) (((s >> 11) & 31) * a + ((d >> 11) & 31) * invA));
-                    int32_t og = (int32_t) swDiv255((uint32_t) (((s >> 5) & 63) * a + ((d >> 5) & 63) * invA));
-                    int32_t ob = (int32_t) swDiv255((uint32_t) ((s & 31) * a + (d & 31) * invA));
-                    *dst = swPack(or_, og, ob);
+                    *dst = swBlendFast(s, d, a);
                     int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (*dstA * invA));
                     *dstA = (uint8_t) (oa > 255 ? 255 : oa);
                 }
@@ -2868,17 +2845,8 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
             int32_t srcIdx = srcBase + tx;
             if (!mask || (mask[srcIdx >> 3] & (1u << (srcIdx & 7)))) {
                 uint16_t s = srcRow[tx];
-                int32_t sr = (s >> 11) & 31;
-                int32_t sg = (s >> 5) & 63;
-                int32_t sb = s & 31;
                 uint16_t d = dstRgb[dstIdx];
-                int32_t dr = (d >> 11) & 31;
-                int32_t dg = (d >> 5) & 63;
-                int32_t db = d & 31;
-                int32_t or_ = (int32_t) swDiv255((uint32_t) (sr * a + dr * invA));
-                int32_t og = (int32_t) swDiv255((uint32_t) (sg * a + dg * invA));
-                int32_t ob = (int32_t) swDiv255((uint32_t) (sb * a + db * invA));
-                dstRgb[dstIdx] = swPack(or_, og, ob);
+                dstRgb[dstIdx] = swBlendFast(s, d, a);
                 if (dstAlpha) {
                     int32_t da = dstAlpha[dstIdx];
                     int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
