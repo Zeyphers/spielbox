@@ -4533,6 +4533,41 @@ static inline void swTruncStep(SWTruncStep* s) {
     swFloorStep(&s->f);
 }
 
+/* The same steps in 32 bits, half the work on the player, for a triangle
+ * whose values fit, as they do for any on-screen size. With m > 0 a floor
+ * quotient is negative exactly when its numerator is, so a truncating step
+ * needs no numerator. */
+typedef struct {
+    int32_t q, r, dq, dr, m;
+} SWFloorStep32;
+
+#define SW_STEP32_LIMIT ((int64_t) 1 << 29)
+
+static bool swFloorTo32(const SWFloorStep* s, int32_t rows, SWFloorStep32* o) {
+    int64_t span = s->dq * (int64_t) rows;
+
+    if (s->m >= SW_STEP32_LIMIT || s->q >= SW_STEP32_LIMIT ||
+        -s->q >= SW_STEP32_LIMIT || span >= SW_STEP32_LIMIT ||
+        -span >= SW_STEP32_LIMIT)
+        return false;
+    o->q = (int32_t) s->q;
+    o->r = (int32_t) s->r;
+    o->dq = (int32_t) s->dq;
+    o->dr = (int32_t) s->dr;
+    o->m = (int32_t) s->m;
+    return true;
+}
+
+static inline void swFloorStep32(SWFloorStep32* s) {
+    s->q += s->dq;
+    s->r += s->dr;
+    if (s->r >= s->m) { s->r -= s->m; s->q++; }
+}
+
+static inline int32_t swTrunc32(const SWFloorStep32* s) {
+    return s->q + (s->q < 0 && s->r != 0 ? 1 : 0);
+}
+
 static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
                                    uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha) {
     SWTarget* t = swCurrentTarget(r);
@@ -4653,6 +4688,67 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
                     ((int64_t) cb[0] * d0 + (int64_t) cb[1] * d1 + (int64_t) cb[2] * d2) * 65536, area);
     }
 
+    {
+        SWFloorStep32 l32[3], c32[3];
+        int32_t fk32[3] = { 0, 0, 0 }, fd32[3] = { 0, 0, 0 };
+        int32_t rows = iy1 - iy0;
+        bool small = swFloorTo32(&colR.f, rows, &c32[0]) &&
+                     swFloorTo32(&colG.f, rows, &c32[1]) &&
+                     swFloorTo32(&colB.f, rows, &c32[2]);
+
+        for (int i = 0; small && i < 3; i++) {
+            if (limKind[i] != 0) {
+                small = swFloorTo32(&lim[i], rows, &l32[i]);
+            } else {
+                int64_t span = flatDk[i] * (int64_t) rows;
+
+                small = flatK[i] < SW_STEP32_LIMIT && -flatK[i] < SW_STEP32_LIMIT &&
+                        span < SW_STEP32_LIMIT && -span < SW_STEP32_LIMIT;
+                fk32[i] = (int32_t) flatK[i];
+                fd32[i] = (int32_t) flatDk[i];
+            }
+        }
+        if (small) {
+            for (int32_t y = iy0; y < iy1; y++) {
+                int32_t xs = ix0, xe = ix1;
+                bool none = false;
+
+                for (int i = 0; i < 3; i++) {
+                    if (limKind[i] > 0) {
+                        if (l32[i].q + 1 < xe) xe = l32[i].q + 1;
+                    } else if (limKind[i] < 0) {
+                        if (-l32[i].q > xs) xs = -l32[i].q;
+                    } else if (fk32[i] < 0) {
+                        none = true;
+                    }
+                }
+                if (!none && xs < xe) {
+                    int32_t idx = y * t->w + xs;
+                    /* The offset can pass 32 bits on a thin triangle; the
+                     * colour it lands on cannot. */
+                    int32_t rr = (int32_t) (swTrunc32(&c32[0]) + (int64_t) crX * (xs - ix0));
+                    int32_t gg = (int32_t) (swTrunc32(&c32[1]) + (int64_t) cgX * (xs - ix0));
+                    int32_t bb = (int32_t) (swTrunc32(&c32[2]) + (int64_t) cbX * (xs - ix0));
+
+                    for (int32_t x = xs; x < xe; x++) {
+                        swBlendColor(r, t, idx, rr >> 16, gg >> 16, bb >> 16, alpha);
+                        rr += crX;
+                        gg += cgX;
+                        bb += cbX;
+                        idx++;
+                    }
+                }
+                for (int i = 0; i < 3; i++) {
+                    if (limKind[i] != 0) swFloorStep32(&l32[i]);
+                    else fk32[i] += fd32[i];
+                }
+                swFloorStep32(&c32[0]);
+                swFloorStep32(&c32[1]);
+                swFloorStep32(&c32[2]);
+            }
+            return;
+        }
+    }
     for (int32_t y = iy0; y < iy1; y++) {
         int32_t xs = ix0, xe = ix1;    /* covered: [xs, xe) */
         bool none = false;
