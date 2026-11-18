@@ -2544,6 +2544,37 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     if (k0 >= w) break;
                     k1 = k1 <= 0 ? 0 : (k1 + uStep - 1) >> sh;
                     if (k1 > w) k1 = w;
+                    /* A texel a pixel: a stretch of solid texels is one
+                     * copy, and only the soft ones blend. */
+                    if (uStep == 65536) {
+                        int32_t base = uStart >> 16;
+                        int32_t k = k0;
+
+                        while (k < k1) {
+                            uint32_t a = alphaRow[base + k];
+
+                            if (a == 255) {
+                                int32_t e = k + 1;
+
+                                while (e < k1 && alphaRow[base + e] == 255) e++;
+                                memcpy(dstRow + k, srcRow + base + k,
+                                       (size_t) (e - k) * sizeof(uint16_t));
+                                if (dstARow) memset(dstARow + k, 255, (size_t) (e - k));
+                                k = e;
+                                continue;
+                            }
+                            if (a != 0) {
+                                dstRow[k] = swBlendFast(srcRow[base + k],
+                                                        dstRow[k], a);
+                                if (dstARow) {
+                                    int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (dstARow[k] * (255u - a)));
+                                    dstARow[k] = (uint8_t) (oa > 255 ? 255 : oa);
+                                }
+                            }
+                            k++;
+                        }
+                        continue;
+                    }
                     for (int32_t k = k0, u = uStart + k0 * uStep; k < k1;
                          k++, u += uStep) {
                         int32_t tx = u >> 16;
