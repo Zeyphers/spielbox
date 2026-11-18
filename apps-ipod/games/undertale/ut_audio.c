@@ -42,6 +42,7 @@
 /* The game thread keeps the queue this far ahead, after every frame and
  * during long operations (ut_audio_pump), so a long frame cannot drain it. */
 #define UT_QUEUE_TARGET     (UT_RATE * 300 / 1000)
+#define UT_IDLE_HOLD        1.0f    /* seconds of quiet before the output stops */
 #define UT_GAIN_ONE         65536
 #define UT_INSTANCE_BASE    0x40000000
 #define UT_STREAM_BASE      0x20000000
@@ -143,6 +144,7 @@ static bool s_output_started;
 
 
 static double s_frames_wanted;
+static float s_idle_time;         /* seconds since the last voice ended */
 static uint64_t s_frames_mixed;
 static uint64_t s_decoded_frames;
 static uint64_t s_decode_us;
@@ -1307,7 +1309,7 @@ void ut_audio_pump(void)
 {
     int queued;
 
-    if (s_all_paused || !s_output_started || !any_voice_active())
+    if (s_all_paused || !s_output_started)
         return;
 #ifdef SIMULATOR
     /* A capture records the mix timeline, not the output timeline. Top-up
@@ -1347,7 +1349,16 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
     if (s_all_paused)
         return;
 
-    if (!any_voice_active())
+    /* The queue is mixed ahead of what is heard, so when the last sound
+     * ends its tail is still in it; and stopping the output between two
+     * sounds is a click. The output runs on, topped up with silence, until
+     * the game has been quiet for UT_IDLE_HOLD. */
+    if (any_voice_active())
+        s_idle_time = 0.0f;
+    else
+        s_idle_time += delta_time;
+    if (!any_voice_active() &&
+        (!s_output_started || s_idle_time >= UT_IDLE_HOLD))
     {
         if (s_fill_frames > 0)
         {
@@ -1379,16 +1390,6 @@ static void ut_audio_update(AudioSystem *base, float delta_time)
         mix_queue(want);
     ut_audio_pump();
 
-    if (!any_voice_active())
-    {
-        if (s_fill_frames > 0)
-        {
-            queue_capture(s_fill, s_fill_frames);
-            s_fill_frames = 0;
-        }
-        output_stop();
-    }
-
     i = 0;
     for (int vi = 0; vi < UT_VOICES; vi++)
         i += s_voices[vi].active;
@@ -1409,8 +1410,6 @@ static void ut_audio_stop_sound(AudioSystem *base, int32_t value)
             (!is_sound_index(value) && s_voices[i].id == (uint32_t)value))
             voice_stop(&s_voices[i]);
     }
-    if (!any_voice_active())
-        output_stop();
 }
 
 static void ut_audio_stop_all(AudioSystem *base)
