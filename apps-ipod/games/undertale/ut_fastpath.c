@@ -2436,6 +2436,119 @@ static void ofr_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath fill rectangle (native)\n");
 }
 
+/* ---- obj_hotlandsign Draw -------------------------------------------- */
+
+/* The scrolling sign before Hotland: a box, the text strip, a 60 x 5 grid
+ * of LED dots (300 draw_sprite calls) and three green borders. Same calls,
+ * arguments and self-variable writes (i, g) as the compiled script. */
+#define UT_SIGN_SCRIPT "gml_Object_obj_hotlandsign_Draw_0"
+#define UT_SIGN_LENGTH 1064u
+
+static int32_t s_sign_code = -1;
+static int32_t s_sign_inactive, s_sign_xaround, s_sign_green, s_sign_g;
+static BuiltinFunc s_sign_part_ext, s_sign_roundrect;
+
+static void sign_border(VMContext *ctx, GMLReal x, GMLReal y, GMLReal green,
+                        int lit, int k)
+{
+    RValue args[5], r;
+
+    anti_call1(ctx, s_anti_color, RValue_makeInt32(32768));
+    if (fp_cmp(green, lit) == 0)
+        anti_call1(ctx, s_anti_color, RValue_makeInt32(65280));
+    args[0] = RValue_makeReal(x - (GMLReal) (10 + k));
+    args[1] = RValue_makeReal(y - (GMLReal) (10 + k));
+    args[2] = RValue_makeReal(x + (GMLReal) (490 + k));
+    args[3] = RValue_makeReal(y + (GMLReal) (50 + k));
+    args[4] = RValue_makeInt32(1);
+    /* The engine has no draw_roundrect, and the interpreter makes an
+     * unknown function a no-op. */
+    if (s_sign_roundrect == NULL)
+        return;
+    r = vap_call(ctx, s_sign_roundrect, args, 5);
+    RValue_free(&r);
+}
+
+static bool sign_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue inactive, xa, green;
+    GMLReal x, y, i, g;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    inactive = Instance_getSelfVar(self, s_sign_inactive);
+    xa = Instance_getSelfVar(self, s_sign_xaround);
+    green = Instance_getSelfVar(self, s_sign_green);
+    if (!fp_is_number(inactive) || !fp_is_number(xa) || !fp_is_number(green))
+        return false;
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+
+    anti_call1(ctx, s_anti_color, RValue_makeInt32(0));
+    ofr_draw(ctx, self, RValue_makeReal(x - (GMLReal) 12),
+             RValue_makeReal(y - (GMLReal) 12),
+             RValue_makeReal(x + (GMLReal) 493),
+             RValue_makeReal(y + (GMLReal) 52));
+    for (int pass = 0; pass < 2; pass++)
+    {
+        RValue args[12], r;
+
+        if (fp_cmp(RValue_toReal(inactive), pass) != 0)
+            continue;
+        args[0] = RValue_makeInt32(1963);
+        args[1] = VMBuiltins_getVariable(ctx, self, s_lava_img, "image_index",
+                                         -1);
+        args[2] = RValue_makeReal((GMLReal) 0 - RValue_toReal(xa));
+        args[3] = RValue_makeInt32(0);
+        args[4] = RValue_makeInt32(60);
+        args[5] = RValue_makeInt32(5);
+        args[6] = RValue_makeReal(x);
+        args[7] = RValue_makeReal(y);
+        args[8] = RValue_makeInt32(8);
+        args[9] = RValue_makeInt32(8);
+        args[10] = RValue_makeInt32(255);
+        args[11] = pass == 0 ? RValue_makeInt32(1)
+                             : RValue_makeReal((GMLReal) 0.5);
+        r = vap_call(ctx, s_sign_part_ext, args, 12);
+        RValue_free(&r);
+    }
+    for (i = wf_counter(self, s_wf_i, true, 0); fp_cmp(i, 60) < 0;
+         i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
+    {
+        g = wf_counter(self, s_sign_g, true, 0);
+        for (int n = 0; n < 5; n++)
+        {
+            wf_draw(ctx, 1964, 0, x + i * (GMLReal) 8, y + g * (GMLReal) 8);
+            g = wf_counter(self, s_sign_g, false, g + (GMLReal) 1);
+        }
+    }
+    sign_border(ctx, x, y, RValue_toReal(green), 1, 0);
+    sign_border(ctx, x, y, RValue_toReal(green), 3, 1);
+    sign_border(ctx, x, y, RValue_toReal(green), 5, 2);
+    return true;
+}
+
+static void sign_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_SIGN_SCRIPT);
+
+    s_sign_code = -1;
+    s_sign_part_ext = VM_findBuiltin(ctx, "draw_sprite_part_ext");
+    s_sign_roundrect = VM_findBuiltin(ctx, "draw_roundrect");
+    s_sign_inactive = vap_var(ctx, "inactive");
+    s_sign_xaround = vap_var(ctx, "xaround");
+    s_sign_green = vap_var(ctx, "greenbright");
+    s_sign_g = vap_var(ctx, "g");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_SIGN_LENGTH ||
+        s_sign_part_ext == NULL || s_wf_draw_sprite == NULL || s_ofr_code < 0 || s_anti_color == NULL ||
+        s_lava_img == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_sign_code = code;
+    ut_log("UNDERTALE: fastpath Hotland sign (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -2872,6 +2985,7 @@ void ut_fastpath_init(VMContext *ctx)
     glow_init(ctx);
     lava_init(ctx);
     ofr_init(ctx);
+    sign_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -2982,6 +3096,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return ofr_native(ctx, result);
     if (code_index >= 0 && code_index == s_anti_code)
         return anti_native(ctx, result);
+    if (code_index >= 0 && code_index == s_sign_code)
+        return sign_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
