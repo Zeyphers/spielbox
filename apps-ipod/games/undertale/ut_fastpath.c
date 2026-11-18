@@ -2117,6 +2117,96 @@ static bool fg_native(VMContext *ctx, RValue *result)
     return true;
 }
 
+/* ---- obj_glowparticle_1 Step ----------------------------------------- */
+
+/* Waterfall's glowing specks, a hundred to a room:
+ *     if (ap == 0) image_alpha += 0.25;
+ *     if (image_alpha > 0.6) ap = 1;
+ *     direction += random(6) - 3; speed += random(0.04) - 0.02;
+ *     image_alpha -= 0.01; if (image_alpha < 0.02) instance_destroy();
+ * The two random() calls go through the builtin, so the generator advances
+ * as it does in the script. */
+#define UT_GLOW_SCRIPT "gml_Object_obj_glowparticle_1_Step_0"
+#define UT_GLOW_LENGTH 268u
+
+static int32_t s_glow_code = -1, s_glow_ap;
+static int16_t s_glow_alpha, s_glow_dir, s_glow_speed;
+static BuiltinFunc s_glow_random, s_glow_destroy;
+
+static GMLReal glow_random(VMContext *ctx, RValue arg)
+{
+    RValue r = vap_call(ctx, s_glow_random, &arg, 1);
+    GMLReal v = RValue_toReal(r);
+
+    RValue_free(&r);
+    return v;
+}
+
+static bool glow_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue ap;
+    GMLReal alpha, v;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    ap = Instance_getSelfVar(self, s_glow_ap);
+    if (!fp_is_number(ap))
+        return false;
+    if (fp_cmp(RValue_toReal(ap), 0) == 0)
+        VMBuiltins_setVariable(
+            ctx, self, s_glow_alpha, "image_alpha",
+            RValue_makeReal(vap_get(ctx, self, s_glow_alpha, "image_alpha") +
+                            (GMLReal) 0.25),
+            -1);
+    if (fp_cmp(vap_get(ctx, self, s_glow_alpha, "image_alpha"),
+               (GMLReal) 0.6) > 0)
+        Instance_setSelfVar(self, s_glow_ap, RValue_makeInt32(1));
+    v = vap_get(ctx, self, s_glow_dir, "direction");
+    v = v + (glow_random(ctx, RValue_makeInt32(6)) - (GMLReal) 3);
+    VMBuiltins_setVariable(ctx, self, s_glow_dir, "direction",
+                           RValue_makeReal(v), -1);
+    v = vap_get(ctx, self, s_glow_speed, "speed");
+    v = v + (glow_random(ctx, RValue_makeReal((GMLReal) 0.04)) -
+             (GMLReal) 0.02);
+    VMBuiltins_setVariable(ctx, self, s_glow_speed, "speed",
+                           RValue_makeReal(v), -1);
+    alpha = vap_get(ctx, self, s_glow_alpha, "image_alpha") - (GMLReal) 0.01;
+    VMBuiltins_setVariable(ctx, self, s_glow_alpha, "image_alpha",
+                           RValue_makeReal(alpha), -1);
+    if (fp_cmp(vap_get(ctx, self, s_glow_alpha, "image_alpha"),
+               (GMLReal) 0.02) < 0)
+    {
+        RValue r = s_glow_destroy(ctx, NULL, 0);
+
+        RValue_free(&r);
+    }
+    return true;
+}
+
+static void glow_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_GLOW_SCRIPT);
+
+    s_glow_code = -1;
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_GLOW_LENGTH ||
+        ctx->dataWin->code.entries[code].argumentsCount != 0)
+        return;
+    s_glow_random = VM_findBuiltin(ctx, "random");
+    s_glow_destroy = VM_findBuiltin(ctx, "instance_destroy");
+    s_glow_ap = vap_var(ctx, "ap");
+    s_glow_alpha = (int16_t) VMBuiltins_resolveBuiltinVarId("image_alpha");
+    s_glow_dir = (int16_t) VMBuiltins_resolveBuiltinVarId("direction");
+    s_glow_speed = (int16_t) VMBuiltins_resolveBuiltinVarId("speed");
+    if (s_glow_random == NULL || s_glow_destroy == NULL ||
+        s_glow_alpha == BUILTIN_VAR_UNKNOWN ||
+        s_glow_dir == BUILTIN_VAR_UNKNOWN || s_glow_speed == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_glow_code = code;
+    ut_log("UNDERTALE: fastpath glow particle step (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -2550,6 +2640,7 @@ void ut_fastpath_init(VMContext *ctx)
     proj_init(ctx);
     div_init(ctx);
     wf_init(ctx);
+    glow_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -2622,7 +2713,8 @@ bool ut_fastpath_is_native_step(int32_t code_index)
 {
     return code_index >= 0 &&
            (code_index == s_bul_code || code_index == s_blt_code ||
-            code_index == s_fire_code || code_index == s_div_code);
+            code_index == s_fire_code || code_index == s_div_code ||
+            code_index == s_glow_code);
 }
 
 bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
@@ -2651,6 +2743,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return wf_native(ctx, 1, result);
     if (code_index >= 0 && code_index == s_fg_code)
         return fg_native(ctx, result);
+    if (code_index >= 0 && code_index == s_glow_code)
+        return glow_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
