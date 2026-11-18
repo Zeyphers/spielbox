@@ -153,6 +153,7 @@ typedef struct {
     uint16_t* rgb;
     SWTileSpan* spans;
     int32_t spanCount;
+    int32_t* rowStart;      /* each row's first span, h + 1 of them */
     int32_t originX, originY;
     int32_t w, h;
     bool built;
@@ -4789,6 +4790,8 @@ static void swTileCacheFreeBuffers(SWTileCache* c) {
         c->runs[i].rgb = nullptr;
         free(c->runs[i].spans);
         c->runs[i].spans = nullptr;
+        free(c->runs[i].rowStart);
+        c->runs[i].rowStart = nullptr;
         c->runs[i].spanCount = 0;
         c->runs[i].built = false;
     }
@@ -4813,6 +4816,8 @@ static size_t swTileCacheBufferBytes(const SWTileCache* c) {
             bytes += (size_t) c->runs[i].w * (size_t) c->runs[i].h *
                      sizeof(uint16_t);
         bytes += (size_t) c->runs[i].spanCount * sizeof(SWTileSpan);
+        if (c->runs[i].rowStart != nullptr)
+            bytes += (size_t) (c->runs[i].h + 1) * sizeof(int32_t);
     }
     return bytes;
 }
@@ -5575,6 +5580,16 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
     run->rgb = rgb;
     run->spans = spans;
     run->spanCount = spanCount;
+    /* Without the index the blit walks every span, which is only slower. */
+    run->rowStart = (int32_t*) malloc((size_t) (h + 1) * sizeof(int32_t));
+    if (run->rowStart != nullptr) {
+        int32_t i = 0;
+
+        for (int32_t y = 0; y <= h; y++) {
+            while (i < spanCount && spans[i].y < y) i++;
+            run->rowStart[y] = i;
+        }
+    }
     run->originX = minX;
     run->originY = minY;
     run->w = w;
@@ -5691,6 +5706,39 @@ static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
         offX = r->axisFastX;
         offY = r->axisFastY;
     }
+    /* Only the rows and spans in view: the rest of a wide room costs
+     * nothing. Spans are in row order, and left to right within a row. */
+    if (run->rowStart != nullptr) {
+        int32_t y0 = r->clipY0 - run->originY - offY;
+        int32_t y1 = r->clipY1 - run->originY - offY;
+        int32_t xMin = r->clipX0 - run->originX - offX;
+        int32_t xMax = r->clipX1 - run->originX - offX;
+
+        if (y0 < 0) y0 = 0;
+        if (y1 > run->h) y1 = run->h;
+        for (int32_t y = y0; y < y1; y++) {
+            int32_t i = run->rowStart[y], end = run->rowStart[y + 1];
+            int32_t dy = y + run->originY + offY;
+
+            for (; i < end; i++) {
+                const SWTileSpan* span = &run->spans[i];
+                int32_t sx0 = span->x0 < xMin ? xMin : span->x0;
+                int32_t sx1 = span->x1 > xMax ? xMax : span->x1;
+
+                if (span->x0 >= xMax) break;
+                if (sx1 <= sx0) continue;
+                memcpy(t->rgb + (size_t) dy * (size_t) t->w +
+                           (size_t) (sx0 + run->originX + offX),
+                       run->rgb + (size_t) y * (size_t) run->w + (size_t) sx0,
+                       (size_t) (sx1 - sx0) * sizeof(uint16_t));
+                if (t->alpha != nullptr)
+                    memset(t->alpha + (size_t) dy * (size_t) t->w +
+                               (size_t) (sx0 + run->originX + offX),
+                           255, (size_t) (sx1 - sx0));
+            }
+        }
+        return;
+    }
     for (int32_t i = 0; run->spanCount > i; i++) {
         const SWTileSpan* span = &run->spans[i];
         int32_t dy = span->y + run->originY + offY;
@@ -5698,7 +5746,8 @@ static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
         int32_t x1 = span->x1 + run->originX + offX;
         int32_t srcX;
 
-        if (dy < r->clipY0 || dy >= r->clipY1) continue;
+        if (dy < r->clipY0) continue;
+        if (dy >= r->clipY1) break;
         if (dx < r->clipX0) dx = r->clipX0;
         if (x1 > r->clipX1) x1 = r->clipX1;
         if (x1 <= dx) continue;
