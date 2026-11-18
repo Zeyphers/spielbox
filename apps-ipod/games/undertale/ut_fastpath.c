@@ -1193,6 +1193,35 @@ static bool snow_player_near(GMLReal x0, GMLReal y0, GMLReal x1, GMLReal y1)
     return false;
 }
 
+/* draw_circle(x, y, 2.8, 0) as the builtin would make it: the renderer's
+ * fillFan with the same float centre, radius, segments, colour and alpha,
+ * when its circle table is ready for those segments; else the builtin. */
+static RValue snow_draw_circle(VMContext *ctx, RValue *args)
+{
+    Renderer *rd = ctx->runner->renderer;
+    int32_t seg;
+    float x, y;
+
+    if (rd == NULL || rd->vtable->fillFan == NULL)
+        return s_b_draw_circle(ctx, args, 4);
+    seg = Renderer_normalizeCirclePrecision(rd->circlePrecision);
+    if (seg < 4)
+        seg = 4;
+    if (rd->circleTrigSegments != seg)
+        return s_b_draw_circle(ctx, args, 4);
+    x = (float) RValue_toReal(args[0]);
+    y = (float) RValue_toReal(args[1]);
+    if (ctx->runner->applyOffsetForPrimitives)
+    {
+        x += 1.0f;
+        y += 1.0f;
+    }
+    rd->vtable->fillFan(rd, x, y, (float) RValue_toReal(args[2]),
+                        (float) RValue_toReal(args[2]), seg, rd->drawColor,
+                        rd->drawAlpha);
+    return RValue_makeUndefined();
+}
+
 /* The VM's Add, Sub and Div of two numbers, and its Cmp as -1, 0 or 1. */
 static RValue snow_add(RValue a, RValue b)
 {
@@ -1345,7 +1374,7 @@ static bool snow_native(VMContext *ctx, RValue *result)
                 args[1] = GMLArray_get(snowy.array, i);
                 args[2] = RValue_makeReal(2.8);
                 args[3] = RValue_makeInt32(0);
-                r = s_b_draw_circle(ctx, args, 4);
+                r = snow_draw_circle(ctx, args);
                 RValue_free(&r);
             }
             x = GMLArray_get(snowx.array, i);

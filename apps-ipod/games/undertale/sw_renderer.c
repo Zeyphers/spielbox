@@ -225,6 +225,8 @@ typedef struct SWRenderer {
     Matrix4f drawTransform;
     struct SWFanCacheEntry* fanCache;   /* see swFillFan; NULL until used */
     uint32_t fanVictim;
+    uint32_t fanAlphaBits;              /* swAlphaByte(alpha) of these bits */
+    uint8_t fanAlpha;                   /* (zero: 0.0f gives 0) */
     uint32_t* fanRec;                   /* recording a fan's writes, or NULL */
     int32_t fanRecN;
     bool wvpValid;
@@ -4119,10 +4121,19 @@ static bool swCirclesOffClip(Renderer* renderer, float x0, float y0, float x1, f
     return swFanOutside(sw, px, py, cx, cy, (x1 - x0) * 0.5f + r, (y1 - y0) * 0.5f + r);
 }
 
+/* Whether two transforms hold the same bits, word by word. */
+static bool swSameTransform(const Matrix4f* a, const Matrix4f* b) {
+    const uint32_t* p = (const uint32_t*) a->m;
+    const uint32_t* q = (const uint32_t*) b->m;
+
+    for (int32_t i = 0; i < 16; i++)
+        if (p[i] != q[i]) return false;
+    return true;
+}
+
 static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry,
                       int32_t n, uint32_t color, float alpha) {
     SWRenderer* r = swRenderer(renderer);
-    uint8_t a = swAlphaByte(alpha);
     struct SWFanCacheEntry* e = NULL;
     struct SWFanCacheEntry* hit = NULL;
     struct SWFanShape* f = NULL;
@@ -4130,6 +4141,15 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
     const SWFillCorner* rim = rimBuf;
     uint32_t key[5];
 
+    uint32_t abits;
+    uint8_t a;
+
+    memcpy(&abits, &alpha, 4);
+    if (abits != r->fanAlphaBits) {
+        r->fanAlphaBits = abits;
+        r->fanAlpha = swAlphaByte(alpha);
+    }
+    a = r->fanAlpha;
     if (a == 0) return;
     memcpy(&key[0], &cx, 4);
     memcpy(&key[1], &cy, 4);
@@ -4150,7 +4170,7 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
 
             for (int32_t w = 0; w < SW_FAN_CACHE_WAYS; w++) {
                 if (memcmp(set[w].key, key, sizeof(key)) == 0) {
-                    if (memcmp(&set[w].transform, &r->drawTransform, sizeof(Matrix4f)) == 0) {
+                    if (swSameTransform(&set[w].transform, &r->drawTransform)) {
                         hit = &set[w];
                         break;
                     }
