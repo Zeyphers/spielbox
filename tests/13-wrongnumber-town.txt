@@ -1,0 +1,10 @@
+# After the Wrong Number Song: the route that once crashed the player with
+# the song stuck on. The call plays on the dock, then the run jumps to
+# town2 and town and back, loading the town's tile cache twice with the
+# town music on.
+room room_tundra_dock
+globals plot=67,flag[5]=20
+frames 1500
+keys 10:MENU:20,10:LEFT:20,60:SELECT:3,80:SELECT:3,100:SELECT:3,120:SELECT:3,140:SELECT:3,160:SELECT:3,180:SELECT:3,200:SELECT:3,220:SELECT:3,240:SELECT:3,260:SELECT:3,280:SELECT:3,300:SELECT:3,320:SELECT:3,340:SELECT:3,360:SELECT:3,380:SELECT:3,400:SELECT:3,420:SELECT:3,440:SELECT:3,460:SELECT:3,480:SELECT:3,500:SELECT:3,520:SELECT:3,540:SELECT:3,560:SELECT:3,580:SELECT:3,600:SELECT:3,620:SELECT:3,640:SELECT:3,660:SELECT:3,680:SELECT:3,700:SELECT:3,720:SELECT:3,740:SELECT:3,760:SELECT:3
+room_at 850:room_tundra_town2,950:room_tundra_town,1200:room_tundra_town2,1300:room_tundra_town
+shots 400,1000,1450

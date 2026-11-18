@@ -68,6 +68,7 @@ static char s_globals[128];
 static char s_spawn[256];
 static char s_stats[16];
 static char s_allow_rooms[8];
+static char s_room_at[128];
 static char s_out[UT_TEST_NAME];
 
 struct ut_test_key
@@ -228,6 +229,7 @@ static void ut_test_defaults(void)
     s_spawn[0] = '\0';
     s_stats[0] = '\0';
     s_allow_rooms[0] = '\0';
+    s_room_at[0] = '\0';
     s_out[0] = '\0';
     s_key_count = 0;
     s_shot_count = 0;
@@ -264,6 +266,8 @@ static void ut_test_parse(void)
                 ut_test_copy(s_stats, sizeof(s_stats), value);
             else if (!strcmp(line, "allow_rooms"))
                 ut_test_copy(s_allow_rooms, sizeof(s_allow_rooms), value);
+            else if (!strcmp(line, "room_at"))
+                ut_test_copy(s_room_at, sizeof(s_room_at), value);
             else if (!strcmp(line, "out"))
                 ut_test_copy(s_out, sizeof(s_out), value);
             else if (!strcmp(line, "frames"))
@@ -405,6 +409,8 @@ const char *ut_devtest_setting(const char *name)
         return s_stats[0] ? s_stats : NULL;
     if (!strcmp(name, "UNDERTALE_ALLOW_ROOMS"))
         return s_allow_rooms[0] ? s_allow_rooms : NULL;
+    if (!strcmp(name, "UNDERTALE_ROOM_AT"))
+        return s_room_at[0] ? s_room_at : NULL;
     return NULL;
 }
 

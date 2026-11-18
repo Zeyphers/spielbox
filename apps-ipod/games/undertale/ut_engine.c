@@ -1226,6 +1226,7 @@ int ut_engine_run(const char *dir)
     {
         const char *at = getenv("UNDERTALE_ROOM_AT");
 
+        s_room_at_count = 0;    /* a batch runs the engine once a script */
         if (at && *at)
         {
             char *copy = strdup(at);
