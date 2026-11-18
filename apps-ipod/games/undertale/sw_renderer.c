@@ -2360,6 +2360,42 @@ static __attribute__((noinline)) void swBlendRowAlpha(
                         drawA);
 }
 
+/* n texels to n pixels, alpha per texel: a stretch of solid texels is one
+ * copy, and only the soft ones blend. */
+static __attribute__((noinline)) void swCopyAlphaRow(
+    uint16_t* dst, uint8_t* dstA, const uint16_t* src, const uint8_t* alpha,
+    int32_t n) {
+    int32_t k = 0;
+
+    while (k < n) {
+        uint32_t a = alpha[k];
+
+        if (a == 255) {
+            int32_t e = k + 1;
+
+            while (e < n && alpha[e] == 255) e++;
+            if (e - k >= 16) {
+                memcpy(dst + k, src + k, (size_t) (e - k) * sizeof(uint16_t));
+                if (dstA) memset(dstA + k, 255, (size_t) (e - k));
+            } else {
+                for (int32_t j = k; j < e; j++) dst[j] = src[j];
+                if (dstA)
+                    for (int32_t j = k; j < e; j++) dstA[j] = 255;
+            }
+            k = e;
+            continue;
+        }
+        if (a != 0) {
+            dst[k] = swBlendFast(src[k], dst[k], a);
+            if (dstA) {
+                uint32_t oa = a + swDiv255(dstA[k] * (255u - a));
+                dstA[k] = (uint8_t) (oa > 255 ? 255 : oa);
+            }
+        }
+        k++;
+    }
+}
+
 static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                        int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
                                        int32_t uStart, int32_t uStep, int32_t v, int32_t vStep,
@@ -2547,32 +2583,10 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     /* A texel a pixel: a stretch of solid texels is one
                      * copy, and only the soft ones blend. */
                     if (uStep == 65536) {
-                        int32_t base = uStart >> 16;
-                        int32_t k = k0;
+                        int32_t base = (uStart >> 16) + k0;
 
-                        while (k < k1) {
-                            uint32_t a = alphaRow[base + k];
-
-                            if (a == 255) {
-                                int32_t e = k + 1;
-
-                                while (e < k1 && alphaRow[base + e] == 255) e++;
-                                memcpy(dstRow + k, srcRow + base + k,
-                                       (size_t) (e - k) * sizeof(uint16_t));
-                                if (dstARow) memset(dstARow + k, 255, (size_t) (e - k));
-                                k = e;
-                                continue;
-                            }
-                            if (a != 0) {
-                                dstRow[k] = swBlendFast(srcRow[base + k],
-                                                        dstRow[k], a);
-                                if (dstARow) {
-                                    int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (dstARow[k] * (255u - a)));
-                                    dstARow[k] = (uint8_t) (oa > 255 ? 255 : oa);
-                                }
-                            }
-                            k++;
-                        }
+                        swCopyAlphaRow(dstRow + k0, dstARow ? dstARow + k0 : NULL,
+                                       srcRow + base, alphaRow + base, k1 - k0);
                         continue;
                     }
                     for (int32_t k = k0, u = uStart + k0 * uStep; k < k1;
