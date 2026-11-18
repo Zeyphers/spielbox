@@ -2246,15 +2246,61 @@ static inline uint16_t swConstBlendPixel(const SWConstBlend* b, uint16_t s,
 /* One row a texel a pixel at one alpha. Its own function: inside the big
  * blit below the loop runs out of registers and takes twice the
  * instructions. mask and its bit index are those of src[0]; maskless
- * textures pass NULL. */
-static __attribute__((noinline)) void swConstBlendRow(
+ * textures pass NULL. Each mix of mask and target alpha has its own copy,
+ * the checks compiled out. */
+static inline __attribute__((always_inline)) void swConstBlendRowImpl(
     uint16_t* dst, uint8_t* dstA, const uint16_t* src, const uint8_t* mask,
     uint32_t bit, int32_t n, const SWConstBlend* b) {
-    for (int32_t k = 0; k < n; k++, bit++) {
+    int32_t k = 0;
+
+    /* A mask byte that is all shown or all hidden is eight pixels with no
+     * bit tests. */
+    if (mask) {
+        for (; k < n && (bit & 7); k++, bit++) {
+            if (!(mask[bit >> 3] & (1u << (bit & 7)))) continue;
+            dst[k] = swConstBlendPixel(b, src[k], dst[k]);
+            if (dstA) dstA[k] = b->la[dstA[k]];
+        }
+        for (; k + 8 <= n; k += 8, bit += 8) {
+            uint32_t m = mask[bit >> 3];
+
+            if (m == 0) continue;
+            for (int32_t j = 0; j < 8; j++) {
+                if (m != 0xFF && !(m & (1u << j))) continue;
+                dst[k + j] = swConstBlendPixel(b, src[k + j], dst[k + j]);
+                if (dstA) dstA[k + j] = b->la[dstA[k + j]];
+            }
+        }
+    }
+    for (; k < n; k++, bit++) {
         if (mask && !(mask[bit >> 3] & (1u << (bit & 7)))) continue;
         dst[k] = swConstBlendPixel(b, src[k], dst[k]);
         if (dstA) dstA[k] = b->la[dstA[k]];
     }
+}
+
+#define SW_CONST_BLEND_ROW(name, M, A)                                      \
+    static __attribute__((noinline)) void name(                             \
+        uint16_t* dst, uint8_t* dstA, const uint16_t* src,                  \
+        const uint8_t* mask, uint32_t bit, int32_t n,                       \
+        const SWConstBlend* b) {                                            \
+        (void) dstA; (void) mask;                                           \
+        swConstBlendRowImpl(dst, A, src, M, bit, n, b);                     \
+    }
+SW_CONST_BLEND_ROW(swConstBlendRowPlain, NULL, NULL)
+SW_CONST_BLEND_ROW(swConstBlendRowMask, mask, NULL)
+SW_CONST_BLEND_ROW(swConstBlendRowAlphaOnly, NULL, dstA)
+SW_CONST_BLEND_ROW(swConstBlendRowMaskAlpha, mask, dstA)
+
+static void swConstBlendRow(uint16_t* dst, uint8_t* dstA, const uint16_t* src,
+                            const uint8_t* mask, uint32_t bit, int32_t n,
+                            const SWConstBlend* b) {
+    if (mask)
+        (dstA ? swConstBlendRowMaskAlpha : swConstBlendRowMask)(
+            dst, dstA, src, mask, bit, n, b);
+    else
+        (dstA ? swConstBlendRowAlphaOnly : swConstBlendRowPlain)(
+            dst, dstA, src, mask, bit, n, b);
 }
 
 /* swDiv255(s * a + d * (255 - a)) for each channel, red and blue together
