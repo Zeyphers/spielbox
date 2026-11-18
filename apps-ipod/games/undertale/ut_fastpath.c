@@ -1778,6 +1778,131 @@ static void proj_init(VMContext *ctx)
         ut_log("UNDERTALE: fastpath projectile steps (native)\n");
 }
 
+/* ---- obj_waterdivot_test Step ---------------------------------------- */
+
+/* The ripples on Snowdin's and Waterfall's water, dozens to a room:
+ *     x += sin(siner / 6) * sinerfactor; siner += 1;
+ *     if (x > room_width) { x = -10; if (room == 68) x = 2300; }
+ * and in room 82 (room_water1) a turn upward at three points and a reset at
+ * the top, with the same reads, float arithmetic and epsilon compares as
+ * the compiled script. */
+#define UT_DIV_SCRIPT "gml_Object_obj_waterdivot_test_Step_0"
+#define UT_DIV_SCRIPT_LENGTH 600u
+#define UT_DIV_STEER_ROOM 82
+#define UT_DIV_WRAP_ROOM 68
+
+static int32_t s_div_code = -1;
+static int32_t s_div_siner, s_div_sinerfactor;
+static int32_t s_div_moved;
+static int16_t s_div_x, s_div_room, s_div_room_width;
+static int16_t s_div_y, s_div_hspeed, s_div_vspeed, s_div_ystart;
+
+/* The interpreter's numeric Cmp: equal within GML_MATH_EPSILON. */
+static int fp_cmp(GMLReal a, GMLReal b)
+{
+    GMLReal diff = a - b;
+
+    if (GMLReal_fabs(diff) <= GML_MATH_EPSILON)
+        return 0;
+    return diff < 0 ? -1 : 1;
+}
+
+static bool div_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue siner, factor;
+    GMLReal room, x;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    room = vap_get(ctx, self, s_div_room, "room");
+    siner = Instance_getSelfVar(self, s_div_siner);
+    factor = Instance_getSelfVar(self, s_div_sinerfactor);
+    if (!fp_is_number(siner) || !fp_is_number(factor))
+        return false;
+
+    x = vap_get(ctx, self, s_div_x, "x") +
+        GMLReal_sin(RValue_toReal(siner) / (GMLReal) 6) * RValue_toReal(factor);
+    VMBuiltins_setVariable(ctx, self, s_div_x, "x", RValue_makeReal(x), -1);
+    Instance_setSelfVar(self, s_div_siner,
+                        RValue_makeReal(RValue_toReal(siner) + (GMLReal) 1));
+    if (fp_cmp(vap_get(ctx, self, s_div_x, "x"),
+               vap_get(ctx, self, s_div_room_width, "room_width")) > 0)
+    {
+        VMBuiltins_setVariable(ctx, self, s_div_x, "x", RValue_makeInt32(-10),
+                               -1);
+        if (fp_cmp(room, (GMLReal) UT_DIV_WRAP_ROOM) == 0)
+            VMBuiltins_setVariable(ctx, self, s_div_x, "x",
+                                   RValue_makeInt32(2300), -1);
+    }
+    if (fp_cmp(room, (GMLReal) UT_DIV_STEER_ROOM) == 0)
+    {
+        static const int16_t turn_y[3] = { 50, 70, 90 };
+        static const int16_t turn_x[3] = { 460, 480, 500 };
+
+        for (int i = 0; i < 3; i++)
+        {
+            if (fp_cmp(vap_get(ctx, self, s_div_y, "y"), turn_y[i]) <= 0 &&
+                fp_cmp(vap_get(ctx, self, s_div_x, "x"), turn_x[i]) >= 0 &&
+                fp_cmp(RValue_toReal(Instance_getSelfVar(self, s_div_moved)),
+                       0) == 0)
+            {
+                VMBuiltins_setVariable(
+                    ctx, self, s_div_vspeed, "vspeed",
+                    RValue_makeReal(-vap_get(ctx, self, s_div_hspeed, "hspeed")),
+                    -1);
+                VMBuiltins_setVariable(ctx, self, s_div_hspeed, "hspeed",
+                                       RValue_makeInt32(0), -1);
+                Instance_setSelfVar(self, s_div_moved, RValue_makeInt32(1));
+            }
+        }
+        if (fp_cmp(vap_get(ctx, self, s_div_y, "y"), -15) <= 0)
+        {
+            Instance_setSelfVar(self, s_div_moved, RValue_makeInt32(0));
+            VMBuiltins_setVariable(ctx, self, s_div_x, "x",
+                                   RValue_makeInt32(-10), -1);
+            VMBuiltins_setVariable(ctx, self, s_div_hspeed, "hspeed",
+                                   RValue_makeReal((GMLReal) 1.5), -1);
+            VMBuiltins_setVariable(
+                ctx, self, s_div_y, "y",
+                RValue_makeReal(vap_get(ctx, self, s_div_ystart, "ystart")), -1);
+            VMBuiltins_setVariable(ctx, self, s_div_vspeed, "vspeed",
+                                   RValue_makeInt32(0), -1);
+        }
+    }
+    return true;
+}
+
+static void div_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_DIV_SCRIPT);
+
+    s_div_code = -1;
+    if (code < 0 ||
+        ctx->dataWin->code.entries[code].length != UT_DIV_SCRIPT_LENGTH ||
+        ctx->dataWin->code.entries[code].argumentsCount != 0)
+        return;
+    s_div_siner = vap_var(ctx, "siner");
+    s_div_sinerfactor = vap_var(ctx, "sinerfactor");
+    s_div_x = (int16_t) VMBuiltins_resolveBuiltinVarId("x");
+    s_div_room = (int16_t) VMBuiltins_resolveBuiltinVarId("room");
+    s_div_room_width = (int16_t) VMBuiltins_resolveBuiltinVarId("room_width");
+    s_div_moved = vap_var(ctx, "moved");
+    s_div_y = (int16_t) VMBuiltins_resolveBuiltinVarId("y");
+    s_div_hspeed = (int16_t) VMBuiltins_resolveBuiltinVarId("hspeed");
+    s_div_vspeed = (int16_t) VMBuiltins_resolveBuiltinVarId("vspeed");
+    s_div_ystart = (int16_t) VMBuiltins_resolveBuiltinVarId("ystart");
+    if (s_div_x == BUILTIN_VAR_UNKNOWN || s_div_room == BUILTIN_VAR_UNKNOWN ||
+        s_div_room_width == BUILTIN_VAR_UNKNOWN ||
+        s_div_y == BUILTIN_VAR_UNKNOWN || s_div_hspeed == BUILTIN_VAR_UNKNOWN ||
+        s_div_vspeed == BUILTIN_VAR_UNKNOWN ||
+        s_div_ystart == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_div_code = code;
+    ut_log("UNDERTALE: fastpath water divot step (native)\n");
+}
+
 #ifdef SIMULATOR
 bool ut_fastpath_capture_active(void)
 {
@@ -2156,6 +2281,7 @@ void ut_fastpath_init(VMContext *ctx)
     vap_init(ctx);
     snow_init(ctx);
     proj_init(ctx);
+    div_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -2228,7 +2354,7 @@ bool ut_fastpath_is_native_step(int32_t code_index)
 {
     return code_index >= 0 &&
            (code_index == s_bul_code || code_index == s_blt_code ||
-            code_index == s_fire_code);
+            code_index == s_fire_code || code_index == s_div_code);
 }
 
 bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
@@ -2249,6 +2375,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return bul_native(ctx, result);
     if (code_index == s_fire_code && s_fire_code >= 0)
         return fire_native(ctx, result);
+    if (code_index == s_div_code && s_div_code >= 0)
+        return div_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
