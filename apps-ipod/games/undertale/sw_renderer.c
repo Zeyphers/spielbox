@@ -172,6 +172,11 @@ typedef struct {
     /* One past the last tile of the run accepted at its first tile this
      * frame, or 0. */
     int32_t acceptedEnd;
+    int32_t blitDx, blitDy; /* the run's layer shift, in target pixels */
+    /* Runs split where the tile depth changes, for a room whose layers in
+     * one run shift apart; and the capture that split is still to do. */
+    bool splitDepth;
+    bool recapture;
     int32_t pixelsUsed;
     bool haveSet;
     bool contentTried;
@@ -4841,6 +4846,8 @@ static void swTileCacheReset(SWTileCache* c) {
     c->tilesChecked = false;
     c->room = nullptr;
     c->diagnosedRoom = nullptr;
+    c->splitDepth = false;
+    c->recapture = false;
 }
 
 static void swTileCacheSetRoom(SWTileCache* c, Room* room) {
@@ -4914,13 +4921,25 @@ static bool swTileCacheContentScaleMatches(SWRenderer* r,
 
 /* A tile whose layer was hidden or shifted is skipped or moved by the draw
  * loop, so it cannot come from a buffer composed at its room position. */
-static bool swTileCacheLayerUsable(Runner* runner, const RoomTile* tile) {
+/* Visible, and its shift: a shifted layer is blitted shifted (see
+ * swTileCacheTry). */
+static bool swTileCacheLayerShift(Runner* runner, const RoomTile* tile,
+                                  float* ox, float* oy) {
     ptrdiff_t layerIdx = hmgeti(runner->tileLayerMap, tile->tileDepth);
 
+    *ox = 0.0f;
+    *oy = 0.0f;
     if (layerIdx < 0) return true;
     if (!runner->tileLayerMap[layerIdx].value.visible) return false;
-    return runner->tileLayerMap[layerIdx].value.offsetX == 0.0f &&
-           runner->tileLayerMap[layerIdx].value.offsetY == 0.0f;
+    *ox = runner->tileLayerMap[layerIdx].value.offsetX;
+    *oy = runner->tileLayerMap[layerIdx].value.offsetY;
+    return true;
+}
+
+static bool swTileCacheLayerUsable(Runner* runner, const RoomTile* tile) {
+    float ox, oy;
+
+    return swTileCacheLayerShift(runner, tile, &ox, &oy);
 }
 
 static bool swSameRoomTile(const RoomTile* a, const RoomTile* b) {
@@ -4936,12 +4955,12 @@ static bool swSameRoomTile(const RoomTile* a, const RoomTile* b) {
 
 /* Counts the tiles and the runs of consecutive tiles in the runner's draw
  * order, so the capture arrays can be sized exactly. */
-static bool swTileCacheCount(Runner* runner, Room* room,
+static bool swTileCacheCount(Runner* runner, Room* room, bool splitDepth,
                              int32_t* tileCount, int32_t* runCount) {
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
     bool inRun = false;
-    int32_t tiles = 0, runs = 0;
+    int32_t tiles = 0, runs = 0, depth = 0;
 
     for (int32_t i = 0; drawableCount > i; i++) {
         Drawable* d = &drawables[i];
@@ -4949,6 +4968,10 @@ static bool swTileCacheCount(Runner* runner, Room* room,
         if (d->type == DRAWABLE_TILE) {
             if (d->tileIndex < 0 || (uint32_t) d->tileIndex >= room->tileCount)
                 return false;
+            if (splitDepth && inRun &&
+                room->tiles[d->tileIndex].tileDepth != depth)
+                inRun = false;
+            depth = room->tiles[d->tileIndex].tileDepth;
             if (!inRun) {
                 runs++;
                 inRun = true;
@@ -4997,7 +5020,7 @@ static bool swTileCacheCapture(SWRenderer* r, Runner* runner, Room* room) {
     Drawable* drawables = runner->cachedDrawables;
     int32_t drawableCount = (int32_t) arrlen(drawables);
     int32_t tileCount, runCount;
-    int32_t k = 0, run = 0;
+    int32_t k = 0, run = 0, depth = 0;
     bool inRun = false;
 
     c->count = 0;
@@ -5005,7 +5028,8 @@ static bool swTileCacheCapture(SWRenderer* r, Runner* runner, Room* room) {
     c->haveSet = true;
     c->contentTried = true;
 
-    if (!swTileCacheCount(runner, room, &tileCount, &runCount)) {
+    if (!swTileCacheCount(runner, room, c->splitDepth, &tileCount,
+                          &runCount)) {
         swTileCacheReject(c, room, "drawable list has a bad tile index");
         return false;
     }
@@ -5035,6 +5059,10 @@ static bool swTileCacheCapture(SWRenderer* r, Runner* runner, Room* room) {
         Drawable* d = &drawables[i];
 
         if (d->type == DRAWABLE_TILE) {
+            if (c->splitDepth && inRun &&
+                room->tiles[d->tileIndex].tileDepth != depth)
+                inRun = false;
+            depth = room->tiles[d->tileIndex].tileDepth;
             if (!inRun) {
                 c->runs[run].firstTile = k;
                 run++;
@@ -5142,19 +5170,48 @@ static bool swTileCacheInsideStillHidden(const SWTileCache* c,
 
 /* A run's tiles come in depth order, so a layer is looked up once for each
  * depth rather than once for each tile. */
+/* Every layer in the run visible and shifted alike, as one blit draws
+ * them; the shift is (*ox, *oy). */
 static bool swTileCacheRunLayersUsable(Runner* runner, const SWTileCache* c,
-                                       const SWTileCacheRun* run) {
+                                       const SWTileCacheRun* run,
+                                       float* ox, float* oy, bool* mixed) {
     bool known = false;
     int32_t depth = 0;
 
+    *ox = 0.0f;
+    *oy = 0.0f;
+    *mixed = false;
     for (int32_t i = 0; run->tileCount > i; i++) {
         const RoomTile* tile = &c->tiles[run->firstTile + i];
+        float lx, ly;
 
         if (known && tile->tileDepth == depth) continue;
-        if (!swTileCacheLayerUsable(runner, tile)) return false;
+        if (!swTileCacheLayerShift(runner, tile, &lx, &ly)) return false;
+        if (!known) {
+            *ox = lx;
+            *oy = ly;
+        } else if (lx != *ox || ly != *oy) {
+            *mixed = true;
+            return false;
+        }
         known = true;
         depth = tile->tileDepth;
     }
+    return true;
+}
+
+/* A layer shift in target pixels: the shift times the view's scale, to the
+ * nearest pixel. A scrolling layer at half scale lands on a half pixel
+ * every other frame, and the run then sits up to a pixel from where the
+ * tile-by-tile path would round each tile. */
+static bool swTileCacheShiftPixels(SWRenderer* r, float o, bool y,
+                                   int32_t* out) {
+    int32_t scale = !r->axisFastScaled ? 65536
+                    : y ? r->axisScaleYFix : r->axisScaleXFix;
+    float px = o * ((float) scale / 65536.0f);
+
+    if (!(px > -100000.0f && px < 100000.0f)) return false;
+    *out = (int32_t) (px >= 0.0f ? px + 0.5f : px - 0.5f);
     return true;
 }
 
@@ -5173,15 +5230,17 @@ static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
         c->contentTried = false;
     /* Comparing every tile reads all the room's tile data, 4 ms a frame in
      * Snowdin town, so it is done only after something touched the tiles. */
-    if (c->tilesChecked && c->tileVersion == runner->tileStateVersion &&
+    if (!c->recapture && c->tilesChecked &&
+        c->tileVersion == runner->tileStateVersion &&
         swTileCacheInsideStillHidden(c, runner))
         return;
-    if (swTileCacheWalkMatches(r, runner, room, true)) {
+    if (!c->recapture && swTileCacheWalkMatches(r, runner, room, true)) {
         c->tilesChecked = true;
         c->tileVersion = runner->tileStateVersion;
         return;
     }
 
+    c->recapture = false;
     c->tilesChecked = false;
     swTileCacheFreeBuffers(c);
     c->contentTried = false;
@@ -5706,6 +5765,8 @@ static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
         offX = r->axisFastX;
         offY = r->axisFastY;
     }
+    offX += r->tileCache.blitDx;
+    offY += r->tileCache.blitDy;
     /* Only the rows and spans in view: the rest of a wide room costs
      * nothing. Spans are in row order, and left to right within a row. */
     if (run->rowStart != nullptr) {
@@ -5771,11 +5832,6 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
     SWTileCacheRun* run;
     int32_t k;
 
-    if (offsetX != 0.0f || offsetY != 0.0f) {
-        swTileCacheReject(c, room, "tile layer is offset");
-        return false;
-    }
-
     if (!r->tileCacheViewDone) {
         r->tileCacheViewDone = true;
         r->tileCacheBuildTried = false;
@@ -5825,9 +5881,25 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
     if (k == run->firstTile) {
         /* A draw event between runs may have put a drawable inside this run or
          * changed a tile layer; then the run cannot be blitted as a unit. */
+        float ox, oy;
+        bool mixed;
+
         if (!(swTileCacheInsideStillHidden(c, runner) ||
               swTileCacheWalkMatches(r, runner, room, false)) ||
-            !swTileCacheRunLayersUsable(runner, c, run)) {
+            !swTileCacheRunLayersUsable(runner, c, run, &ox, &oy, &mixed)) {
+            /* Layers that shift apart: from the next frame, a run per
+             * depth, each blitted with its own layer's shift. */
+            if (mixed && !c->splitDepth) {
+                c->splitDepth = true;
+                c->recapture = true;
+            }
+            c->nextTile = c->count;
+            return false;
+        }
+        if (ox != offsetX || oy != offsetY ||
+            !swTileCacheShiftPixels(r, ox, false, &c->blitDx) ||
+            !swTileCacheShiftPixels(r, oy, true, &c->blitDy)) {
+            swTileCacheReject(c, room, "tile layer shift is out of range");
             c->nextTile = c->count;
             return false;
         }
