@@ -226,6 +226,8 @@ typedef struct SWRenderer {
     struct SWFanCacheEntry* fanCache;   /* see swFillFan; NULL until used */
     uint32_t fanVictim;
     uint32_t fanAlphaBits;              /* swAlphaByte(alpha) of these bits */
+    uint32_t fanRimKey[3];              /* rx, ry bits and n of these: */
+    float fanRimX[65], fanRimY[65];     /* rx * circleCos[i], ry * circleSin[i] */
     uint8_t fanAlpha;                   /* (zero: 0.0f gives 0) */
     uint32_t* fanRec;                   /* recording a fan's writes, or NULL */
     int32_t fanRecN;
@@ -4211,9 +4213,19 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
         Matrix4f_transformPoint(&r->drawTransform, cx, cy, &px, &py);
         if (swFanOutside(r, px, py, cx, cy, rx, ry)) return;
         fix = swFix17(cx, &vx[0]) && swFix17(cy, &vy[0]);
+        if (key[2] != r->fanRimKey[0] || key[3] != r->fanRimKey[1] ||
+            (uint32_t) n != r->fanRimKey[2]) {
+            for (int32_t i = 1; n >= i; i++) {
+                r->fanRimX[i] = rx * renderer->circleCos[i];
+                r->fanRimY[i] = ry * renderer->circleSin[i];
+            }
+            r->fanRimKey[0] = key[2];
+            r->fanRimKey[1] = key[3];
+            r->fanRimKey[2] = (uint32_t) n;
+        }
         for (int32_t i = 0; n >= i; i++) {
-            x[i] = i ? cx + rx * renderer->circleCos[i] : cx + rx;
-            y[i] = i ? cy + ry * renderer->circleSin[i] : cy;
+            x[i] = i ? cx + r->fanRimX[i] : cx + rx;
+            y[i] = i ? cy + r->fanRimY[i] : cy;
             fix = fix && swFix17(x[i], &vx[i + 1]) && swFix17(y[i], &vy[i + 1]);
         }
         if (fix && swFix17Corners(r, vx, vy, n + 2, c)) {

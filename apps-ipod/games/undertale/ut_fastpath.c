@@ -1222,6 +1222,15 @@ static RValue snow_draw_circle(VMContext *ctx, RValue *args)
     return RValue_makeUndefined();
 }
 
+/* A float's bits as an int32 in the float's order (-0 just below +0). */
+static int32_t snow_order(GMLReal v)
+{
+    uint32_t b;
+
+    memcpy(&b, &v, 4);
+    return (int32_t) (b ^ ((uint32_t) ((int32_t) b >> 31) >> 1));
+}
+
 /* The VM's Add, Sub and Div of two numbers, and its Cmp as -1, 0 or 1. */
 static RValue snow_add(RValue a, RValue b)
 {
@@ -1244,12 +1253,27 @@ static RValue snow_half(RValue a)
     return RValue_makeReal(RValue_toReal(a) / (GMLReal) 2.0);
 }
 
+/* A number that is a whole number below 2^23 in size, as an int32. */
+static bool snow_whole(RValue a, int32_t *out)
+{
+    if (a.type == RVALUE_INT32)
+        *out = a.int32;
+    else if (!VM_realToInt32(a.real, out))
+        return false;
+    return *out > -(1 << 23) && *out < 1 << 23;
+}
+
+/* For whole numbers below 2^23 the float difference is exact, so it is
+ * within the epsilon only when they are equal. */
 static int snow_cmp(RValue a, RValue b)
 {
     GMLReal d;
+    int32_t p, q;
 
     if (a.type == RVALUE_INT32 && b.type == RVALUE_INT32)
         return a.int32 < b.int32 ? -1 : a.int32 > b.int32;
+    if (snow_whole(a, &p) && snow_whole(b, &q))
+        return p < q ? -1 : p > q;
     d = RValue_toReal(a) - RValue_toReal(b);
     if (GMLReal_fabs(d) <= GML_MATH_EPSILON)
         return 0;
@@ -1268,6 +1292,7 @@ static bool snow_native(VMContext *ctx, RValue *result)
     RValue dodraw, snowx, snowy, moveme, args[6], r, one = RValue_makeInt32(1);
     RValue box[4];
     GMLReal x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int32_t kx, ky, kx0 = 0, ky0 = 0, kx1 = 0, ky1 = 0;
     bool near, push = false, draw;
     int32_t xx, yy, i;
 
@@ -1304,10 +1329,12 @@ static bool snow_native(VMContext *ctx, RValue *result)
                 push = true;
             px = RValue_toReal(x);
             py = RValue_toReal(y);
-            if ((xx | yy) == 0 || px < x0) x0 = px;
-            if ((xx | yy) == 0 || px > x1) x1 = px;
-            if ((xx | yy) == 0 || py < y0) y0 = py;
-            if ((xx | yy) == 0 || py > y1) y1 = py;
+            kx = snow_order(px);
+            ky = snow_order(py);
+            if ((xx | yy) == 0 || kx < kx0) { kx0 = kx; x0 = px; }
+            if ((xx | yy) == 0 || kx > kx1) { kx1 = kx; x1 = px; }
+            if ((xx | yy) == 0 || ky < ky0) { ky0 = ky; y0 = py; }
+            if ((xx | yy) == 0 || ky > ky1) { ky1 = ky; y1 = py; }
         }
     }
     snow_player_boxes(ctx);
