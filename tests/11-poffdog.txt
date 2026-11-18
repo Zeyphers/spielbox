@@ -1,0 +1,9 @@
+# The dog in a snow poff (room_tundra_poffzone): walks into the trigger,
+# the dog jumps out, and Select clears its lines. Room changes are frozen,
+# so the battle is skipped and the scene ends at once: the dog runs off and
+# the forest music restarts (frame ~855), where play is reported crackly.
+room room_tundra_poffzone
+globals plot=60
+frames 1000
+keys 10:PLAY:8,20:RIGHT:100,125:PLAY:14,145:RIGHT:200,420:SELECT:3,450:SELECT:3,480:SELECT:3,510:SELECT:3,540:SELECT:3,570:SELECT:3,600:SELECT:3,630:SELECT:3,660:SELECT:3,690:SELECT:3,720:SELECT:3,750:SELECT:3,780:SELECT:3,810:SELECT:3,840:SELECT:3,870:SELECT:3,900:SELECT:3,930:SELECT:3,960:SELECT:3
+shots 400,860

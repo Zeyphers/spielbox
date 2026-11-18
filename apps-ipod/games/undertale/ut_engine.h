@@ -47,6 +47,7 @@ uint64_t ut_now_us(void);
 uint32_t ut_usec(void);
 /* Tops up the game's audio queue; call during work that can outlast it. */
 void ut_audio_pump(void);
+void ut_audio_pump_due(void);
 /* Applies the player's saved volume to the codec. */
 void ut_apply_volume(void);
 void ut_sleep_us(uint32_t us);
