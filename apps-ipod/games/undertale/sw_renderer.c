@@ -154,6 +154,9 @@ typedef struct {
     SWTileSpan* spans;
     int32_t spanCount;
     int32_t* rowStart;      /* each row's first span, h + 1 of them */
+    /* Coverage per pixel for a run with see-through tiles, its rgb then
+     * premultiplied; NULL when every pixel is clear or solid. */
+    uint8_t* alpha;
     int32_t originX, originY;
     int32_t w, h;
     bool built;
@@ -4952,6 +4955,8 @@ static void swTileCacheFreeBuffers(SWTileCache* c) {
         c->runs[i].spans = nullptr;
         free(c->runs[i].rowStart);
         c->runs[i].rowStart = nullptr;
+        free(c->runs[i].alpha);
+        c->runs[i].alpha = nullptr;
         c->runs[i].spanCount = 0;
         c->runs[i].built = false;
     }
@@ -4978,6 +4983,8 @@ static size_t swTileCacheBufferBytes(const SWTileCache* c) {
         bytes += (size_t) c->runs[i].spanCount * sizeof(SWTileSpan);
         if (c->runs[i].rowStart != nullptr)
             bytes += (size_t) (c->runs[i].h + 1) * sizeof(int32_t);
+        if (c->runs[i].alpha != nullptr)
+            bytes += (size_t) c->runs[i].w * (size_t) c->runs[i].h;
     }
     return bytes;
 }
@@ -5474,27 +5481,6 @@ static void swTilePhysicalRect(const SWTileDraw* d, bool scaled,
  * transparent. Those are the only alphas a composed buffer reproduces: an
  * opaque texel replaces the destination and a transparent one leaves it, so
  * neither depends on what the tile is drawn over. */
-static bool swTextureRectBinaryAlpha(const SWTexture* t, int32_t x, int32_t y,
-                                     int32_t w, int32_t h) {
-    if (w <= 0 || h <= 0) return true;
-    if (t->alpha == nullptr && t->mask == nullptr) return true;
-
-    x -= t->cropX;
-    y -= t->cropY;
-    if (x < 0 || y < 0 || x + w > t->w || y + h > t->h) return false;
-
-    if (t->alpha == nullptr) return true;
-    for (int32_t row = 0; h > row; row++) {
-        int32_t base = (y + row) * t->w + x;
-
-        for (int32_t col = 0; w > col; col++) {
-            uint8_t a = t->alpha[base + col];
-
-            if (a != 0 && a != 255) return false;
-        }
-    }
-    return true;
-}
 
 static bool swTileSpanAdd(SWTileSpan** spans, int32_t* count, int32_t* capacity,
                           int32_t y, int32_t x0, int32_t x1) {
@@ -5516,13 +5502,6 @@ static bool swTileSpanAdd(SWTileSpan** spans, int32_t* count, int32_t* capacity,
     return true;
 }
 
-/* A tile image already found free of partial alpha. */
-typedef struct {
-    const SWTexture* tex;
-    int32_t cropX, cropY;
-    int32_t x, y, w, h;
-} SWAlphaMemo;
-
 static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
                                 SWTileCacheRun* run) {
     SWTileCache* c = &r->tileCache;
@@ -5539,8 +5518,6 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         return false;
     }
 
-    SWAlphaMemo alphaMemo[64];
-    memset(alphaMemo, 0, sizeof(alphaMemo));
     for (int32_t k = 0; run->tileCount > k; k++) {
         RoomTile* tile = &room->tiles[c->indices[run->firstTile + k]];
         SWTileDraw d;
@@ -5564,32 +5541,6 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         if (!swResolveTexture(r, d.tpagIndex, &tpag, &tex)) {
             swTileCacheReject(c, room, "tile texture page unavailable");
             return false;
-        }
-        {
-            /* A room repeats a few dozen tile images hundreds of times;
-             * each passing image is checked once per run. */
-            int32_t ax = tpag->sourceX + d.atlasX;
-            int32_t ay = tpag->sourceY + d.atlasY;
-            uint32_t slot = ((uint32_t) ax * 31u + (uint32_t) ay * 17u +
-                             (uint32_t) d.srcW * 7u + (uint32_t) d.srcH) & 63u;
-            SWAlphaMemo* m = &alphaMemo[slot];
-
-            if (!(m->tex == tex && m->cropX == tex->cropX &&
-                  m->cropY == tex->cropY && m->x == ax && m->y == ay &&
-                  m->w == d.srcW && m->h == d.srcH)) {
-                if (!swTextureRectBinaryAlpha(tex, ax, ay, d.srcW, d.srcH)) {
-                    swTileCacheReject(c, room,
-                                      "tile texture has partial alpha");
-                    return false;
-                }
-                m->tex = tex;
-                m->cropX = tex->cropX;
-                m->cropY = tex->cropY;
-                m->x = ax;
-                m->y = ay;
-                m->w = d.srcW;
-                m->h = d.srcH;
-            }
         }
 
         int32_t px0, py0, px1, py1;
@@ -5623,7 +5574,9 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         return false;
     }
 
-    uint16_t* rgb = (uint16_t*) malloc(pixels * sizeof(uint16_t));
+    /* Cleared, so a see-through tile composes premultiplied: over black at
+     * no coverage. */
+    uint16_t* rgb = (uint16_t*) calloc(pixels, sizeof(uint16_t));
     uint8_t* alpha = (uint8_t*) calloc(pixels, 1);
     if (rgb == nullptr || alpha == nullptr) {
         free(rgb);
@@ -5695,8 +5648,10 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         if ((k & 127) == 127) ut_audio_pump();
     }
 
-    /* Only alpha 0 or 255 may remain: anything between means a texel was
-     * blended against the empty buffer instead of the screen. */
+    /* Coverage between 0 and 255 is a see-through pixel: the run keeps its
+     * coverage and its blit blends there. */
+    bool partial = false;
+
     if (composed) {
         /* A word of all-0 or all-255 bytes needs no byte test; calloc's
          * buffer is word aligned. */
@@ -5708,11 +5663,12 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
 
             if (v == 0u || v == 0xFFFFFFFFu) continue;
             for (size_t b = i * 4u; i * 4u + 4u > b; b++) {
-                if (alpha[b] != 0 && alpha[b] != 255) composed = false;
+                if (alpha[b] != 0 && alpha[b] != 255) partial = true;
             }
+            if (partial) break;
         }
-        for (size_t i = nwords * 4u; composed && pixels > i; i++) {
-            if (alpha[i] != 0 && alpha[i] != 255) composed = false;
+        for (size_t i = nwords * 4u; !partial && pixels > i; i++) {
+            if (alpha[i] != 0 && alpha[i] != 255) partial = true;
         }
     }
 
@@ -5777,15 +5733,20 @@ static bool swTileCacheBuildRun(SWRenderer* r, Renderer* renderer, Room* room,
         }
     }
 
-    free(alpha);
+    if (!partial) {
+        free(alpha);
+        alpha = nullptr;
+    }
     if (!spansOk) {
         free(rgb);
+        free(alpha);
         free(spans);
         swTileCacheReject(c, room, "too many cache spans");
         return false;
     }
 
     run->rgb = rgb;
+    run->alpha = alpha;
     run->spans = spans;
     run->spanCount = spanCount;
     /* Without the index the blit walks every span, which is only slower. */
@@ -5902,6 +5863,44 @@ static bool swTileCacheCanBlit(SWRenderer* r) {
            r->colorWriteB && r->colorWriteA;
 }
 
+/* A run's row with see-through pixels: solid ones copied, the others
+ * premultiplied over the target, colour + target * (1 - coverage). */
+static __attribute__((noinline)) void swPremulRow(uint16_t* dst, uint8_t* dstA,
+                                                 const uint16_t* src,
+                                                 const uint8_t* cov, int32_t n) {
+    for (int32_t k = 0; k < n; k++) {
+        uint32_t a = cov[k];
+        uint16_t c, d;
+
+        if (a == 0) continue;
+        if (a == 255) {
+            dst[k] = src[k];
+            if (dstA) dstA[k] = 255;
+            continue;
+        }
+        /* All three channels in one word, spread to 0x07E0F81F: each field
+         * has room above it for the product and the carry, and a carry
+         * fills its field (saturation). */
+        c = src[k];
+        d = dst[k];
+        {
+            uint32_t c32 = ((uint32_t) c | ((uint32_t) c << 16)) & 0x07E0F81Fu;
+            uint32_t d32 = ((uint32_t) d | ((uint32_t) d << 16)) & 0x07E0F81Fu;
+            uint32_t res = c32 + (((d32 * (32u - ((a + 4u) >> 3))) >> 5) &
+                                  0x07E0F81Fu);
+            uint32_t sat = (((res >> 5) & 0x00000801u) * 31u) |
+                           (((res >> 6) & 0x00200000u) * 63u);
+
+            res = (res | sat) & 0x07E0F81Fu;
+            dst[k] = (uint16_t) (res | (res >> 16));
+        }
+        if (dstA) {
+            uint32_t oa = a + swDiv255(dstA[k] * (255u - a));
+            dstA[k] = (uint8_t) (oa > 255 ? 255 : oa);
+        }
+    }
+}
+
 static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
     SWTarget* t = swCurrentTarget(r);
     int32_t offX, offY;
@@ -5937,6 +5936,15 @@ static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
 
                 if (span->x0 >= xMax) break;
                 if (sx1 <= sx0) continue;
+                if (run->alpha != nullptr) {
+                    size_t di = (size_t) dy * (size_t) t->w +
+                                (size_t) (sx0 + run->originX + offX);
+                    size_t si = (size_t) y * (size_t) run->w + (size_t) sx0;
+
+                    swPremulRow(t->rgb + di, t->alpha ? t->alpha + di : NULL,
+                                run->rgb + si, run->alpha + si, sx1 - sx0);
+                    continue;
+                }
                 memcpy(t->rgb + (size_t) dy * (size_t) t->w +
                            (size_t) (sx0 + run->originX + offX),
                        run->rgb + (size_t) y * (size_t) run->w + (size_t) sx0,
@@ -5963,6 +5971,14 @@ static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
         if (x1 <= dx) continue;
 
         srcX = dx - (run->originX + offX);
+        if (run->alpha != nullptr) {
+            size_t di = (size_t) dy * (size_t) t->w + (size_t) dx;
+            size_t si = (size_t) span->y * (size_t) run->w + (size_t) srcX;
+
+            swPremulRow(t->rgb + di, t->alpha ? t->alpha + di : NULL,
+                        run->rgb + si, run->alpha + si, x1 - dx);
+            continue;
+        }
         memcpy(t->rgb + (size_t) dy * (size_t) t->w + (size_t) dx,
                run->rgb + (size_t) span->y * (size_t) run->w + (size_t) srcX,
                (size_t) (x1 - dx) * sizeof(uint16_t));
