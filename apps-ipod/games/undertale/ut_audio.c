@@ -1320,6 +1320,23 @@ void ut_audio_pump(void)
         mix_queue(UT_QUEUE_TARGET - queued);
 }
 
+/* Between game events: a frame of many events, a slow room's or a battle's
+ * opening, would otherwise drain the queue before the frame's own pump. The
+ * clock is a peripheral read, so only every 8th call looks at it. */
+void ut_audio_pump_due(void)
+{
+    static uint32_t calls, last;
+    uint32_t now;
+
+    if (++calls & 7)
+        return;
+    now = ut_usec();
+    if (now - last < 10000)
+        return;
+    last = now;
+    ut_audio_pump();
+}
+
 static void ut_audio_update(AudioSystem *base, float delta_time)
 {
     int want;

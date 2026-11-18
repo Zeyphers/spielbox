@@ -464,6 +464,7 @@ static void Runner_executeResolvedEvent(Runner* runner, Instance* instance, int3
 #endif
 
     executeCodeInline(runner, instance, codeId);
+    ut_audio_pump_due();
 
     vm->currentEventType = savedEventType;
     vm->currentEventSubtype = savedEventSubtype;
