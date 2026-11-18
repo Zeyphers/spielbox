@@ -21,6 +21,7 @@
 
 #include "collision.h"
 #include "instance.h"
+#include "gml_array.h"
 #include "stb_ds.h"
 #include "math_compat.h"
 #include "renderer.h"
@@ -2549,6 +2550,145 @@ static void sign_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath Hotland sign (native)\n");
 }
 
+/* ---- obj_hotlandparalava Draw ---------------------------------------- */
+
+/* Hotland's lava floor: five rows of one sprite across the whole room,
+ * each sliding at its own speed (the self array xx), the back two faded.
+ * A wide room draws most of them outside the view; the native Draw makes
+ * the same calls with the same arguments for the ones that can reach the
+ * view and skips the rest, which draw nothing. xx, i and lastx end as the
+ * script leaves them. */
+#define UT_PLAVA_SCRIPT "gml_Object_obj_hotlandparalava_Draw_0"
+#define UT_PLAVA_LENGTH 1644u
+#define UT_PLAVA_SPRITE 1966
+
+static int32_t s_plava_code = -1, s_plava_xx, s_plava_max, s_plava_lastx;
+static int16_t s_plava_rw, s_plava_rh, s_plava_vx, s_plava_vy, s_plava_vw,
+    s_plava_vh;
+static BuiltinFunc s_plava_ext;
+
+static bool plava_native(VMContext *ctx, RValue *result)
+{
+    static const GMLReal speed[5] = { 1.0f, 0.9f, 0.8f, 0.5f, 0.25f };
+    static const int16_t lift[5] = { 20, 38, 54, 68, 80 };
+    Instance *self = ctx->currentInstance;
+    RValue xxv, xv, yv, wv, hv;
+    RValue *slot[5];
+    GMLArray *arr;
+    const Sprite *spr;
+    GMLReal maximum, rh, vx, vy, vw, vh, i = 0, lastx = 0;
+    bool cull;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL ||
+        (uint32_t) UT_PLAVA_SPRITE >= ctx->dataWin->sprt.count)
+        return false;
+    xxv = Instance_getSelfVar(self, s_plava_xx);
+    if (xxv.type != RVALUE_ARRAY || xxv.array == NULL ||
+        xxv.array->refCount != 1)
+        return false;
+    arr = xxv.array;
+    for (int k = 0; k < 5; k++)
+    {
+        slot[k] = GMLArray_slot(arr, k);
+        if (slot[k] == NULL || !fp_is_number(*slot[k]))
+            return false;
+    }
+    spr = &ctx->dataWin->sprt.sprites[UT_PLAVA_SPRITE];
+    maximum = vap_get(ctx, self, s_plava_rw, "room_width") / (GMLReal) 20;
+    Instance_setSelfVar(self, s_plava_max, RValue_makeReal(maximum));
+    rh = vap_get(ctx, self, s_plava_rh, "room_height");
+    xv = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    yv = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    wv = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    hv = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    vx = RValue_toReal(xv);
+    vy = RValue_toReal(yv);
+    vw = RValue_toReal(wv);
+    vh = RValue_toReal(hv);
+    RValue_free(&xv);
+    RValue_free(&yv);
+    RValue_free(&wv);
+    RValue_free(&hv);
+    cull = vw > 0 && vh > 0;
+
+    for (int k = 4; k >= 0; k--)
+    {
+        GMLReal xx = RValue_toReal(*slot[k]) + speed[k];
+        GMLReal y = rh - (GMLReal) lift[k];
+
+        RValue_free(slot[k]);
+        *slot[k] = RValue_makeReal(xx);
+        for (i = -1; fp_cmp(i, maximum + (GMLReal) 1) < 0; i = i + (GMLReal) 1)
+        {
+            GMLReal x = i * (GMLReal) 20 + xx;
+
+            lastx = x;
+            /* Outside the view by a pixel's margin: nothing to draw. */
+            if (cull &&
+                (x - spr->originX + spr->width < vx - 2 ||
+                 x - spr->originX > vx + vw + 2 ||
+                 y - spr->originY + spr->height < vy - 2 ||
+                 y - spr->originY > vy + vh + 2))
+                continue;
+            if (k >= 3)
+            {
+                RValue args[9], r;
+
+                args[0] = RValue_makeInt32(UT_PLAVA_SPRITE);
+                args[1] = RValue_makeInt32(0);
+                args[2] = RValue_makeReal(x);
+                args[3] = RValue_makeReal(y);
+                args[4] = RValue_makeInt32(1);
+                args[5] = RValue_makeInt32(1);
+                args[6] = RValue_makeInt32(0);
+                args[7] = RValue_makeInt32(16777215);
+                args[8] = RValue_makeReal(k == 4 ? (GMLReal) 0.5
+                                                 : (GMLReal) 0.75);
+                r = vap_call(ctx, s_plava_ext, args, 9);
+                RValue_free(&r);
+            }
+            else
+            {
+                wf_draw(ctx, UT_PLAVA_SPRITE, 0, x, y);
+            }
+        }
+        if (fp_cmp(xx, 20) >= 0)
+        {
+            RValue_free(slot[k]);
+            *slot[k] = RValue_makeReal(xx - (GMLReal) 20);
+        }
+    }
+    Instance_setSelfVar(self, s_wf_i, RValue_makeReal(i));
+    Instance_setSelfVar(self, s_plava_lastx, RValue_makeReal(lastx));
+    return true;
+}
+
+static void plava_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_PLAVA_SCRIPT);
+
+    s_plava_code = -1;
+    s_plava_ext = VM_findBuiltin(ctx, "draw_sprite_ext");
+    s_plava_xx = vap_var(ctx, "xx");
+    s_plava_max = vap_var(ctx, "maximum");
+    s_plava_lastx = vap_var(ctx, "lastx");
+    s_plava_rw = (int16_t) VMBuiltins_resolveBuiltinVarId("room_width");
+    s_plava_rh = (int16_t) VMBuiltins_resolveBuiltinVarId("room_height");
+    s_plava_vx = (int16_t) VMBuiltins_resolveBuiltinVarId("view_xview");
+    s_plava_vy = (int16_t) VMBuiltins_resolveBuiltinVarId("view_yview");
+    s_plava_vw = (int16_t) VMBuiltins_resolveBuiltinVarId("view_wview");
+    s_plava_vh = (int16_t) VMBuiltins_resolveBuiltinVarId("view_hview");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_PLAVA_LENGTH ||
+        s_plava_ext == NULL || s_wf_draw_sprite == NULL ||
+        s_plava_rw == BUILTIN_VAR_UNKNOWN || s_plava_rh == BUILTIN_VAR_UNKNOWN ||
+        s_plava_vx == BUILTIN_VAR_UNKNOWN || s_plava_vy == BUILTIN_VAR_UNKNOWN ||
+        s_plava_vw == BUILTIN_VAR_UNKNOWN || s_plava_vh == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_plava_code = code;
+    ut_log("UNDERTALE: fastpath Hotland lava floor (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -2986,6 +3126,7 @@ void ut_fastpath_init(VMContext *ctx)
     lava_init(ctx);
     ofr_init(ctx);
     sign_init(ctx);
+    plava_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -3098,6 +3239,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return anti_native(ctx, result);
     if (code_index >= 0 && code_index == s_sign_code)
         return sign_native(ctx, result);
+    if (code_index >= 0 && code_index == s_plava_code)
+        return plava_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
