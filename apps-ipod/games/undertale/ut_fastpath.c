@@ -1903,6 +1903,273 @@ static void div_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath water divot step (native)\n");
 }
 
+/* ---- Waterfall's waterfalls, Draw ------------------------------------ */
+
+/* obj_waterfall_waterfall and obj_brightwaterfall draw a grid of 20x20
+ * pieces, image_xscale by image_yscale: corners, edges and middle, each
+ * a draw_sprite at subimage siner / 5. The two scripts are the same code
+ * with different sprites. obj_foreground_waterfall draws twenty faded
+ * strips over the room and follows the view. All three make the same
+ * builtin calls with the same arguments, float arithmetic and self-variable
+ * writes (i, j, anim, myview) as the compiled scripts; the interpreter's
+ * share of a call was most of its cost. */
+#define UT_WF_LENGTH 1532u
+#define UT_FG_SCRIPT "gml_Object_obj_foreground_waterfall_Draw_0"
+#define UT_FG_LENGTH 520u
+
+enum { WF_ONE, WF_TOP, WF_TOP_MID, WF_TOP_END, WF_COL, WF_LEFT, WF_LEFT_END,
+       WF_RIGHT, WF_MID, WF_END_RIGHT, WF_END_MID, WF_SLOTS };
+
+static const struct
+{
+    const char *name;
+    int16_t sprite[WF_SLOTS];
+} s_wf_kinds[2] = {
+    { "gml_Object_obj_waterfall_waterfall_Draw_0",
+      { 1034, 1033, 1032, 1035, 1030, 1029, 1026, 1031, 1030, 1028, 1027 } },
+    { "gml_Object_obj_brightwaterfall_Draw_0",
+      { 1034, 1038, 1036, 1037, 1041, 1039, 1044, 1040, 1041, 1043, 1042 } },
+};
+
+static int32_t s_wf_code[2] = { -1, -1 };
+static int32_t s_fg_code = -1;
+static int32_t s_wf_siner, s_wf_i, s_wf_j, s_fg_anim, s_fg_myview;
+static int16_t s_wf_x, s_wf_y, s_wf_xscale, s_wf_yscale, s_fg_sprite;
+static int16_t s_fg_xstart, s_fg_xview, s_fg_wview, s_fg_room_width;
+static BuiltinFunc s_wf_draw_sprite, s_fg_draw_sprite_ext;
+
+/* Element idx of a builtin array, as Push.v self.<name> [Array] reads it. */
+static RValue fg_get_at(VMContext *ctx, Instance *self, int16_t id,
+                        const char *name, int32_t idx)
+{
+    return VMBuiltins_getVariable(ctx, self, id, name, idx);
+}
+
+static void wf_draw(VMContext *ctx, int32_t sprite, GMLReal sub, GMLReal x,
+                    GMLReal y)
+{
+    RValue args[4], r;
+
+    args[0] = RValue_makeInt32(sprite);
+    args[1] = RValue_makeReal(sub);
+    args[2] = RValue_makeReal(x);
+    args[3] = RValue_makeReal(y);
+    r = vap_call(ctx, s_wf_draw_sprite, args, 4);
+    RValue_free(&r);
+}
+
+/* A self variable the scripts count with: the int it starts as, then the
+ * reals Add.i.v makes. */
+static GMLReal wf_counter(Instance *self, int32_t var, bool first, GMLReal v)
+{
+    Instance_setSelfVar(self, var, first ? RValue_makeInt32((int32_t) v)
+                                         : RValue_makeReal(v));
+    return v;
+}
+
+static bool wf_native(VMContext *ctx, int kind, RValue *result)
+{
+    const int16_t *spr = s_wf_kinds[kind].sprite;
+    Instance *self = ctx->currentInstance;
+    RValue siner;
+    GMLReal sub, x, y, xs, ys, i, j;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    siner = Instance_getSelfVar(self, s_wf_siner);
+    if (!fp_is_number(siner))
+        return false;
+    sub = RValue_toReal(siner) + (GMLReal) 1;
+    Instance_setSelfVar(self, s_wf_siner, RValue_makeReal(sub));
+    sub = sub / (GMLReal) 5;
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
+    ys = vap_get(ctx, self, s_wf_yscale, "image_yscale");
+
+    if (fp_cmp(xs, 1) == 0)
+        wf_draw(ctx, spr[WF_ONE], sub, x, y);
+    if (fp_cmp(xs, 1) > 0)
+    {
+        wf_draw(ctx, spr[WF_TOP], sub, x, y);
+        for (i = wf_counter(self, s_wf_i, true, 1);
+             fp_cmp(i, xs + (GMLReal) 1) < 0;
+             i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
+        {
+            if (fp_cmp(i, xs) < 0)
+            {
+                wf_draw(ctx, spr[WF_TOP_MID], sub, x + i * (GMLReal) 20, y);
+            }
+            else
+            {
+                wf_draw(ctx, spr[WF_TOP_END], sub,
+                        x + i * (GMLReal) 20 - (GMLReal) 20, y);
+                break;
+            }
+        }
+    }
+    if (fp_cmp(ys, 1) > 0 && fp_cmp(xs, 1) == 0)
+    {
+        for (i = wf_counter(self, s_wf_i, true, 1); fp_cmp(i, ys) <= 0;
+             i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
+            wf_draw(ctx, spr[WF_COL], sub, x, y + i * (GMLReal) 20);
+    }
+    if (fp_cmp(ys, 1) > 0 && fp_cmp(xs, 1) > 0)
+    {
+        for (j = wf_counter(self, s_wf_j, true, 1); fp_cmp(j, ys) <= 0;
+             j = wf_counter(self, s_wf_j, false, j + (GMLReal) 1))
+        {
+            GMLReal row = y + j * (GMLReal) 20;
+            bool last = fp_cmp(j, ys) == 0;
+
+            if (fp_cmp(j, ys) < 0)
+                wf_draw(ctx, spr[WF_LEFT], sub, x, row);
+            if (last)
+                wf_draw(ctx, spr[WF_LEFT_END], sub, x, row - (GMLReal) 20);
+            for (i = wf_counter(self, s_wf_i, true, 1); fp_cmp(i, xs) <= 0;
+                 i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
+            {
+                GMLReal col = x + i * (GMLReal) 20;
+                bool edge = fp_cmp(i, xs) == 0;
+
+                if (fp_cmp(j, ys) < 0)
+                    wf_draw(ctx, edge ? spr[WF_RIGHT] : spr[WF_MID], sub,
+                            edge ? col - (GMLReal) 20 : col, row);
+                if (last)
+                    wf_draw(ctx, edge ? spr[WF_END_RIGHT] : spr[WF_END_MID],
+                            sub, edge ? col - (GMLReal) 20 : col,
+                            row - (GMLReal) 20);
+            }
+        }
+    }
+    return true;
+}
+
+static bool fg_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue anim, sprite;
+    GMLReal a, y, x, i, xview, edge, myview;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    anim = Instance_getSelfVar(self, s_fg_anim);
+    if (!fp_is_number(anim))
+        return false;
+    a = RValue_toReal(anim) + (GMLReal) 3;
+    Instance_setSelfVar(self, s_fg_anim, RValue_makeReal(a));
+    y = vap_get(ctx, self, s_wf_y, "y");
+    x = vap_get(ctx, self, s_wf_x, "x");
+    for (i = wf_counter(self, s_wf_i, true, 0); fp_cmp(i, 20) < 0;
+         i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
+    {
+        RValue args[9], r;
+
+        sprite = VMBuiltins_getVariable(ctx, self, s_fg_sprite,
+                                        "sprite_index", -1);
+        args[0] = sprite;
+        args[1] = RValue_makeInt32(0);
+        args[2] = RValue_makeReal(x);
+        args[3] = RValue_makeReal(((GMLReal) -210 + y) + i * (GMLReal) 30 + a);
+        args[4] = RValue_makeInt32(2);
+        args[5] = RValue_makeInt32(2);
+        args[6] = RValue_makeInt32(0);
+        args[7] = RValue_makeInt32(16777215);
+        args[8] = RValue_makeReal((GMLReal) 0.2);
+        r = vap_call(ctx, s_fg_draw_sprite_ext, args, 9);
+        RValue_free(&r);
+    }
+    if (fp_cmp(a, 180) > 0)
+        Instance_setSelfVar(self, s_fg_anim,
+                            RValue_makeReal(a - (GMLReal) 180));
+    Instance_setSelfVar(self, s_fg_myview, RValue_makeInt32(0));
+    myview = 0;
+    {
+        RValue xv = fg_get_at(ctx, self, s_fg_xview, "view_xview", 0);
+        RValue wv = fg_get_at(ctx, self, s_fg_wview, "view_wview", 0);
+
+        xview = RValue_toReal(xv);
+        edge = vap_get(ctx, self, s_fg_room_width, "room_width") -
+               RValue_toReal(wv);
+        RValue_free(&wv);
+        if (fp_cmp(xview, 0) > 0 && fp_cmp(xview, edge) < 0)
+        {
+            myview = xview;
+            Instance_setSelfVar(self, s_fg_myview, xv);
+        }
+        else
+        {
+            RValue_free(&xv);
+        }
+    }
+    if (fp_cmp(xview, edge) >= 0)
+    {
+        myview = edge;
+        Instance_setSelfVar(self, s_fg_myview, RValue_makeReal(myview));
+    }
+    VMBuiltins_setVariable(
+        ctx, self, s_wf_x, "x",
+        RValue_makeReal(vap_get(ctx, self, s_fg_xstart, "xstart") -
+                        myview * (GMLReal) 0.5),
+        -1);
+    return true;
+}
+
+static void wf_init(VMContext *ctx)
+{
+    s_wf_code[0] = s_wf_code[1] = -1;
+    s_fg_code = -1;
+    s_wf_draw_sprite = VM_findBuiltin(ctx, "draw_sprite");
+    s_fg_draw_sprite_ext = VM_findBuiltin(ctx, "draw_sprite_ext");
+    s_wf_siner = vap_var(ctx, "siner");
+    s_wf_i = vap_var(ctx, "i");
+    s_wf_j = vap_var(ctx, "j");
+    s_fg_anim = vap_var(ctx, "anim");
+    s_fg_myview = vap_var(ctx, "myview");
+    s_wf_x = (int16_t) VMBuiltins_resolveBuiltinVarId("x");
+    s_wf_y = (int16_t) VMBuiltins_resolveBuiltinVarId("y");
+    s_wf_xscale = (int16_t) VMBuiltins_resolveBuiltinVarId("image_xscale");
+    s_wf_yscale = (int16_t) VMBuiltins_resolveBuiltinVarId("image_yscale");
+    s_fg_sprite = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_index");
+    s_fg_xstart = (int16_t) VMBuiltins_resolveBuiltinVarId("xstart");
+    s_fg_xview = (int16_t) VMBuiltins_resolveBuiltinVarId("view_xview");
+    s_fg_wview = (int16_t) VMBuiltins_resolveBuiltinVarId("view_wview");
+    s_fg_room_width = (int16_t) VMBuiltins_resolveBuiltinVarId("room_width");
+    if (s_wf_x == BUILTIN_VAR_UNKNOWN || s_wf_y == BUILTIN_VAR_UNKNOWN ||
+        s_wf_xscale == BUILTIN_VAR_UNKNOWN ||
+        s_wf_yscale == BUILTIN_VAR_UNKNOWN)
+        return;
+    if (s_wf_draw_sprite != NULL)
+    {
+        for (int k = 0; k < 2; k++)
+        {
+            int32_t code = fp_find_code(ctx, s_wf_kinds[k].name);
+
+            if (code >= 0 &&
+                ctx->dataWin->code.entries[code].length == UT_WF_LENGTH &&
+                ctx->dataWin->code.entries[code].argumentsCount == 0)
+                s_wf_code[k] = code;
+        }
+    }
+    if (s_fg_draw_sprite_ext != NULL &&
+        s_fg_sprite != BUILTIN_VAR_UNKNOWN &&
+        s_fg_xstart != BUILTIN_VAR_UNKNOWN &&
+        s_fg_xview != BUILTIN_VAR_UNKNOWN &&
+        s_fg_wview != BUILTIN_VAR_UNKNOWN &&
+        s_fg_room_width != BUILTIN_VAR_UNKNOWN)
+    {
+        int32_t code = fp_find_code(ctx, UT_FG_SCRIPT);
+
+        if (code >= 0 && ctx->dataWin->code.entries[code].length == UT_FG_LENGTH &&
+            ctx->dataWin->code.entries[code].argumentsCount == 0)
+            s_fg_code = code;
+    }
+    if (s_wf_code[0] >= 0 || s_wf_code[1] >= 0 || s_fg_code >= 0)
+        ut_log("UNDERTALE: fastpath waterfall draws (native)\n");
+}
+
 #ifdef SIMULATOR
 bool ut_fastpath_capture_active(void)
 {
@@ -2282,6 +2549,7 @@ void ut_fastpath_init(VMContext *ctx)
     snow_init(ctx);
     proj_init(ctx);
     div_init(ctx);
+    wf_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -2377,6 +2645,12 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return fire_native(ctx, result);
     if (code_index == s_div_code && s_div_code >= 0)
         return div_native(ctx, result);
+    if (code_index >= 0 && code_index == s_wf_code[0])
+        return wf_native(ctx, 0, result);
+    if (code_index >= 0 && code_index == s_wf_code[1])
+        return wf_native(ctx, 1, result);
+    if (code_index >= 0 && code_index == s_fg_code)
+        return fg_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
