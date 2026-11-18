@@ -175,10 +175,12 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
                 t > -lim && t < lim && b > -lim && b < lim) {
                 if (l > r) { int64_t tmp = l; l = r; r = tmp; }
                 if (t > b) { int64_t tmp = t; t = b; b = tmp; }
-                left = (GMLReal) l;
-                right = (GMLReal) r;
-                top = (GMLReal) t;
-                bottom = (GMLReal) b;
+                /* Below 2^24, so int32 holds them and the cheaper
+                 * conversion gives the same float. */
+                left = (GMLReal) (int32_t) l;
+                right = (GMLReal) (int32_t) r;
+                top = (GMLReal) (int32_t) t;
+                bottom = (GMLReal) (int32_t) b;
                 VM_BBOX_SOFT(runner, bbox_int);
                 done = true;
             }
