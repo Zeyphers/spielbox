@@ -129,16 +129,16 @@
   runs natively, pushes included, collision_circle is skipped for patches
   the player is nowhere near, and patches that cannot reach the screen
   draw nothing.
-- [ ] **Pushing through the snow floor draws 14-29 of 30** (device test
-  09, frames 120-210; 30 of 30 before the player reaches the dots). Timed
-  on the iPod while pushing, the snow floor's Draw is about 17.5 ms a
-  frame: rebuilding the pushed dots' circles ~4.8 (27 a frame, ~170 us
-  each, half corners and half triangles), draw_circle calls ~4 (~10 us
-  each, almost none of it the cached replay), the 16 patches' own work
-  ~3 (120 us each reading and comparing their arrays, double-precision
-  soft float), camera moves ~1.7, collision_circle ~1.4, pushing ~1.
-  Legacy-array indexing without the division did not help; the cost is
-  the double compares.
+- [ ] **Pushing through the snow floor draws 15-29 of 30** (device test
+  09, frames 120-210; 30 of 30 before the player reaches the dots). A
+  drawn frame there is about 37 ms against 33: the snow floor's Draw
+  14-17 ms, the rest of the drawing ~5.5, the step ~7, present ~5. Each
+  float compare, subtract or multiply is a library call of about 0.5 us
+  on the iPod (GMLReal is a float). Of the snow floor's time, rebuilding
+  the pushed dots' circles is ~4.5 ms (~170 us each, half corners and
+  half triangles), the draw_circle calls ~3 (~8 us each; most of it the
+  circle table's lookup, which touches a 1.7 KB entry per way),
+  collision_circle ~1.4, camera moves ~1.7, pushing ~1.
 
 ## Tests
 
