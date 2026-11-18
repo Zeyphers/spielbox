@@ -19,6 +19,16 @@
 #include <string.h>
 #include <math.h>
 
+/* The firmware builds with -ffreestanding, which makes every memcpy and
+ * memset a library call. Most of the engine's are a few bytes (a bytecode
+ * word on every instruction, a float's bits), which the builtins make a
+ * load or a store; a size known only at run time still calls the
+ * firmware's. */
+#if defined(__GNUC__) && !defined(memcpy)
+#define memcpy(d, s, n) __builtin_memcpy((d), (s), (n))
+#define memset(d, c, n) __builtin_memset((d), (c), (n))
+#endif
+
 #ifndef SEEK_SET
 #define SEEK_SET 0
 #endif
