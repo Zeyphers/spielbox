@@ -88,6 +88,13 @@ typedef struct {
     uint8_t la[256];
 } SWBlendTables;
 
+/* A translucent solid fill not yet applied: its rectangle and tables. */
+#define SW_FILL_LIST 16
+typedef struct {
+    int32_t x0, y0, x1, y1;
+    SWBlendTables bt;
+} SWPendingFill;
+
 /* One solid fill's red and green curves as one table, indexed by a pixel's
  * top eleven bits, and its blue curve in bytes (blue never exceeds 31). */
 typedef struct {
@@ -263,14 +270,16 @@ typedef struct SWRenderer {
      * copied back into it before either is next touched (swSurfaceSettle,
      * swHostWrite) unless a full clear of the surface comes first. */
     int32_t swappedSurface;
-    /* A translucent solid fill not yet applied (swFillRectFb): a following
-     * fill of the same rectangle and target folds into its tables, so the
-     * firestorm's three stacked screen overlays are one pass, not three. Any
-     * other use of the pixels applies it first (swFlushFill). */
+    /* Translucent solid fills not yet applied (swFillRectFb), in order, on
+     * one target: a fill of the last one's rectangle folds into its tables,
+     * so the firestorm's three stacked screen overlays are one pass, and
+     * fills over the same columns are one pass a row (Hotland's bands over
+     * its dimmed screen). Any other use of the pixels applies them first
+     * (swFlushFill). */
     bool fillPending;
     SWTarget* fillTarget;
-    int32_t fillX0, fillY0, fillX1, fillY1;
-    SWBlendTables fillTables;
+    int32_t fillCount;
+    SWPendingFill fills[SW_FILL_LIST];
     SWFillLut fillLut;
     int32_t axisFastX, axisFastY;
     int32_t axisScaleXFix, axisScaleYFix;
@@ -718,19 +727,78 @@ static void swApplyFillLut(SWTarget* t, int32_t x0, int32_t y0,
 #undef SW_LUT_PX
 }
 
-static void swFlushFill(SWRenderer* r) {
-    SWTarget* t = r->fillTarget;
+/* Applies q's tables after p's: each channel's result depends only on that
+ * channel, so the two passes are one table. */
+static void swComposeFill(SWBlendTables* p, const SWBlendTables* q,
+                          bool withAlpha) {
+    for (int32_t d = 0; d < 32; d++)
+        p->lr[d] = q->lr[p->lr[d] >> 11];
+    for (int32_t d = 0; d < 64; d++)
+        p->lg[d] = q->lg[(p->lg[d] >> 5) & 63];
+    for (int32_t d = 0; d < 32; d++)
+        p->lb[d] = q->lb[p->lb[d]];
+    if (withAlpha) {
+        for (int32_t d = 0; d < 256; d++)
+            p->la[d] = q->la[p->la[d]];
+    }
+}
 
-    if (!r->fillPending) return;
-    r->fillPending = false;
+static void swApplyFill(SWRenderer* r, SWTarget* t, int32_t x0, int32_t y0,
+                        int32_t x1, int32_t y1, const SWBlendTables* bt) {
     /* The combined table costs about as much to build as 800 pixels save. */
-    if (!t->alpha && (r->fillX1 - r->fillX0) * (r->fillY1 - r->fillY0) >= 4096) {
-        swApplyFillLut(t, r->fillX0, r->fillY0, r->fillX1, r->fillY1,
-                       &r->fillLut, &r->fillTables);
+    if (!t->alpha && (x1 - x0) * (y1 - y0) >= 4096) {
+        swApplyFillLut(t, x0, y0, x1, y1, &r->fillLut, bt);
         return;
     }
-    swApplyFillTables(t, r->fillX0, r->fillY0, r->fillX1,
-                      r->fillY1, &r->fillTables);
+    swApplyFillTables(t, x0, y0, x1, y1, bt);
+}
+
+static void swFlushFill(SWRenderer* r) {
+    SWTarget* t = r->fillTarget;
+    const SWPendingFill* f = r->fills;
+    int32_t n = r->fillCount, y0, y1;
+    bool sameColumns = true;
+
+    if (!r->fillPending) return;
+    y0 = f[0].y0;
+    y1 = f[0].y1;
+    r->fillPending = false;
+    r->fillCount = 0;
+    for (int32_t i = 1; i < n; i++) {
+        if (f[i].x0 != f[0].x0 || f[i].x1 != f[0].x1) sameColumns = false;
+        if (f[i].y0 < y0) y0 = f[i].y0;
+        if (f[i].y1 > y1) y1 = f[i].y1;
+    }
+    if (n == 1 || !sameColumns) {
+        for (int32_t i = 0; i < n; i++)
+            swApplyFill(r, t, f[i].x0, f[i].y0, f[i].x1, f[i].y1, &f[i].bt);
+        return;
+    }
+    /* Each stretch of rows that the same fills cover: their tables in
+     * order, as one. */
+    for (int32_t y = y0; y < y1;) {
+        uint32_t mask = 0, m;
+        int32_t e = y;
+        SWBlendTables c;
+        bool any = false;
+
+        for (int32_t i = 0; i < n; i++)
+            if (f[i].y0 <= y && y < f[i].y1) mask |= 1u << i;
+        do {
+            e++;
+            m = 0;
+            for (int32_t i = 0; e < y1 && i < n; i++)
+                if (f[i].y0 <= e && e < f[i].y1) m |= 1u << i;
+        } while (e < y1 && m == mask);
+        for (int32_t i = 0; i < n; i++) {
+            if (!(mask & (1u << i))) continue;
+            if (!any) c = f[i].bt;
+            else swComposeFill(&c, &f[i].bt, t->alpha != NULL);
+            any = true;
+        }
+        if (any) swApplyFill(r, t, f[0].x0, y, f[0].x1, e, &c);
+        y = e;
+    }
 }
 
 /* The current target for its size and scale only: the pixels may still owe
@@ -4122,34 +4190,28 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
                     bt.la[d] = (uint8_t) (oa > 255 ? 255 : oa);
                 }
             }
-            if (r->fillPending && r->fillTarget == t && r->fillX0 == x0 &&
-                r->fillY0 == y0 && r->fillX1 == x1 && r->fillY1 == y1) {
+            SWPendingFill* last = r->fillPending ? &r->fills[r->fillCount - 1]
+                                                 : NULL;
+
+            if (last && r->fillTarget == t && last->x0 == x0 &&
+                last->y0 == y0 && last->x1 == x1 && last->y1 == y1) {
                 /* Same rectangle, nothing drawn since: each channel of the
                  * result depends only on that channel of the pixel under it,
                  * so applying the pending tables and then these is one
                  * table, built here once instead of a second pass. */
-                SWBlendTables* p = &r->fillTables;
-
-                for (int32_t d = 0; d < 32; d++)
-                    p->lr[d] = bt.lr[p->lr[d] >> 11];
-                for (int32_t d = 0; d < 64; d++)
-                    p->lg[d] = bt.lg[(p->lg[d] >> 5) & 63];
-                for (int32_t d = 0; d < 32; d++)
-                    p->lb[d] = bt.lb[p->lb[d]];
-                if (t->alpha) {
-                    for (int32_t d = 0; d < 256; d++)
-                        p->la[d] = bt.la[p->la[d]];
-                }
+                swComposeFill(&last->bt, &bt, t->alpha != NULL);
                 return;
             }
-            swFlushFill(r);
+            if (!last || r->fillTarget != t || r->fillCount == SW_FILL_LIST)
+                swFlushFill(r);
+            last = &r->fills[r->fillCount++];
             r->fillPending = true;
             r->fillTarget = t;
-            r->fillX0 = x0;
-            r->fillY0 = y0;
-            r->fillX1 = x1;
-            r->fillY1 = y1;
-            r->fillTables = bt;
+            last->x0 = x0;
+            last->y0 = y0;
+            last->x1 = x1;
+            last->y1 = y1;
+            last->bt = bt;
         }
         return;
     }
