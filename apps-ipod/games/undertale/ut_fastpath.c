@@ -3014,6 +3014,139 @@ static void conv_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath conveyor belts (native)\n");
 }
 
+/* ---- obj_cogsmall Draw ---------------------------------------------- */
+
+/* Hotland's small cogs: each turns its siner, then draws a ring of circles
+ * and a sprite. A cog wholly outside the view draws nothing, so for one
+ * the native Draw does only the rest, the same: siner, the circle
+ * precision, the colour and the counter i as the loop leaves them. A cog
+ * that can reach the view goes to the interpreter. */
+#define UT_COG_SCRIPT "gml_Object_obj_cogsmall_Draw_0"
+#define UT_COG_LENGTH 1068u
+#define UT_COG_BIG_SPRITE 976
+
+static int32_t s_cog_code = -1, s_cog_ck, s_cog_cogno, s_cog_offx, s_cog_offy;
+static int32_t s_cog_siner_var;
+static BuiltinFunc s_cog_prec;
+
+/* The box a sprite covers drawn at (x, y) at scale (sx, sy). */
+static void cog_sprite_box(VMContext *ctx, int32_t spr, GMLReal x, GMLReal y,
+                           GMLReal sx, GMLReal sy, GMLReal box[4], bool *ok)
+{
+    const Sprite *sp;
+    GMLReal a, b;
+
+    if (spr < 0 || (uint32_t) spr >= ctx->dataWin->sprt.count)
+    {
+        *ok = false;
+        return;
+    }
+    sp = &ctx->dataWin->sprt.sprites[spr];
+    a = x - (GMLReal) sp->originX * sx;
+    b = a + (GMLReal) sp->width * sx;
+    box[0] = a < b ? a : b;
+    box[2] = a < b ? b : a;
+    a = y - (GMLReal) sp->originY * sy;
+    b = a + (GMLReal) sp->height * sy;
+    box[1] = a < b ? a : b;
+    box[3] = a < b ? b : a;
+}
+
+static bool cog_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue ck, siner, cogno, offx, offy, spr, xv, yv, wv, hv, r;
+    GMLReal x, y, xs, ys, vx, vy, vw, vh, rx, ry, box[4];
+    bool ok = true;
+    int32_t n;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    ck = Instance_getSelfVar(self, s_cog_ck);
+    siner = Instance_getSelfVar(self, s_cog_siner_var);
+    cogno = Instance_getSelfVar(self, s_cog_cogno);
+    offx = Instance_getSelfVar(self, s_cog_offx);
+    offy = Instance_getSelfVar(self, s_cog_offy);
+    if (!fp_is_number(ck) || !fp_is_number(siner) || !fp_is_number(cogno) ||
+        !fp_is_number(offx) || !fp_is_number(offy))
+        return false;
+    xv = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    yv = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    wv = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    hv = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    vx = RValue_toReal(xv);
+    vy = RValue_toReal(yv);
+    vw = RValue_toReal(wv);
+    vh = RValue_toReal(hv);
+    RValue_free(&xv);
+    RValue_free(&yv);
+    RValue_free(&wv);
+    RValue_free(&hv);
+    if (!(vw > 0 && vh > 0))
+        return false;
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
+    ys = vap_get(ctx, self, s_wf_yscale, "image_yscale");
+    /* The circles: within 0.4 + 8 of the centre on each axis, at its
+     * scale, with a radius of 2 * xscale. */
+    rx = (GMLReal) 10.4 * GMLReal_fabs(xs) + 1;
+    ry = (GMLReal) 8.4 * GMLReal_fabs(ys) + (GMLReal) 2 * GMLReal_fabs(xs) + 1;
+    if (!(x + rx < vx - 2 || x - rx > vx + vw + 2 ||
+          y + ry < vy - 2 || y - ry > vy + vh + 2))
+        return false;
+    spr = VMBuiltins_getVariable(ctx, self, s_conv_spr, "sprite_index", -1);
+    if (fp_cmp(xs, 2) < 0)
+        cog_sprite_box(ctx, RValue_toInt32(spr), x + RValue_toReal(offx),
+                       y + RValue_toReal(offy), xs, ys, box, &ok);
+    else
+        cog_sprite_box(ctx, UT_COG_BIG_SPRITE, x + RValue_toReal(offx),
+                       y + RValue_toReal(offy), xs / (GMLReal) 2,
+                       ys / (GMLReal) 2, box, &ok);
+    RValue_free(&spr);
+    if (!ok || !(box[2] < vx - 2 || box[0] > vx + vw + 2 ||
+                 box[3] < vy - 2 || box[1] > vy + vh + 2))
+        return false;
+
+    if (fp_cmp(RValue_toReal(ck), 0) == 0)
+        Instance_setSelfVar(self, s_cog_siner_var,
+                            snow_add(siner, RValue_makeInt32(6)));
+    else if (fp_cmp(RValue_toReal(ck), 1) == 0)
+        Instance_setSelfVar(self, s_cog_siner_var,
+                            snow_sub(siner, RValue_makeInt32(6)));
+    r = snow_call1(ctx, s_cog_prec,
+                   RValue_makeInt32(fp_cmp(xs, 2) >= 0 ? 8 : 4));
+    RValue_free(&r);
+    for (n = 0; fp_cmp((GMLReal) n, RValue_toReal(cogno)) < 0; n++)
+        if (n == 0)
+        {
+            r = snow_call1(ctx, s_b_draw_set_color, RValue_makeInt32(128));
+            RValue_free(&r);
+        }
+    Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
+    return true;
+}
+
+static void cog_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_COG_SCRIPT);
+
+    s_cog_code = -1;
+    s_cog_prec = VM_findBuiltin(ctx, "draw_set_circle_precision");
+    s_cog_ck = vap_var(ctx, "ck");
+    s_cog_siner_var = vap_var(ctx, "siner");
+    s_cog_cogno = vap_var(ctx, "cogno");
+    s_cog_offx = vap_var(ctx, "offx");
+    s_cog_offy = vap_var(ctx, "offy");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_COG_LENGTH ||
+        s_conv_code < 0 || s_cog_prec == NULL || s_b_draw_set_color == NULL ||
+        ctx->dataWin->sprt.count <= UT_COG_BIG_SPRITE)
+        return;
+    s_cog_code = code;
+    ut_log("UNDERTALE: fastpath small cogs out of view (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -3453,6 +3586,7 @@ void ut_fastpath_init(VMContext *ctx)
     plava_init(ctx);
     lava_init(ctx);
     conv_init(ctx);
+    cog_init(ctx);
     pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -3572,6 +3706,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return pollen_native(ctx, result);
     if (code_index >= 0 && code_index == s_conv_code)
         return conv_native(ctx, result);
+    if (code_index >= 0 && code_index == s_cog_code)
+        return cog_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
