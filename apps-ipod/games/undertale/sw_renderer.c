@@ -4804,9 +4804,12 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
     int64_t crBase = ((int64_t) cr[0] * w0 + (int64_t) cr[1] * w1 + (int64_t) cr[2] * w2) * 65536 / area;
     int64_t cgBase = ((int64_t) cg[0] * w0 + (int64_t) cg[1] * w1 + (int64_t) cg[2] * w2) * 65536 / area;
     int64_t cbBase = ((int64_t) cb[0] * w0 + (int64_t) cb[1] * w1 + (int64_t) cb[2] * w2) * 65536 / area;
-    int32_t crX = (int32_t)((cr[0] * g0x + cr[1] * g1x + cr[2] * g2x) * invArea * 65536.0f);
-    int32_t cgX = (int32_t)((cg[0] * g0x + cg[1] * g1x + cg[2] * g2x) * invArea * 65536.0f);
-    int32_t cbX = (int32_t)((cb[0] * g0x + cb[1] * g1x + cb[2] * g2x) * invArea * 65536.0f);
+    /* Vertex i's weight is its edge function over -area (the edge function
+     * is -area at its own vertex), so a pixel to the right adds 16 * g / area
+     * of it: g per 28.4 unit, sixteen units a pixel. */
+    int32_t crX = (int32_t)((cr[0] * g0x + cr[1] * g1x + cr[2] * g2x) * invArea * 1048576.0f);
+    int32_t cgX = (int32_t)((cg[0] * g0x + cg[1] * g1x + cg[2] * g2x) * invArea * 1048576.0f);
+    int32_t cbX = (int32_t)((cb[0] * g0x + cb[1] * g1x + cb[2] * g2x) * invArea * 1048576.0f);
     int32_t crY = (int32_t)((cr[0] * g0y + cr[1] * g1y + cr[2] * g2y) * invArea * 65536.0f);
     int32_t cgY = (int32_t)((cg[0] * g0y + cg[1] * g1y + cg[2] * g2y) * invArea * 65536.0f);
     int32_t cbY = (int32_t)((cb[0] * g0y + cb[1] * g1y + cb[2] * g2y) * invArea * 65536.0f);
@@ -4836,8 +4839,9 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
             int64_t m = 16 * (int64_t) ey[i];
             int64_t dk = 16 * (int64_t) ex[i];
 
-            if (!positive) { k = -k; m = -m; dk = -dk; }
-            /* covered where k - m * x >= 0 */
+            /* Inside, each edge function has the opposite sign to the
+             * area: covered where k - m * x >= 0 after this. */
+            if (positive) { k = -k; m = -m; dk = -dk; }
             if (m > 0) {
                 limKind[i] = 1;
                 swFloorInit(&lim[i], k, m, dk);
@@ -4863,11 +4867,11 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
         int64_t d2 = 16 * (int64_t) (x0 - x1);
 
         swTruncInit(&colR, ((int64_t) cr[0] * ww0 + (int64_t) cr[1] * ww1 + (int64_t) cr[2] * ww2) * 65536,
-                    ((int64_t) cr[0] * d0 + (int64_t) cr[1] * d1 + (int64_t) cr[2] * d2) * 65536, area);
+                    ((int64_t) cr[0] * d0 + (int64_t) cr[1] * d1 + (int64_t) cr[2] * d2) * 65536, -(int64_t) area);
         swTruncInit(&colG, ((int64_t) cg[0] * ww0 + (int64_t) cg[1] * ww1 + (int64_t) cg[2] * ww2) * 65536,
-                    ((int64_t) cg[0] * d0 + (int64_t) cg[1] * d1 + (int64_t) cg[2] * d2) * 65536, area);
+                    ((int64_t) cg[0] * d0 + (int64_t) cg[1] * d1 + (int64_t) cg[2] * d2) * 65536, -(int64_t) area);
         swTruncInit(&colB, ((int64_t) cb[0] * ww0 + (int64_t) cb[1] * ww1 + (int64_t) cb[2] * ww2) * 65536,
-                    ((int64_t) cb[0] * d0 + (int64_t) cb[1] * d1 + (int64_t) cb[2] * d2) * 65536, area);
+                    ((int64_t) cb[0] * d0 + (int64_t) cb[1] * d1 + (int64_t) cb[2] * d2) * 65536, -(int64_t) area);
     }
 
     {
