@@ -2400,11 +2400,55 @@ static inline __attribute__((always_inline)) void swBlendRowAlphaImpl(
     }
 }
 
+/* swBlendFast with its 32-step weight k given. k = 32 gives s exactly and
+ * k = 0 gives d. */
+static inline __attribute__((always_inline)) uint16_t swBlendFastK(
+    uint16_t s, uint16_t d, uint32_t k) {
+    uint32_t s32 = ((uint32_t) s | ((uint32_t) s << 16)) & 0x07E0F81Fu;
+    uint32_t d32 = ((uint32_t) d | ((uint32_t) d << 16)) & 0x07E0F81Fu;
+    uint32_t r = (d32 + (((s32 - d32) * k) >> 5)) & 0x07E0F81Fu;
+
+    return (uint16_t) (r | (r >> 16));
+}
+
+/* swBlendRowAlphaImpl's common case, with no target alpha: each texel
+ * alpha's weight at the draw's alpha comes from a table, so the divide and
+ * both end tests are one load. */
 static __attribute__((noinline)) void swBlendRowAlphaInside(
     uint16_t* dst, const uint16_t* srcRow, const uint8_t* alphaRow,
     int32_t u, int32_t uStep, int32_t n, uint32_t drawA) {
-    swBlendRowAlphaImpl(dst, NULL, srcRow, alphaRow, u, uStep, n, 0, false,
-                        drawA);
+    static uint8_t kt[256];
+    static uint32_t ktA = 256;
+
+    if (ktA != drawA) {
+        for (uint32_t ta = 0; ta < 256; ta++) {
+            uint32_t a = drawA == 255 ? ta : swDiv255(ta * drawA);
+
+            kt[ta] = (uint8_t) ((a + 4u) >> 3);
+        }
+        ktA = drawA;
+    }
+    if (uStep == 65536) {
+        const uint16_t* src = srcRow + (u >> 16);
+        const uint8_t* al = alphaRow + (u >> 16);
+
+        for (int32_t k = 0; k < n; k++) {
+            uint32_t w = kt[al[k]];
+
+            if (w == 0) continue;
+            if (w == 32) dst[k] = src[k];
+            else dst[k] = swBlendFastK(src[k], dst[k], w);
+        }
+        return;
+    }
+    for (int32_t k = 0; k < n; k++, u += uStep) {
+        int32_t tx = u >> 16;
+        uint32_t w = kt[alphaRow[tx]];
+
+        if (w == 0) continue;
+        if (w == 32) dst[k] = srcRow[tx];
+        else dst[k] = swBlendFastK(srcRow[tx], dst[k], w);
+    }
 }
 
 static __attribute__((noinline)) void swBlendRowAlpha(
