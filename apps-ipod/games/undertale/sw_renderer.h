@@ -62,4 +62,12 @@ enum { SW_FAST_MISS_COLOR, SW_FAST_MISS_TRANSFORM, SW_FAST_MISS_UV,
 void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out);
 void SWRenderer_resetDrawStats(Renderer* renderer);
 
+/* n copies of a whole-width row of a sprite side by side, each its width
+ * apart, as n draw_sprite_part calls at x, x + width, ... draw them: one
+ * draw instead of n. False, having drawn nothing, when the sprite or the
+ * view does not allow it. */
+bool SWRenderer_drawSpritePartRow(Renderer* renderer, int32_t spriteIndex,
+                                  int32_t subimg, int32_t top, int32_t width,
+                                  int32_t height, float x, float y, int32_t n);
+
 #endif /* _BS_SW_RENDERER_H_ */

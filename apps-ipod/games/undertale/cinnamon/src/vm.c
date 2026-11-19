@@ -4321,14 +4321,17 @@ RValue VM_callCodeIndex(VMContext* ctx, int32_t codeIndex, RValue* args, int32_t
 
     ctx->savearefBalance = 0;
 
-    // Execute the callee
+    // Execute the callee: natively when the fast path has it, as an event is
+    RValue result;
+    if (!ut_fastpath_try_execute(ctx, codeIndex, &result)) {
 #ifdef ENABLE_VM_GML_PROFILER
-    Profiler_enter(ctx->profiler, code->name);
+        Profiler_enter(ctx->profiler, code->name);
 #endif
-    RValue result = executeLoop(ctx);
+        result = executeLoop(ctx);
 #ifdef ENABLE_VM_GML_PROFILER
-    Profiler_exit(ctx->profiler);
+        Profiler_exit(ctx->profiler);
 #endif
+    }
 
     requireMessage(ctx->savearefBalance == 0, "SAVEAREF/RESTOREAREF imbalance at end of VM_callCodeIndex (unpaired SAVEAREF)");
 

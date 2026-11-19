@@ -629,8 +629,8 @@ static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
         }
         /* Two pixels a store while the row allows it: the curves' RGB565
          * halves go out as one 32-bit write, half the memory traffic of two.
-         * memcpy is the load and store, without the aliasing rules a cast
-         * would break. */
+         * The pair is word aligned here; a memcpy would be a library call,
+         * since the compiler cannot see that. */
         if (((((size_t) y * (size_t) t->w) + (size_t) x0) & 1u) != 0 &&
             x < x1) {
             uint16_t d = *dst;
@@ -643,7 +643,7 @@ static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
             uint32_t two, out;
             uint16_t d0, d1;
 
-            memcpy(&two, dst, sizeof(two));
+            two = *(const SWWord*) (const void*) dst;
             d0 = (uint16_t) two;
             d1 = (uint16_t) (two >> 16);
             out = (uint32_t) (bt->lr[(d0 >> 11) & 31] |
@@ -651,7 +651,7 @@ static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
                   ((uint32_t) (bt->lr[(d1 >> 11) & 31] |
                                bt->lg[(d1 >> 5) & 63] | bt->lb[d1 & 31])
                    << 16);
-            memcpy(dst, &out, sizeof(out));
+            *(SWWord*) (void*) dst = out;
         }
         if (x < x1) {
             uint16_t d = *dst;
@@ -5174,6 +5174,10 @@ static void swDrawSpritePart(Renderer* renderer, int32_t tpagIndex,
         p1x = x + (float) srcW * xscale; p1y = y;
         p2x = p1x; p2y = y + (float) srcH * yscale;
         p3x = x; p3y = p2y;
+        if (swFloatFinite(p0x) && swFloatFinite(p0y) &&
+            swFloatFinite(p2x) && swFloatFinite(p2y) &&
+            swSpriteOutOfView(r, p0x, p0y, p2x, p2y))
+            return;
     } else {
         float angleRad = -angleDeg * ((float) M_PI / 180.0f);
         float c = cosf(angleRad);
@@ -8111,6 +8115,60 @@ void SWRenderer_getDrawStats(Renderer* renderer, SWDrawStats* out) {
     }
     *out = swRenderer(renderer)->stats;
     out->axis_copy_pixels = s_copy_pixels;
+}
+
+bool SWRenderer_drawSpritePartRow(Renderer* renderer, int32_t spriteIndex,
+                                  int32_t subimg, int32_t top, int32_t width,
+                                  int32_t height, float x, float y, int32_t n) {
+    SWRenderer* r = swRenderer(renderer);
+    DataWin* dw = renderer->dataWin;
+    int32_t tpagIndex = Renderer_resolveTPAGIndex(dw, spriteIndex, subimg);
+    const float* m = r->drawTransform.m;
+    TexturePageItem* tpag;
+    SWTexture* tex;
+    SWTexture* wide;
+    int32_t period;
+    float x1, y1;
+
+    if (0 > tpagIndex || n < 2) return false;
+    tpag = &dw->tpag.items[tpagIndex];
+    /* The copies meet edge to edge only when nothing is clipped from the
+     * sides; then the rows are a whole number of pixels apart on screen. */
+    if (tpag->targetX != 0 || width != tpag->sourceWidth ||
+        tpag->targetWidth != tpag->sourceWidth ||
+        tpag->boundingWidth != tpag->sourceWidth || !r->axisAligned ||
+        !(m[0] > 0.0f) || !swFloatIsInt((float) width * m[0], &period) ||
+        period <= 0)
+        return false;
+    /* Renderer_drawSpritePartExt's clip to the texture's rows. */
+    if (tpag->targetY > top) {
+        int32_t off = tpag->targetY - top;
+
+        y += (float) off;
+        height -= off;
+        top = 0;
+    } else {
+        top -= tpag->targetY;
+    }
+    if (height > tpag->sourceHeight - top) height = tpag->sourceHeight - top;
+    if (0 >= height) return true;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return true;
+    wide = swWideTexture(tex, tpag->sourceX, tpag->sourceWidth, n);
+    if (!wide) return false;
+    /* swDrawSpritePart, unrotated, at scale 1, over all n. */
+    x1 = x + (float) (n * width);
+    y1 = y + (float) height;
+    if (swFloatFinite(x) && swFloatFinite(y) && swFloatFinite(x1) &&
+        swFloatFinite(y1) && swSpriteOutOfView(r, x, y, x1, y1))
+        return true;
+    swDrawTextureQuad(r, wide, (float) tpag->sourceX,
+                      (float) (tpag->sourceY + top),
+                      (float) (tpag->sourceX + n * width),
+                      (float) (tpag->sourceY + top + height),
+                      x, y, x1, y, x1, y1, x, y1,
+                      0xFFFFFFu, 0xFFFFFFu, 0xFFFFFFu, 0xFFFFFFu,
+                      swAlphaByte(renderer->drawAlpha), false);
+    return true;
 }
 
 void SWRenderer_resetDrawStats(Renderer* renderer) {

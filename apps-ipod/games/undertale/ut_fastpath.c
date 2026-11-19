@@ -25,6 +25,7 @@
 #include "stb_ds.h"
 #include "math_compat.h"
 #include "renderer.h"
+#include "sw_renderer.h"
 #include "runner.h"
 #include "ut_engine.h"
 #include "ut_fastpath.h"
@@ -2226,47 +2227,92 @@ static int32_t s_lava_code = -1, s_lava_a;
 static int16_t s_lava_arg0, s_lava_arg1, s_lava_spr, s_lava_img, s_lava_sw;
 static BuiltinFunc s_lava_part;
 
+/* The view's variable ids, from plava_init below. */
+static int32_t s_plava_code;
+static int16_t s_plava_vx, s_plava_vy, s_plava_vw, s_plava_vh;
+
+/* draw_sprite_part's own conversions, then the renderer: the builtin
+ * without its argument handling. */
+static void lava_part(VMContext *ctx, int32_t spr, int32_t img, int32_t top,
+                      int32_t width, GMLReal x, GMLReal y)
+{
+    if (0 > img && ctx->currentInstance != NULL)
+        img = (int32_t) ctx->currentInstance->imageIndex;
+    Renderer_drawSpritePart(ctx->runner->renderer, spr, img, 0, top, width, 2,
+                            (float) x, (float) y);
+}
+
 static bool lava_native(VMContext *ctx, RValue *result)
 {
     Instance *self = ctx->currentInstance;
-    RValue av, spr, img, sw;
-    GMLReal b, c, a, x, y, i, g, f, xx, yy;
+    RValue av, spr, img, sw, xv, yv, wv, hv;
+    GMLReal b, c, x, y, i, g, f, xx, yy, vx, vy, vw, vh;
+    int32_t ispr, iimg, isw;
+    bool cull;
 
     *result = RValue_makeUndefined();
-    if (self == NULL)
+    if (self == NULL || ctx->runner == NULL || ctx->runner->renderer == NULL)
         return false;
     av = Instance_getSelfVar(self, s_lava_a);
     if (!fp_is_number(av))
         return false;
     b = vap_get(ctx, self, s_lava_arg0, "argument0");
     c = vap_get(ctx, self, s_lava_arg1, "argument1");
-    a = RValue_toReal(av) + (GMLReal) 3;
+    /* self.a stays an int while it starts as one, as Add.i.v keeps it. */
+    av = snow_add(av, RValue_makeInt32(3));
     x = vap_get(ctx, self, s_wf_x, "x");
     y = vap_get(ctx, self, s_wf_y, "y");
     spr = VMBuiltins_getVariable(ctx, self, s_lava_spr, "sprite_index", -1);
     img = VMBuiltins_getVariable(ctx, self, s_lava_img, "image_index", -1);
     sw = VMBuiltins_getVariable(ctx, self, s_lava_sw, "sprite_width", -1);
+    ispr = RValue_toInt32(spr);
+    iimg = RValue_toInt32(img);
+    isw = RValue_toInt32(sw);
+    xv = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    yv = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    wv = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    hv = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    vx = RValue_toReal(xv);
+    vy = RValue_toReal(yv);
+    vw = RValue_toReal(wv);
+    vh = RValue_toReal(hv);
+    RValue_free(&xv);
+    RValue_free(&yv);
+    RValue_free(&wv);
+    RValue_free(&hv);
+    cull = vw > 0 && vh > 0 && isw >= 0;
     for (i = 0; fp_cmp(i, 40) < 0; i = i + (GMLReal) 2)
     {
-        a = a + (GMLReal) 1;
-        xx = x + GMLReal_sin(a / b) * c;
+        av = snow_add(av, RValue_makeInt32(1));
+        xx = x + GMLReal_sin(RValue_toReal(av) / b) * c;
+        /* The four columns are one sprite width apart, so a row of them is
+         * one draw; they do not overlap, so their order does not matter. */
+        yy = y + i;
+        if (isw == 100 && iimg >= 0 &&
+            SWRenderer_drawSpritePartRow(ctx->runner->renderer, ispr, iimg,
+                                         (int32_t) i, isw, 2, (float) xx,
+                                         (float) yy, 4))
+        {
+            for (f = 1; fp_cmp(f, 8) < 0; f = f + (GMLReal) 1)
+            {
+                yy = yy + (GMLReal) 40;
+                SWRenderer_drawSpritePartRow(ctx->runner->renderer, ispr,
+                                             iimg, (int32_t) i, isw, 2,
+                                             (float) xx, (float) yy, 4);
+            }
+            continue;
+        }
         for (g = 0; fp_cmp(g, 4) < 0; g = g + (GMLReal) 1)
         {
             yy = y + i;
             for (f = 0; fp_cmp(f, 8) < 0; f = f + (GMLReal) 1)
             {
-                RValue args[8], r;
-
-                args[0] = spr;
-                args[1] = img;
-                args[2] = RValue_makeInt32(0);
-                args[3] = i == 0 ? RValue_makeInt32(0) : RValue_makeReal(i);
-                args[4] = sw;
-                args[5] = RValue_makeInt32(2);
-                args[6] = RValue_makeReal(xx);
-                args[7] = RValue_makeReal(yy);
-                r = s_lava_part(ctx, args, 8);
-                RValue_free(&r);
+                /* A strip outside the view by a pixel's margin draws
+                 * nothing. */
+                if (!cull ||
+                    !(xx + (GMLReal) isw < vx - 2 || xx > vx + vw + 2 ||
+                      yy + 2 < vy - 2 || yy > vy + vh + 2))
+                    lava_part(ctx, ispr, iimg, (int32_t) i, isw, xx, yy);
                 yy = yy + (GMLReal) 40;
             }
             xx = xx + (GMLReal) 100;
@@ -2275,7 +2321,7 @@ static bool lava_native(VMContext *ctx, RValue *result)
     RValue_free(&spr);
     RValue_free(&img);
     RValue_free(&sw);
-    Instance_setSelfVar(self, s_lava_a, RValue_makeReal(a));
+    Instance_setSelfVar(self, s_lava_a, av);
     return true;
 }
 
@@ -2293,7 +2339,8 @@ static void lava_init(VMContext *ctx)
     s_lava_spr = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_index");
     s_lava_img = (int16_t) VMBuiltins_resolveBuiltinVarId("image_index");
     s_lava_sw = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_width");
-    if (s_lava_part == NULL || s_lava_arg0 == BUILTIN_VAR_UNKNOWN ||
+    if (s_lava_part == NULL || s_plava_code < 0 ||
+        s_lava_arg0 == BUILTIN_VAR_UNKNOWN ||
         s_lava_arg1 == BUILTIN_VAR_UNKNOWN || s_lava_spr == BUILTIN_VAR_UNKNOWN ||
         s_lava_img == BUILTIN_VAR_UNKNOWN || s_lava_sw == BUILTIN_VAR_UNKNOWN ||
         s_wf_x == BUILTIN_VAR_UNKNOWN || s_wf_y == BUILTIN_VAR_UNKNOWN)
@@ -3277,10 +3324,10 @@ void ut_fastpath_init(VMContext *ctx)
     div_init(ctx);
     wf_init(ctx);
     glow_init(ctx);
-    lava_init(ctx);
     ofr_init(ctx);
     sign_init(ctx);
     plava_init(ctx);
+    lava_init(ctx);
     pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
