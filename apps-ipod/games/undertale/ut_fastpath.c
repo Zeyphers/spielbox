@@ -62,6 +62,7 @@ static int32_t s_var_vtext = -1;
 static int32_t s_var_language = -1;
 static int32_t s_var_typer = -1;
 static int32_t s_var_faceemotion = -1;
+static int32_t s_var_flag = -1;
 static int32_t s_var_direction = -1;
 static int32_t s_var_hspeed = -1;
 static int32_t s_var_vspeed = -1;
@@ -204,7 +205,7 @@ static bool fp_safe_text(const char *text, int32_t count)
                         goto unsupported;
                     i += 2;
                 }
-                else if (c == 'S')
+                else if (c == 'S' || c == 'M')
                 {
                     if (i + 2 >= count)
                         goto unsupported;
@@ -593,6 +594,22 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
             }
             if (esc == 'S')
             {
+                i += 3;
+                continue;
+            }
+            /* \Mn: global.flag[20] = real(n), a speaker's animation. */
+            if (esc == 'M')
+            {
+                RValue fl = Instance_getSelfVar(st->global, s_var_flag);
+                RValue *slot;
+                char d = st->text[i + 2];
+
+                if (d < '0' || d > '9' || fl.type != RVALUE_ARRAY ||
+                    fl.array == NULL || fl.array->refCount != 1 ||
+                    (slot = GMLArray_slot(fl.array, 20)) == NULL)
+                    return false;
+                RValue_free(slot);
+                *slot = RValue_makeReal((GMLReal) (d - '0'));
                 i += 3;
                 continue;
             }
@@ -3969,6 +3986,7 @@ void ut_fastpath_init(VMContext *ctx)
     s_var_language = fp_var(ctx, "language");
     s_var_typer = fp_var(ctx, "typer");
     s_var_faceemotion = fp_var(ctx, "faceemotion");
+    s_var_flag = fp_var(ctx, "flag");
     s_var_direction = fp_var(ctx, "direction");
     s_var_hspeed = fp_var(ctx, "hspeed");
     s_var_vspeed = fp_var(ctx, "vspeed");
