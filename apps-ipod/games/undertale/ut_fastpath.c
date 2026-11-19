@@ -2689,6 +2689,160 @@ static void plava_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath Hotland lava floor (native)\n");
 }
 
+/* ---- obj_pollener Draw ---------------------------------------------- */
+
+/* Waterfall's drifting pollen: a hundred specks in self arrays, each
+ * fading in and out as it drifts, drawn as a circle, and respawned with
+ * five random() calls when it has faded. The native Draw does the same
+ * arithmetic and calls in the same order, and skips the alpha and circle
+ * of a speck outside the view, which draws nothing. */
+#define UT_POLLEN_SCRIPT "gml_Object_obj_pollener_Draw_0"
+#define UT_POLLEN_LENGTH 940u
+#define UT_POLLEN_COUNT 100
+
+enum { PL_ALPHA, PL_TRUE, PL_X, PL_Y, PL_SIZE, PL_HS, PL_VS, PL_N };
+static const char *const s_pollen_names[PL_N] = {
+    "pollenalpha", "truepollenalpha", "pollenx", "polleny", "pollensize",
+    "pollenhspeed", "pollenvspeed" };
+static int32_t s_pollen_code = -1, s_pollen_var[PL_N];
+static BuiltinFunc s_pollen_prec, s_pollen_alpha;
+
+static void pollen_call1(VMContext *ctx, BuiltinFunc f, RValue a)
+{
+    RValue r = vap_call(ctx, f, &a, 1);
+
+    RValue_free(&r);
+}
+
+static void pollen_set(RValue *slot, RValue v)
+{
+    RValue_free(slot);
+    *slot = v;
+}
+
+static bool pollen_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    GMLArray *arr[PL_N];
+    RValue xv, yv, wv, hv, rw, rh, args[4], r;
+    GMLReal vx, vy, vw, vh;
+    bool cull;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    for (int k = 0; k < PL_N; k++)
+    {
+        RValue v = Instance_getSelfVar(self, s_pollen_var[k]);
+
+        if (v.type != RVALUE_ARRAY || v.array == NULL ||
+            v.array->refCount != 1)
+            return false;
+        arr[k] = v.array;
+        for (int32_t i = 0; i < UT_POLLEN_COUNT; i++)
+        {
+            RValue *slot = GMLArray_slot(arr[k], i);
+
+            if (slot == NULL || (k != PL_TRUE && !fp_is_number(*slot)))
+                return false;
+        }
+    }
+    pollen_call1(ctx, s_pollen_prec, RValue_makeInt32(0));
+    pollen_call1(ctx, s_b_draw_set_color, RValue_makeInt32(65535));
+    xv = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    yv = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    wv = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    hv = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    vx = RValue_toReal(xv);
+    vy = RValue_toReal(yv);
+    vw = RValue_toReal(wv);
+    vh = RValue_toReal(hv);
+    RValue_free(&xv);
+    RValue_free(&yv);
+    RValue_free(&wv);
+    RValue_free(&hv);
+    cull = vw > 0 && vh > 0;
+
+    for (int32_t i = 0; i < UT_POLLEN_COUNT; i++)
+    {
+        RValue *a = GMLArray_slot(arr[PL_ALPHA], i);
+        RValue *t = GMLArray_slot(arr[PL_TRUE], i);
+        RValue *x = GMLArray_slot(arr[PL_X], i);
+        RValue *y = GMLArray_slot(arr[PL_Y], i);
+        RValue *sz = GMLArray_slot(arr[PL_SIZE], i);
+        RValue *hs = GMLArray_slot(arr[PL_HS], i);
+        RValue *vs = GMLArray_slot(arr[PL_VS], i);
+        GMLReal av = RValue_toReal(*a) + (GMLReal) 0.03;
+        GMLReal tv, cx, cy, cr;
+
+        pollen_set(a, RValue_makeReal(av));
+        tv = av;
+        if (fp_cmp(av, 2) >= 0)
+            tv = (GMLReal) 4 - av;
+        pollen_set(t, RValue_makeReal(tv));
+        pollen_set(x, RValue_makeReal(RValue_toReal(*x) +
+                                      RValue_toReal(*hs) * tv / (GMLReal) 4));
+        pollen_set(y, RValue_makeReal(RValue_toReal(*y) +
+                                      RValue_toReal(*vs) * tv / (GMLReal) 4));
+        if (fp_cmp(tv, 0) <= 0)
+        {
+            rw = VMBuiltins_getVariable(ctx, self, s_plava_rw, "room_width", -1);
+            pollen_set(x, vap_call(ctx, s_b_random, &rw, 1));
+            RValue_free(&rw);
+            rh = VMBuiltins_getVariable(ctx, self, s_plava_rh, "room_height", -1);
+            pollen_set(y, vap_call(ctx, s_b_random, &rh, 1));
+            RValue_free(&rh);
+            r = snow_call1(ctx, s_b_random, RValue_makeInt32(3));
+            pollen_set(sz, snow_add(r, RValue_makeInt32(1)));
+            RValue_free(&r);
+            r = snow_call1(ctx, s_b_random, RValue_makeInt32(2));
+            pollen_set(hs, snow_sub(r, RValue_makeInt32(1)));
+            RValue_free(&r);
+            r = snow_call1(ctx, s_b_random, RValue_makeInt32(2));
+            pollen_set(vs, snow_sub(r, RValue_makeInt32(1)));
+            RValue_free(&r);
+            pollen_set(a, RValue_makeInt32(0));
+        }
+        cx = RValue_toReal(*x);
+        cy = RValue_toReal(*y);
+        cr = RValue_toReal(*sz);
+        /* Outside the view by more than the radius and a pixel's offset. */
+        if (cull && cr >= 0 && cr <= 8 &&
+            (cx + cr + 2 < vx || cx - cr - 2 > vx + vw ||
+             cy + cr + 2 < vy || cy - cr - 2 > vy + vh))
+            continue;
+        pollen_call1(ctx, s_pollen_alpha, *t);
+        args[0] = *x;
+        args[1] = *y;
+        args[2] = *sz;
+        args[3] = RValue_makeInt32(0);
+        r = snow_draw_circle(ctx, args);
+        RValue_free(&r);
+    }
+    Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(UT_POLLEN_COUNT));
+    pollen_call1(ctx, s_pollen_alpha, RValue_makeInt32(1));
+    return true;
+}
+
+static void pollen_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_POLLEN_SCRIPT);
+
+    s_pollen_code = -1;
+    s_pollen_prec = VM_findBuiltin(ctx, "draw_set_circle_precision");
+    s_pollen_alpha = VM_findBuiltin(ctx, "draw_set_alpha");
+    for (int k = 0; k < PL_N; k++)
+        s_pollen_var[k] = vap_var(ctx, s_pollen_names[k]);
+    if (code < 0 ||
+        ctx->dataWin->code.entries[code].length != UT_POLLEN_LENGTH ||
+        s_pollen_prec == NULL || s_pollen_alpha == NULL ||
+        s_b_draw_circle == NULL || s_b_draw_set_color == NULL ||
+        s_b_random == NULL || s_plava_code < 0)
+        return;
+    s_pollen_code = code;
+    ut_log("UNDERTALE: fastpath pollen (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -3127,6 +3281,7 @@ void ut_fastpath_init(VMContext *ctx)
     ofr_init(ctx);
     sign_init(ctx);
     plava_init(ctx);
+    pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -3241,6 +3396,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return sign_native(ctx, result);
     if (code_index >= 0 && code_index == s_plava_code)
         return plava_native(ctx, result);
+    if (code_index >= 0 && code_index == s_pollen_code)
+        return pollen_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
