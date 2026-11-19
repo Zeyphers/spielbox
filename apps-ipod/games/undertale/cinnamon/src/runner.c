@@ -824,6 +824,18 @@ typedef struct {
     uint32_t idx;
 } DrawSortItem;
 
+static inline DrawSortItem drawSortItemOf(const Drawable* d, uint32_t idx) {
+    DrawKey k = drawableKey(d);
+    uint32_t order = (uint32_t) k.order ^ 0x80000000u;
+    DrawSortItem it;
+
+    it.k0 = ~((uint32_t) k.depth ^ 0x80000000u);
+    it.k1 = (uint32_t) k.type;
+    it.k2 = k.type == DRAWABLE_TILE ? order : ~order;
+    it.idx = idx;
+    return it;
+}
+
 static inline bool drawSortLess(const DrawSortItem* a, const DrawSortItem* b) {
     if (a->k0 != b->k0) return a->k0 < b->k0;
     if (a->k1 != b->k1) return a->k1 < b->k1;
@@ -883,15 +895,8 @@ static void sortDrawables(Drawable* d, int32_t n) {
         qsort(d, (size_t) n, sizeof(Drawable), compareDrawables);
         return;
     }
-    for (int32_t i = 0; i < n; i++) {
-        DrawKey k = drawableKey(&d[i]);
-        uint32_t order = (uint32_t) k.order ^ 0x80000000u;
-
-        items[i].k0 = ~((uint32_t) k.depth ^ 0x80000000u);
-        items[i].k1 = (uint32_t) k.type;
-        items[i].k2 = k.type == DRAWABLE_TILE ? order : ~order;
-        items[i].idx = (uint32_t) i;
-    }
+    for (int32_t i = 0; i < n; i++)
+        items[i] = drawSortItemOf(&d[i], (uint32_t) i);
 
     for (int32_t i = 0; i < n;) {
         int32_t j = i + 1;
@@ -948,6 +953,79 @@ static void refreshDrawableDepths(Runner* runner, Drawable* drawables, int32_t c
     }
 }
 
+/* Whether runner->sortedTiles still holds the room's tiles, each at its
+ * depth: the keys are depth and index, so that is all the order needs. */
+static bool sortedTilesCurrent(const Runner* runner, const Room* room) {
+    int32_t n = (int32_t) arrlen(runner->sortedTiles);
+
+    if (runner->sortedTilesFrom != room->tiles || (uint32_t) n != room->tileCount)
+        return false;
+    for (int32_t i = 0; i < n; i++) {
+        const Drawable* d = &runner->sortedTiles[i];
+        if (room->tiles[d->tileIndex].tileDepth != d->depth) return false;
+    }
+    return true;
+}
+
+/* cachedDrawables, holding the instances alone, becomes them and the
+ * room's tiles in draw order: the instances sorted, then merged with the
+ * tiles sorted once. Keys are unique, so this is the one order a sort of
+ * the whole list gives. False, leaving the instances unsorted, without
+ * the memory for it. */
+static bool mergeInstancesWithTiles(Runner* runner, Room* room) {
+    int32_t ni = (int32_t) arrlen(runner->cachedDrawables);
+    int32_t nt, i = 0, j = 0, out = 0;
+    Drawable* inst;
+
+    if (!sortedTilesCurrent(runner, room)) {
+        arrsetlen(runner->sortedTiles, 0);
+        repeat(room->tileCount, k) {
+            Drawable d;
+            ZERO_STRUCT(d);
+            d.type = DRAWABLE_TILE;
+            d.depth = room->tiles[k].tileDepth;
+            d.tileIndex = (int32_t) k;
+            arrput(runner->sortedTiles, d);
+        }
+        if (arrlen(runner->sortedTiles) > 1)
+            sortDrawables(runner->sortedTiles, (int32_t) arrlen(runner->sortedTiles));
+        runner->sortedTilesFrom = room->tiles;
+    }
+    nt = (int32_t) arrlen(runner->sortedTiles);
+    if (ni > 1) sortDrawables(runner->cachedDrawables, ni);
+    inst = malloc(sizeof(*inst) * (size_t) (ni > 0 ? ni : 1));
+    if (inst == nullptr) return false;
+    memcpy(inst, runner->cachedDrawables, sizeof(*inst) * (size_t) ni);
+    arrsetlen(runner->cachedDrawables, ni + nt);
+    while (i < ni && j < nt) {
+        DrawSortItem a = drawSortItemOf(&inst[i], 0);
+        DrawSortItem b = drawSortItemOf(&runner->sortedTiles[j], 0);
+
+        if (drawSortLess(&a, &b)) runner->cachedDrawables[out++] = inst[i++];
+        else runner->cachedDrawables[out++] = runner->sortedTiles[j++];
+    }
+    while (i < ni) runner->cachedDrawables[out++] = inst[i++];
+    while (j < nt) runner->cachedDrawables[out++] = runner->sortedTiles[j++];
+    free(inst);
+    return true;
+}
+
+/* cachedDrawables' instances in order, for the passes that draw no
+ * tiles. */
+static Drawable* drawPassInstances(Runner* runner, int32_t* count) {
+    if (runner->instanceDrawablesFor != runner->drawableListVersion + 1) {
+        int32_t n = (int32_t) arrlen(runner->cachedDrawables);
+
+        arrsetlen(runner->instanceDrawables, 0);
+        for (int32_t i = 0; i < n; i++)
+            if (runner->cachedDrawables[i].type == DRAWABLE_INSTANCE)
+                arrput(runner->instanceDrawables, runner->cachedDrawables[i]);
+        runner->instanceDrawablesFor = runner->drawableListVersion + 1;
+    }
+    *count = (int32_t) arrlen(runner->instanceDrawables);
+    return runner->instanceDrawables;
+}
+
 // Rebuilds runner->cachedDrawables when invalidated. Two-tier strategy:
 //   structureDirty - the SET of entries changed (instance/layer create or destroy, room change). Drop the cache and re-add every instance/tile/runtime-layer, then sort.
 //   sortDirty only - the entries are the same but .depth values may have shifted. Refresh depths from the live sources and only sort if the order actually broke.
@@ -972,6 +1050,13 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
             arrput(runner->cachedDrawables, d);
         }
 
+        if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0) &&
+            mergeInstancesWithTiles(runner, room)) {
+            runner->drawableListVersion++;
+            runner->drawableListStructureDirty = false;
+            runner->drawableListSortDirty = false;
+            return;
+        }
         if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0)) {
             repeat(room->tileCount, i) {
                 RoomTile* tile = &room->tiles[i];
@@ -1009,7 +1094,25 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         int32_t count = (int32_t) arrlen(runner->cachedDrawables);
         refreshDrawableDepths(runner, runner->cachedDrawables, count);
         if (count > 1 && !isDrawableArraySorted(runner->cachedDrawables, count)) {
-            sortDrawables(runner->cachedDrawables, count);
+            Room* room = runner->currentRoom;
+            int32_t ni = 0;
+
+            /* The tiles keep their order: the instances alone are sorted
+             * again and merged back. */
+            if (room != nullptr &&
+                !DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0)) {
+                for (int32_t i = 0; i < count; i++)
+                    if (runner->cachedDrawables[i].type == DRAWABLE_INSTANCE)
+                        runner->cachedDrawables[ni++] = runner->cachedDrawables[i];
+                arrsetlen(runner->cachedDrawables, ni);
+                if (!mergeInstancesWithTiles(runner, room)) {
+                    runner->drawableListStructureDirty = true;
+                    rebuildDrawableCacheIfDirty(runner);
+                    return;
+                }
+            } else {
+                sortDrawables(runner->cachedDrawables, count);
+            }
             runner->drawableListVersion++;
         }
         runner->drawableListSortDirty = false;
@@ -1026,7 +1129,12 @@ void Runner_draw(Runner* runner) {
     if (!DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0))
         drawGMS1Backgrounds(runner, false);
 
-    fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_BEGIN);
+    {
+        int32_t n;
+        Drawable* inst = drawPassInstances(runner, &n);
+
+        fireDrawSubtype(runner, inst, n, DRAW_BEGIN);
+    }
 
     // Draw interleaved tiles and instances
     int32_t i = 0;
@@ -1290,7 +1398,12 @@ void Runner_draw(Runner* runner) {
         }
     }
 
-    fireDrawSubtype(runner, runner->cachedDrawables, drawableCount, DRAW_END);
+    {
+        int32_t n;
+        Drawable* inst = drawPassInstances(runner, &n);
+
+        fireDrawSubtype(runner, inst, n, DRAW_END);
+    }
 
     // Draw foreground backgrounds (in front of instances, behind GUI)
     drawGMS1Backgrounds(runner, true);
@@ -1314,8 +1427,8 @@ static void endGuiPass(Runner* runner) {
 
 void Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t targetW, int32_t targetH) {
     rebuildDrawableCacheIfDirty(runner);
-    Drawable* drawables = runner->cachedDrawables;
-    int32_t drawableCount = (int32_t) arrlen(drawables);
+    int32_t drawableCount;
+    Drawable* drawables = drawPassInstances(runner, &drawableCount);
 
     int32_t guiW = runner->guiWidth > 0 ? runner->guiWidth : targetW;
     int32_t guiH = runner->guiHeight > 0 ? runner->guiHeight : targetH;
@@ -1328,8 +1441,8 @@ void Runner_drawGUI(Runner* runner, int32_t windowW, int32_t windowH, int32_t ta
 
 void Runner_drawPre(Runner* runner, int32_t windowW, int32_t windowH) {
     rebuildDrawableCacheIfDirty(runner);
-    Drawable* drawables = runner->cachedDrawables;
-    int32_t drawableCount = (int32_t) arrlen(drawables);
+    int32_t drawableCount;
+    Drawable* drawables = drawPassInstances(runner, &drawableCount);
 
     // Pre Draw runs before the app-surface blit, so it targets the application surface.
     beginGuiPass(runner, windowW, windowH, windowW, windowH, runner->applicationSurfaceId);
@@ -1339,8 +1452,8 @@ void Runner_drawPre(Runner* runner, int32_t windowW, int32_t windowH) {
 
 void Runner_drawPost(Runner* runner, int32_t windowW, int32_t windowH) {
     rebuildDrawableCacheIfDirty(runner);
-    Drawable* drawables = runner->cachedDrawables;
-    int32_t drawableCount = (int32_t) arrlen(drawables);
+    int32_t drawableCount;
+    Drawable* drawables = drawPassInstances(runner, &drawableCount);
 
     beginGuiPass(runner, windowW, windowH, windowW, windowH, RENDER_TARGET_HOST_FRAMEBUFFER);
     fireDrawSubtype(runner, drawables, drawableCount, DRAW_POST);

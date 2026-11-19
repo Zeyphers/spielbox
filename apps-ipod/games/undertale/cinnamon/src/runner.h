@@ -548,6 +548,15 @@ struct Runner {
     uint32_t drawableListVersion;
     // Bumped whenever a room tile or a tile layer's visibility or offset may have changed.
     uint32_t tileStateVersion;
+    // The room's tiles in draw order, sorted once and merged with the
+    // instances whenever cachedDrawables is rebuilt; checked against the
+    // room's tiles before each use.
+    Drawable* sortedTiles; // stb_ds array
+    const RoomTile* sortedTilesFrom;
+    // cachedDrawables' instances in order, for the draw passes that draw no
+    // tiles; current while instanceDrawablesFor == drawableListVersion + 1.
+    Drawable* instanceDrawables; // stb_ds array
+    uint32_t instanceDrawablesFor;
     // Struct instances created by @@NewGMLObject@@. Reuses Instance with objectIndex=STRUCT_OBJECT_INDEX.
     // Tracked separately so event/step/draw iteration over runner->instances stays clean.
     Instance** structInstances;
