@@ -2423,8 +2423,9 @@ static void anti_call1(VMContext *ctx, BuiltinFunc fn, RValue v)
 static bool anti_native(VMContext *ctx, RValue *result)
 {
     Instance *self = ctx->currentInstance;
-    RValue siner;
-    GMLReal sn, x, y, xs, i;
+    RValue siner, xv, yv, wv, hv;
+    GMLReal sn, x, y, xs, i, vx, vy, vw, vh, x0, x1;
+    bool cull;
 
     *result = RValue_makeUndefined();
     if (self == NULL)
@@ -2437,15 +2438,35 @@ static bool anti_native(VMContext *ctx, RValue *result)
     x = vap_get(ctx, self, s_wf_x, "x");
     y = vap_get(ctx, self, s_wf_y, "y");
     xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
+    xv = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    yv = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    wv = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    hv = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    vx = RValue_toReal(xv);
+    vy = RValue_toReal(yv);
+    vw = RValue_toReal(wv);
+    vh = RValue_toReal(hv);
+    RValue_free(&xv);
+    RValue_free(&yv);
+    RValue_free(&wv);
+    RValue_free(&hv);
+    x0 = x < x + (GMLReal) 20 * xs ? x : x + (GMLReal) 20 * xs;
+    x1 = x < x + (GMLReal) 20 * xs ? x + (GMLReal) 20 * xs : x;
+    cull = vw > 0 && vh > 0;
     for (i = wf_counter(self, s_wf_i, true, 0); fp_cmp(i, 8) < 0;
          i = wf_counter(self, s_wf_i, false, i + (GMLReal) 1))
     {
+        GMLReal top = (y + (GMLReal) 16) - i * (GMLReal) 5;
+
         anti_call1(ctx, s_anti_alpha,
                    RValue_makeReal((GMLReal_sin(sn / (GMLReal) 12) *
                                     (GMLReal) 0.5 + (GMLReal) 0.5) *
                                    ((GMLReal) 1 - i / (GMLReal) 8)));
         anti_call1(ctx, s_anti_color, RValue_makeInt32(0));
-        ofr_draw(ctx, self, RValue_makeReal(x),
+        /* A rectangle outside the view by two pixels draws nothing. */
+        if (!cull || !(x1 + 2 < vx || x0 - 2 > vx + vw ||
+                       top + 6 < vy || top - 2 > vy + vh))
+            ofr_draw(ctx, self, RValue_makeReal(x),
                  RValue_makeReal((y + (GMLReal) 16) - i * (GMLReal) 5),
                  RValue_makeReal(x + (GMLReal) 20 * xs),
                  RValue_makeReal((y + (GMLReal) 20) - i * (GMLReal) 5));
