@@ -2911,6 +2911,109 @@ static void pollen_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath pollen (native)\n");
 }
 
+/* ---- obj_conveyor_parent Draw ---------------------------------------- */
+
+/* Hotland's conveyor belts: each draws its sprite on a grid of 20-pixel
+ * cells, image_xscale across and image_yscale down, and a room has dozens
+ * of them, most out of view. The native Draw makes the same
+ * draw_sprite_ext calls with the same arguments for the cells that can
+ * reach the view and skips the rest, which draw nothing. */
+#define UT_CONV_SCRIPT "gml_Object_obj_conveyor_parent_Draw_0"
+#define UT_CONV_LENGTH 256u
+
+static int32_t s_conv_code = -1;
+static int16_t s_conv_alpha, s_conv_spr, s_conv_img;
+
+static bool conv_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue spr, img, alpha, xv, yv, wv, hv;
+    GMLReal xs, ys, x, y, vx, vy, vw, vh, ox = 0, oy = 0, sw = 0, sh = 0;
+    int32_t ispr;
+    bool cull;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    spr = VMBuiltins_getVariable(ctx, self, s_conv_spr, "sprite_index", -1);
+    ispr = RValue_toInt32(spr);
+    xv = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    yv = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    wv = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    hv = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    vx = RValue_toReal(xv);
+    vy = RValue_toReal(yv);
+    vw = RValue_toReal(wv);
+    vh = RValue_toReal(hv);
+    RValue_free(&xv);
+    RValue_free(&yv);
+    RValue_free(&wv);
+    RValue_free(&hv);
+    cull = vw > 0 && vh > 0 && ispr >= 0 &&
+           (uint32_t) ispr < ctx->dataWin->sprt.count;
+    if (cull)
+    {
+        const Sprite *sp = &ctx->dataWin->sprt.sprites[ispr];
+
+        ox = (GMLReal) sp->originX;
+        oy = (GMLReal) sp->originY;
+        sw = (GMLReal) sp->width;
+        sh = (GMLReal) sp->height;
+    }
+    img = VMBuiltins_getVariable(ctx, self, s_conv_img, "image_index", -1);
+    alpha = VMBuiltins_getVariable(ctx, self, s_conv_alpha, "image_alpha", -1);
+    xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
+    ys = vap_get(ctx, self, s_wf_yscale, "image_yscale");
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    for (int32_t i = 0; fp_cmp((GMLReal) i, ys) < 0; i++)
+    {
+        GMLReal dy = y + (GMLReal) (i * 20);
+
+        for (int32_t j = 0; fp_cmp((GMLReal) j, xs) < 0; j++)
+        {
+            GMLReal dx = x + (GMLReal) (j * 20);
+            RValue args[9], r;
+
+            if (cull && (dx - ox + sw < vx - 2 || dx - ox > vx + vw + 2 ||
+                         dy - oy + sh < vy - 2 || dy - oy > vy + vh + 2))
+                continue;
+            args[0] = spr;
+            args[1] = img;
+            args[2] = RValue_makeReal(dx);
+            args[3] = RValue_makeReal(dy);
+            args[4] = RValue_makeInt32(1);
+            args[5] = RValue_makeInt32(1);
+            args[6] = RValue_makeInt32(0);
+            args[7] = RValue_makeInt32(16777215);
+            args[8] = alpha;
+            r = s_fg_draw_sprite_ext(ctx, args, 9);
+            RValue_free(&r);
+        }
+    }
+    RValue_free(&spr);
+    RValue_free(&img);
+    RValue_free(&alpha);
+    return true;
+}
+
+static void conv_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_CONV_SCRIPT);
+
+    s_conv_code = -1;
+    s_conv_alpha = (int16_t) VMBuiltins_resolveBuiltinVarId("image_alpha");
+    s_conv_spr = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_index");
+    s_conv_img = (int16_t) VMBuiltins_resolveBuiltinVarId("image_index");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_CONV_LENGTH ||
+        s_fg_draw_sprite_ext == NULL || s_plava_code < 0 ||
+        s_conv_alpha == BUILTIN_VAR_UNKNOWN ||
+        s_conv_spr == BUILTIN_VAR_UNKNOWN || s_conv_img == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_conv_code = code;
+    ut_log("UNDERTALE: fastpath conveyor belts (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -3349,6 +3452,7 @@ void ut_fastpath_init(VMContext *ctx)
     sign_init(ctx);
     plava_init(ctx);
     lava_init(ctx);
+    conv_init(ctx);
     pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -3466,6 +3570,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return plava_native(ctx, result);
     if (code_index >= 0 && code_index == s_pollen_code)
         return pollen_native(ctx, result);
+    if (code_index >= 0 && code_index == s_conv_code)
+        return conv_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
