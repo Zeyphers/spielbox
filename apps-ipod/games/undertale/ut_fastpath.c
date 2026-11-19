@@ -3150,15 +3150,15 @@ static void cog_init(VMContext *ctx)
 /* ---- obj_hotland_bottomedge, obj_hotland_rededge Draw --------------- */
 
 /* Hotland's ledge edges: each draws a row (bottom) or a column (red) of
- * edge sprites, a room has dozens, and most are out of view. For one
- * wholly outside the view, which draws nothing, the native Draw does only
- * the rest the same way: siner, the counter i and, for a bottom edge
- * drawn rightwards, the colour. One that can reach the view, and the
- * bottom edges of the one room that stretches an extra sprite under them,
- * go to the interpreter. */
+ * edge sprites, and a room has dozens. The bottom edge's Draw is native,
+ * the same draw_sprite calls with the same arguments, those out of view
+ * left out. For a red edge wholly outside the view, which draws nothing,
+ * the native Draw does only the rest the same way, siner and the counter
+ * i; one that can reach the view goes to the interpreter. */
 #define UT_BEDGE_SCRIPT "gml_Object_obj_hotland_bottomedge_Draw_0"
 #define UT_BEDGE_LENGTH 740u
 #define UT_BEDGE_ROOM 171
+#define UT_BEDGE_STRIP 978
 #define UT_REDGE_SCRIPT "gml_Object_obj_hotland_rededge_Draw_0"
 #define UT_REDGE_LENGTH 400u
 #define UT_REDGE_SPRITE 982
@@ -3205,42 +3205,81 @@ static bool edge_outside(const GMLReal v[4], GMLReal x0, GMLReal y0,
     return x1 < v[0] || x0 > v[0] + v[2] || y1 < v[1] || y0 > v[1] + v[3];
 }
 
+/* draw_sprite(spr, sub, x, y) unless it is out of view by its reach. */
+static void bedge_draw(VMContext *ctx, const GMLReal v[4], int32_t spr,
+                       GMLReal sub, GMLReal x, GMLReal y)
+{
+    if (edge_outside(v, x - s_bedge_reach, y - s_bedge_reach,
+                     x + s_bedge_reach, y + s_bedge_reach))
+        return;
+    wf_draw(ctx, spr, sub, x, y);
+}
+
+/* The bottom edge's whole Draw: the same draw_sprite calls with the same
+ * arguments, those out of view left out. */
 static bool bedge_native(VMContext *ctx, RValue *result)
 {
     Instance *self = ctx->currentInstance;
     RValue siner;
-    GMLReal v[4], x, y, xs, ax;
+    GMLReal v[4], x, y, xs, sub;
     int32_t n;
 
     *result = RValue_makeUndefined();
     if (self == NULL)
         return false;
     siner = Instance_getSelfVar(self, s_cog_siner_var);
-    if (!fp_is_number(siner) || !edge_view(ctx, self, v) ||
-        fp_cmp(vap_get(ctx, self, s_edge_room, "room"), UT_BEDGE_ROOM) == 0)
+    if (!fp_is_number(siner) || !edge_view(ctx, self, v))
         return false;
     x = vap_get(ctx, self, s_wf_x, "x");
     y = vap_get(ctx, self, s_wf_y, "y");
     xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
-    ax = (GMLReal) 20 * GMLReal_fabs(xs) + (GMLReal) 20 + s_bedge_reach;
-    if (!edge_outside(v, x - ax, y - s_bedge_reach, x + ax, y + s_bedge_reach))
-        return false;
-    Instance_setSelfVar(self, s_cog_siner_var,
-                        snow_add(siner, RValue_makeInt32(1)));
+    siner = snow_add(siner, RValue_makeInt32(1));
+    Instance_setSelfVar(self, s_cog_siner_var, siner);
+    sub = RValue_toReal(siner) / (GMLReal) 2;
     if (fp_cmp(xs, 0) >= 0)
     {
         RValue r;
 
         for (n = 0; fp_cmp((GMLReal) n, xs) < 0; n++)
-            ;
+        {
+            Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
+            if (n == 0)
+                bedge_draw(ctx, v, 980, sub, x, y);
+            else if (fp_cmp((GMLReal) n, xs - (GMLReal) 1) == 0)
+                bedge_draw(ctx, v, 983, sub, x + (GMLReal) (n * 20), y);
+            else
+                bedge_draw(ctx, v, 979, sub, x + (GMLReal) (n * 20), y);
+        }
         Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
         r = snow_call1(ctx, s_b_draw_set_color, RValue_makeInt32(0));
         RValue_free(&r);
+        /* One room stretches a strip under its edges. */
+        if (fp_cmp(vap_get(ctx, self, s_edge_room, "room"), UT_BEDGE_ROOM) == 0)
+        {
+            RValue args[9];
+
+            args[0] = RValue_makeInt32(UT_BEDGE_STRIP);
+            args[1] = RValue_makeInt32(0);
+            args[2] = RValue_makeReal(x);
+            args[3] = RValue_makeReal(y + (GMLReal) 19);
+            args[4] = RValue_makeReal((GMLReal) 20 * xs);
+            args[5] = RValue_makeInt32(1);
+            args[6] = RValue_makeInt32(0);
+            args[7] = RValue_makeInt32(16777215);
+            args[8] = RValue_makeInt32(1);
+            r = vap_call(ctx, s_fg_draw_sprite_ext, args, 9);
+            RValue_free(&r);
+        }
     }
     else
     {
+        bedge_draw(ctx, v, 983, sub, x - (GMLReal) 20, y);
         for (n = 1; fp_cmp((GMLReal) n, -xs) < 0; n++)
-            ;
+        {
+            Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
+            bedge_draw(ctx, v, 979, sub, (x - (GMLReal) (n * 20)) - (GMLReal) 20,
+                       y);
+        }
         Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
     }
     return true;
