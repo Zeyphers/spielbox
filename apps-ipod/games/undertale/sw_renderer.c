@@ -4750,6 +4750,88 @@ static inline int32_t swTrunc32(const SWFloorStep32* s) {
     return s->q + (s->q < 0 && s->r != 0 ? 1 : 0);
 }
 
+/* The gradient triangle's rows in 32 bits, each stepper in a local of its
+ * own: from arrays, a row's few covered pixels cost several times their
+ * steps in loads and stores. A flat edge (kind 0) steps q only and covers
+ * nothing while q < 0. */
+#define SW_GRAD_EDGE(k, q, r, dq, dr, m, xs, xe, none)                      \
+    do {                                                                    \
+        if ((k) > 0) { if ((q) + 1 < (xe)) (xe) = (q) + 1; }                \
+        else if ((k) < 0) { if (-(q) > (xs)) (xs) = -(q); }                 \
+        else if ((q) < 0) (none) = true;                                    \
+    } while (0)
+#define SW_GRAD_STEP(q, r, dq, dr, m)                                       \
+    do {                                                                    \
+        (q) += (dq);                                                        \
+        (r) += (dr);                                                        \
+        if ((r) >= (m)) { (r) -= (m); (q)++; }                              \
+    } while (0)
+
+/* A covered row's pixels, the colour steppers first brought down to row
+ * y, which keeps them out of the row loop's registers. */
+typedef struct {
+    SWFloorStep32 c[3];
+    int32_t y;
+} SWGradColour;
+
+static __attribute__((noinline)) void swGradientSpan(
+    SWRenderer* r, SWTarget* t, SWGradColour* col, int32_t y, int32_t xs,
+    int32_t xe, int32_t ix0, int32_t crX, int32_t cgX, int32_t cbX,
+    uint8_t alpha) {
+    int32_t k = y - col->y, idx = y * t->w + xs, rr, gg, bb;
+
+    for (; k > 0; k--) {
+        swFloorStep32(&col->c[0]);
+        swFloorStep32(&col->c[1]);
+        swFloorStep32(&col->c[2]);
+    }
+    col->y = y;
+    /* The offset can pass 32 bits on a thin triangle; the colour it lands
+     * on cannot. */
+    rr = (int32_t) (swTrunc32(&col->c[0]) + (int64_t) crX * (xs - ix0));
+    gg = (int32_t) (swTrunc32(&col->c[1]) + (int64_t) cgX * (xs - ix0));
+    bb = (int32_t) (swTrunc32(&col->c[2]) + (int64_t) cbX * (xs - ix0));
+    for (int32_t x = xs; x < xe; x++) {
+        swBlendColor(r, t, idx, rr >> 16, gg >> 16, bb >> 16, alpha);
+        rr += crX;
+        gg += cgX;
+        bb += cbX;
+        idx++;
+    }
+}
+
+static __attribute__((noinline)) void swGradientRows32(
+    SWRenderer* r, SWTarget* t, int32_t iy0, int32_t iy1, int32_t ix0,
+    int32_t ix1, const SWFloorStep32 l[3], const int8_t kind[3],
+    const SWFloorStep32 c[3], int32_t crX, int32_t cgX, int32_t cbX,
+    uint8_t alpha) {
+    const int32_t k0 = kind[0], k1 = kind[1], k2 = kind[2];
+    int32_t q0 = l[0].q, r0 = l[0].r, dq0 = l[0].dq, dr0 = l[0].dr, m0 = l[0].m;
+    int32_t q1 = l[1].q, r1 = l[1].r, dq1 = l[1].dq, dr1 = l[1].dr, m1 = l[1].m;
+    int32_t q2 = l[2].q, r2 = l[2].r, dq2 = l[2].dq, dr2 = l[2].dr, m2 = l[2].m;
+    SWGradColour col;
+
+    col.c[0] = c[0];
+    col.c[1] = c[1];
+    col.c[2] = c[2];
+    col.y = iy0;
+    for (int32_t y = iy0; y < iy1; y++) {
+        int32_t xs = ix0, xe = ix1;
+        bool none = false;
+
+        SW_GRAD_EDGE(k0, q0, r0, dq0, dr0, m0, xs, xe, none);
+        SW_GRAD_EDGE(k1, q1, r1, dq1, dr1, m1, xs, xe, none);
+        SW_GRAD_EDGE(k2, q2, r2, dq2, dr2, m2, xs, xe, none);
+        if (!none && xs < xe)
+            swGradientSpan(r, t, &col, y, xs, xe, ix0, crX, cgX, cbX, alpha);
+        SW_GRAD_STEP(q0, r0, dq0, dr0, m0);
+        SW_GRAD_STEP(q1, r1, dq1, dr1, m1);
+        SW_GRAD_STEP(q2, r2, dq2, dr2, m2);
+    }
+}
+#undef SW_GRAD_EDGE
+#undef SW_GRAD_STEP
+
 static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
                                    uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha) {
     SWTarget* t = swCurrentTarget(r);
@@ -4892,46 +4974,17 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
                         span < SW_STEP32_LIMIT && -span < SW_STEP32_LIMIT;
                 fk32[i] = (int32_t) flatK[i];
                 fd32[i] = (int32_t) flatDk[i];
+                /* A flat edge as a stepper whose remainder never wraps. */
+                l32[i].q = fk32[i];
+                l32[i].dq = fd32[i];
+                l32[i].r = 0;
+                l32[i].dr = 0;
+                l32[i].m = 1;
             }
         }
         if (small) {
-            for (int32_t y = iy0; y < iy1; y++) {
-                int32_t xs = ix0, xe = ix1;
-                bool none = false;
-
-                for (int i = 0; i < 3; i++) {
-                    if (limKind[i] > 0) {
-                        if (l32[i].q + 1 < xe) xe = l32[i].q + 1;
-                    } else if (limKind[i] < 0) {
-                        if (-l32[i].q > xs) xs = -l32[i].q;
-                    } else if (fk32[i] < 0) {
-                        none = true;
-                    }
-                }
-                if (!none && xs < xe) {
-                    int32_t idx = y * t->w + xs;
-                    /* The offset can pass 32 bits on a thin triangle; the
-                     * colour it lands on cannot. */
-                    int32_t rr = (int32_t) (swTrunc32(&c32[0]) + (int64_t) crX * (xs - ix0));
-                    int32_t gg = (int32_t) (swTrunc32(&c32[1]) + (int64_t) cgX * (xs - ix0));
-                    int32_t bb = (int32_t) (swTrunc32(&c32[2]) + (int64_t) cbX * (xs - ix0));
-
-                    for (int32_t x = xs; x < xe; x++) {
-                        swBlendColor(r, t, idx, rr >> 16, gg >> 16, bb >> 16, alpha);
-                        rr += crX;
-                        gg += cgX;
-                        bb += cbX;
-                        idx++;
-                    }
-                }
-                for (int i = 0; i < 3; i++) {
-                    if (limKind[i] != 0) swFloorStep32(&l32[i]);
-                    else fk32[i] += fd32[i];
-                }
-                swFloorStep32(&c32[0]);
-                swFloorStep32(&c32[1]);
-                swFloorStep32(&c32[2]);
-            }
+            swGradientRows32(r, t, iy0, iy1, ix0, ix1, l32, limKind, c32,
+                             crX, cgX, cbX, alpha);
             return;
         }
     }
