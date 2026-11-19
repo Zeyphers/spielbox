@@ -1848,6 +1848,105 @@ static bool fire_native(VMContext *ctx, RValue *result)
     return true;
 }
 
+/* gml_Object_obj_sinefire_asghelix_Step_0, Asgore's spiralling fire,
+ * hundreds at once:
+ *     s += 1; x += sin(s / sv) * sf;
+ *     if (y > room_height + 100) instance_destroy();
+ *     if (collision_rectangle(bbox_left, bbox_top, bbox_right, bbox_bottom,
+ *                             744, 0, 1)) event_user(0);
+ * The collision is asked only of a fireball that can reach the heart, as
+ * the firestorm's are. */
+#define UT_HELIX_SCRIPT "gml_Object_obj_sinefire_asghelix_Step_0"
+#define UT_HELIX_LENGTH 220u
+
+/* x and y's builtin ids, from wf_init below. */
+static int16_t s_wf_x, s_wf_y;
+static int fp_cmp(GMLReal a, GMLReal b);
+
+static int32_t s_helix_code = -1, s_helix_s, s_helix_sv, s_helix_sf;
+static int16_t s_helix_rh;
+
+static bool helix_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue sv, sf, sn, args[7], r;
+    GMLReal x;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL || ctx->runner == NULL)
+        return false;
+    sn = Instance_getSelfVar(self, s_helix_s);
+    sv = Instance_getSelfVar(self, s_helix_sv);
+    sf = Instance_getSelfVar(self, s_helix_sf);
+    if (!fp_is_number(sn) || !fp_is_number(sv) || !fp_is_number(sf))
+        return false;
+    sn = snow_add(sn, RValue_makeInt32(1));
+    Instance_setSelfVar(self, s_helix_s, sn);
+    x = vap_get(ctx, self, s_wf_x, "x");
+    x = x + GMLReal_sin(RValue_toReal(sn) / RValue_toReal(sv)) *
+            RValue_toReal(sf);
+    VMBuiltins_setVariable(ctx, self, s_wf_x, "x", RValue_makeReal(x), -1);
+    if (fp_cmp(vap_get(ctx, self, s_wf_y, "y"),
+               vap_get(ctx, self, s_helix_rh, "room_height") +
+                   (GMLReal) 100) > 0)
+    {
+        r = s_pj_destroy(ctx, NULL, 0);
+        RValue_free(&r);
+    }
+    if (fire_may_hit(ctx, self))
+    {
+        InstanceBBox bbox = Collision_computeBBox(ctx->runner, self);
+
+        if (bbox.valid)
+        {
+            args[0] = RValue_makeReal(bbox.left);
+            args[1] = RValue_makeReal(bbox.top);
+            args[2] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
+                                          ? bbox.right - 1 : bbox.right);
+            args[3] = RValue_makeReal(ctx->runner->collisionCompatibilityMode
+                                          ? bbox.bottom - 1 : bbox.bottom);
+        }
+        else
+        {
+            args[0] = RValue_makeReal(self->x);
+            args[1] = RValue_makeReal(self->y);
+            args[2] = RValue_makeReal(self->x);
+            args[3] = RValue_makeReal(self->y);
+        }
+        args[4] = RValue_makeInt32(UT_FIRE_TARGET);
+        args[5] = RValue_makeInt32(0);
+        args[6] = RValue_makeInt32(1);
+        r = vap_call(ctx, s_pj_collision_rect, args, 7);
+        if (RValue_toBool(r))
+        {
+            RValue ev;
+
+            args[0] = RValue_makeInt32(0);
+            ev = vap_call(ctx, s_pj_event_user, args, 1);
+            RValue_free(&ev);
+        }
+        RValue_free(&r);
+    }
+    return true;
+}
+
+static void helix_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_HELIX_SCRIPT);
+
+    s_helix_code = -1;
+    s_helix_s = vap_var(ctx, "s");
+    s_helix_sv = vap_var(ctx, "sv");
+    s_helix_sf = vap_var(ctx, "sf");
+    s_helix_rh = (int16_t) VMBuiltins_resolveBuiltinVarId("room_height");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_HELIX_LENGTH ||
+        s_fire_code < 0 || s_pj_destroy == NULL ||
+        s_helix_rh == BUILTIN_VAR_UNKNOWN || s_wf_x == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_helix_code = code;
+    ut_log("UNDERTALE: fastpath Asgore's helix fire (native)\n");
+}
+
 static void proj_init(VMContext *ctx)
 {
     int32_t bul = fp_find_code(ctx, UT_BUL_SCRIPT);
@@ -4042,6 +4141,7 @@ void ut_fastpath_init(VMContext *ctx)
     cog_init(ctx);
     edge_init(ctx);
     waver_init(ctx);
+    helix_init(ctx);
     pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -4174,6 +4274,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return redge_native(ctx, result);
     if (code_index >= 0 && code_index == s_waver_code)
         return waver_native(ctx, result);
+    if (code_index >= 0 && code_index == s_helix_code)
+        return helix_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
