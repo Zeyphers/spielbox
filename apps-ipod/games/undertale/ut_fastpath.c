@@ -3147,6 +3147,166 @@ static void cog_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath small cogs out of view (native)\n");
 }
 
+/* ---- obj_hotland_bottomedge, obj_hotland_rededge Draw --------------- */
+
+/* Hotland's ledge edges: each draws a row (bottom) or a column (red) of
+ * edge sprites, a room has dozens, and most are out of view. For one
+ * wholly outside the view, which draws nothing, the native Draw does only
+ * the rest the same way: siner, the counter i and, for a bottom edge
+ * drawn rightwards, the colour. One that can reach the view, and the
+ * bottom edges of the one room that stretches an extra sprite under them,
+ * go to the interpreter. */
+#define UT_BEDGE_SCRIPT "gml_Object_obj_hotland_bottomedge_Draw_0"
+#define UT_BEDGE_LENGTH 740u
+#define UT_BEDGE_ROOM 171
+#define UT_REDGE_SCRIPT "gml_Object_obj_hotland_rededge_Draw_0"
+#define UT_REDGE_LENGTH 400u
+#define UT_REDGE_SPRITE 982
+
+static int32_t s_bedge_code = -1, s_redge_code = -1;
+static int16_t s_edge_room;
+static GMLReal s_bedge_reach;
+
+/* How far a sprite drawn at a point at scale 1 can reach from it. */
+static bool edge_reach(VMContext *ctx, int32_t spr, GMLReal *out)
+{
+    const Sprite *sp;
+    int32_t a, b;
+
+    if (spr < 0 || (uint32_t) spr >= ctx->dataWin->sprt.count)
+        return false;
+    sp = &ctx->dataWin->sprt.sprites[spr];
+    a = (sp->originX < 0 ? -sp->originX : sp->originX) + (int32_t) sp->width;
+    b = (sp->originY < 0 ? -sp->originY : sp->originY) + (int32_t) sp->height;
+    *out = (GMLReal) (a > b ? a : b) + 2;
+    return true;
+}
+
+static bool edge_view(VMContext *ctx, Instance *self, GMLReal v[4])
+{
+    RValue r[4];
+
+    r[0] = fg_get_at(ctx, self, s_plava_vx, "view_xview", 0);
+    r[1] = fg_get_at(ctx, self, s_plava_vy, "view_yview", 0);
+    r[2] = fg_get_at(ctx, self, s_plava_vw, "view_wview", 0);
+    r[3] = fg_get_at(ctx, self, s_plava_vh, "view_hview", 0);
+    for (int k = 0; k < 4; k++)
+    {
+        v[k] = RValue_toReal(r[k]);
+        RValue_free(&r[k]);
+    }
+    return v[2] > 0 && v[3] > 0;
+}
+
+/* Whether [x0, x1] x [y0, y1] lies outside the view v. */
+static bool edge_outside(const GMLReal v[4], GMLReal x0, GMLReal y0,
+                         GMLReal x1, GMLReal y1)
+{
+    return x1 < v[0] || x0 > v[0] + v[2] || y1 < v[1] || y0 > v[1] + v[3];
+}
+
+static bool bedge_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue siner;
+    GMLReal v[4], x, y, xs, ax;
+    int32_t n;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    siner = Instance_getSelfVar(self, s_cog_siner_var);
+    if (!fp_is_number(siner) || !edge_view(ctx, self, v) ||
+        fp_cmp(vap_get(ctx, self, s_edge_room, "room"), UT_BEDGE_ROOM) == 0)
+        return false;
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    xs = vap_get(ctx, self, s_wf_xscale, "image_xscale");
+    ax = (GMLReal) 20 * GMLReal_fabs(xs) + (GMLReal) 20 + s_bedge_reach;
+    if (!edge_outside(v, x - ax, y - s_bedge_reach, x + ax, y + s_bedge_reach))
+        return false;
+    Instance_setSelfVar(self, s_cog_siner_var,
+                        snow_add(siner, RValue_makeInt32(1)));
+    if (fp_cmp(xs, 0) >= 0)
+    {
+        RValue r;
+
+        for (n = 0; fp_cmp((GMLReal) n, xs) < 0; n++)
+            ;
+        Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
+        r = snow_call1(ctx, s_b_draw_set_color, RValue_makeInt32(0));
+        RValue_free(&r);
+    }
+    else
+    {
+        for (n = 1; fp_cmp((GMLReal) n, -xs) < 0; n++)
+            ;
+        Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
+    }
+    return true;
+}
+
+static bool redge_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue siner, spr;
+    GMLReal v[4], x, y, ys, reach, own;
+    int32_t n;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    siner = Instance_getSelfVar(self, s_cog_siner_var);
+    if (!fp_is_number(siner) || !edge_view(ctx, self, v) ||
+        !edge_reach(ctx, UT_REDGE_SPRITE, &reach))
+        return false;
+    spr = VMBuiltins_getVariable(ctx, self, s_conv_spr, "sprite_index", -1);
+    n = RValue_toInt32(spr);
+    RValue_free(&spr);
+    if (!edge_reach(ctx, n, &own))
+        return false;
+    if (own > reach)
+        reach = own;
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    ys = vap_get(ctx, self, s_wf_yscale, "image_yscale");
+    if (!edge_outside(v, x - reach, y - reach, x + reach,
+                      y + (GMLReal) 40 * GMLReal_fabs(ys) + reach))
+        return false;
+    Instance_setSelfVar(self, s_cog_siner_var,
+                        snow_add(siner, RValue_makeInt32(1)));
+    for (n = 0; fp_cmp((GMLReal) n, ys) < 0; n++)
+        ;
+    Instance_setSelfVar(self, s_wf_i, RValue_makeInt32(n));
+    return true;
+}
+
+static void edge_init(VMContext *ctx)
+{
+    int32_t bcode = fp_find_code(ctx, UT_BEDGE_SCRIPT);
+    int32_t rcode = fp_find_code(ctx, UT_REDGE_SCRIPT);
+    static const int32_t bspr[3] = { 979, 980, 983 };
+    GMLReal reach;
+
+    s_bedge_code = s_redge_code = -1;
+    s_edge_room = (int16_t) VMBuiltins_resolveBuiltinVarId("room");
+    if (s_cog_code < 0 || s_edge_room == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_bedge_reach = 0;
+    for (int k = 0; k < 3; k++)
+    {
+        if (!edge_reach(ctx, bspr[k], &reach))
+            return;
+        if (reach > s_bedge_reach)
+            s_bedge_reach = reach;
+    }
+    if (bcode >= 0 && ctx->dataWin->code.entries[bcode].length == UT_BEDGE_LENGTH)
+        s_bedge_code = bcode;
+    if (rcode >= 0 && ctx->dataWin->code.entries[rcode].length == UT_REDGE_LENGTH)
+        s_redge_code = rcode;
+    ut_log("UNDERTALE: fastpath Hotland edges out of view (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -3587,6 +3747,7 @@ void ut_fastpath_init(VMContext *ctx)
     lava_init(ctx);
     conv_init(ctx);
     cog_init(ctx);
+    edge_init(ctx);
     pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -3708,6 +3869,10 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return conv_native(ctx, result);
     if (code_index >= 0 && code_index == s_cog_code)
         return cog_native(ctx, result);
+    if (code_index >= 0 && code_index == s_bedge_code)
+        return bedge_native(ctx, result);
+    if (code_index >= 0 && code_index == s_redge_code)
+        return redge_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
