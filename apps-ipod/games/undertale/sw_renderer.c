@@ -3175,6 +3175,53 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
         return;
     }
 
+    /* The same tinted draw see-through, as a ghostly afterimage is, onto a
+     * target without alpha: swBlendTexel's tint and swBlendRGB565's normal
+     * blend, inline. */
+    if (cs->alpha != 255 && cs->alpha != 0 && !cs->white && !t->alpha &&
+        r->blendEnabled && r->blendMode == bm_normal && !r->fogEnabled &&
+        !r->alphaTestEnabled && r->colorWriteR && r->colorWriteG &&
+        r->colorWriteB && r->colorWriteA &&
+        (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
+        (uLast >> 16) >= 0 && (uLast >> 16) < texW) {
+        const uint16_t* srcRgb = tex->rgb;
+        const uint8_t* srcA = tex->alpha;
+        const uint8_t* srcMask = tex->mask;
+        const uint8_t* tr = cs->r;
+        const uint8_t* tg = cs->g;
+        const uint8_t* tb = cs->b;
+        const uint32_t drawA = cs->alpha;
+        uint16_t* dstRgb = t->rgb;
+
+        for (int32_t y = iy0; y < iy1; y++, v += vStep) {
+            int32_t ty = v >> 16;
+            if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+            int32_t srcBase = ty * texW;
+            int32_t u = uStart;
+            uint16_t* dst = dstRgb + y * dstW + ix0;
+
+            for (int32_t x = ix0; x < ix1; x++, u += uStep, dst++) {
+                int32_t idx = srcBase + (u >> 16);
+                uint32_t ta = srcA ? srcA[idx]
+                            : srcMask ? ((srcMask[idx >> 3] >> (idx & 7)) & 1 ? 255u : 0u)
+                            : 255u;
+                uint32_t a, ia, s, d;
+
+                if (ta == 0) continue;
+                a = swDiv255(ta * drawA);
+                if (a == 0) continue;
+                ia = 255u - a;
+                s = srcRgb[idx];
+                d = *dst;
+                *dst = swPack(
+                    (int32_t) swDiv255(tr[(s >> 11) & 31] * a + ((d >> 11) & 31) * ia),
+                    (int32_t) swDiv255(tg[(s >> 5) & 63] * a + ((d >> 5) & 63) * ia),
+                    (int32_t) swDiv255(tb[s & 31] * a + (d & 31) * ia));
+            }
+        }
+        return;
+    }
+
     for (int32_t y = iy0; y < iy1; y++) {
         int32_t ty = v >> 16;
         if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
