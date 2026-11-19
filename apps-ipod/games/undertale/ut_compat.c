@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #ifndef SIMULATOR
 #include <time.h>
@@ -173,15 +174,37 @@ char *strncat(char *dest, const char *src, size_t n)
     return dest;
 }
 
+/* Words four at a time when both ends share an alignment, as the draw
+ * sort's arrays do: each group is read before any of it is written, so an
+ * overlap closer than sixteen bytes still copies right. */
 void *memmove(void *dest, const void *src, size_t n)
 {
     unsigned char *d = dest;
     const unsigned char *s = src;
+    bool words = (((uintptr_t)d ^ (uintptr_t)s) & 3) == 0;
 
     if (d == s || n == 0)
         return dest;
+    if (d + n <= s || s + n <= d)
+        return memcpy(dest, src, n);
     if (d < s)
     {
+        if (words)
+        {
+            while (n && ((uintptr_t)d & 3))
+            {
+                *d++ = *s++;
+                n--;
+            }
+            for (; n >= 16; n -= 16, d += 16, s += 16)
+            {
+                const uint32_t *sw = (const uint32_t *)(const void *)s;
+                uint32_t *dw = (uint32_t *)(void *)d;
+                uint32_t a = sw[0], b = sw[1], c = sw[2], e = sw[3];
+
+                dw[0] = a; dw[1] = b; dw[2] = c; dw[3] = e;
+            }
+        }
         while (n--)
             *d++ = *s++;
     }
@@ -189,6 +212,27 @@ void *memmove(void *dest, const void *src, size_t n)
     {
         d += n;
         s += n;
+        if (words)
+        {
+            while (n && ((uintptr_t)d & 3))
+            {
+                *--d = *--s;
+                n--;
+            }
+            for (; n >= 16; n -= 16)
+            {
+                const uint32_t *sw;
+                uint32_t *dw;
+                uint32_t a, b, c, e;
+
+                d -= 16;
+                s -= 16;
+                sw = (const uint32_t *)(const void *)s;
+                dw = (uint32_t *)(void *)d;
+                a = sw[0]; b = sw[1]; c = sw[2]; e = sw[3];
+                dw[0] = a; dw[1] = b; dw[2] = c; dw[3] = e;
+            }
+        }
         while (n--)
             *--d = *--s;
     }

@@ -4997,6 +4997,59 @@ static bool swHalfScale(const SWRenderer* r) {
            swAbsf(m->m[1]) < 1e-4f && swAbsf(m->m[4]) < 1e-4f;
 }
 
+/* A float's bits as an int in the same order, for comparing without
+ * software float. Finite values only. */
+static inline int32_t swFloatOrder(float f) {
+    uint32_t b = swFloatBits(f);
+
+    return (int32_t) (b ^ ((uint32_t) ((int32_t) b >> 31) & 0x7fffffffu));
+}
+
+/* Whether a sprite with opposite corners (ax, ay) and (bx, by) lies more
+ * than a pixel outside the clip: nothing to draw, and most of a room's
+ * sprites are out of view, each costing as much to clip further on as a
+ * small one costs to draw. The clip in room coordinates is worked out once
+ * per transform and clip. */
+static bool swSpriteOutOfView(SWRenderer* r, float ax, float ay, float bx,
+                              float by) {
+    static struct {
+        uint32_t key[8];
+        bool ok;
+        int32_t lo[2], hi[2];
+    } v;
+    const float* m = r->drawTransform.m;
+    uint32_t key[8] = {
+        swFloatBits(m[0]), swFloatBits(m[5]), swFloatBits(m[12]),
+        swFloatBits(m[13]), (uint32_t) r->clipX0, (uint32_t) r->clipY0,
+        (uint32_t) r->clipX1, (uint32_t) r->clipY1 };
+    uint32_t diff = 0;
+    int32_t a, b;
+
+    if (!r->wvpValid || !r->axisAligned) return false;
+    for (int32_t i = 0; i < 8; i++) diff |= key[i] ^ v.key[i];
+    if (diff != 0) {
+        memcpy(v.key, key, sizeof key);
+        v.ok = m[0] != 0.0f && m[5] != 0.0f &&
+               swFloatFinite(m[0]) && swFloatFinite(m[5]) &&
+               swFloatFinite(m[12]) && swFloatFinite(m[13]);
+        for (int32_t i = 0; v.ok && i < 2; i++) {
+            float s = m[i * 5], o = m[12 + i];
+            float e0 = ((float) ((i ? r->clipY0 : r->clipX0) - 1) - o) / s;
+            float e1 = ((float) ((i ? r->clipY1 : r->clipX1) + 1) - o) / s;
+
+            v.lo[i] = swFloatOrder(e0 < e1 ? e0 : e1);
+            v.hi[i] = swFloatOrder(e0 < e1 ? e1 : e0);
+        }
+    }
+    if (!v.ok) return false;
+    a = swFloatOrder(ax);
+    b = swFloatOrder(bx);
+    if ((a > b ? a : b) < v.lo[0] || (a < b ? a : b) > v.hi[0]) return true;
+    a = swFloatOrder(ay);
+    b = swFloatOrder(by);
+    return (a > b ? a : b) < v.lo[1] || (a < b ? a : b) > v.hi[1];
+}
+
 static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y,
                          float originX, float originY, float xscale, float yscale,
                          float angleDeg, uint32_t color, float alpha) {
@@ -5045,6 +5098,7 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
         swSpriteCornersUnrotated(x, y, xscale, yscale, lx0, ly0, lx1, ly1, p);
         p0x = p[0]; p0y = p[1]; p1x = p[2]; p1y = p[3];
         p2x = p[4]; p2y = p[5]; p3x = p[6]; p3y = p[7];
+        if (swSpriteOutOfView(r, p0x, p0y, p2x, p2y)) return;
     } else {
         swSpriteTransform(x, y, xscale, yscale, c, s, lx0, ly0, &p0x, &p0y);
         swSpriteTransform(x, y, xscale, yscale, c, s, lx1, ly0, &p1x, &p1y);
