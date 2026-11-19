@@ -65,6 +65,10 @@ typedef struct {
     uint16_t* spans;
     uint32_t* spanRow;
     bool spansTried;
+    /* Whether every shown texel is one colour, solidRgb: 0 not yet
+     * looked, 1 no, 2 yes. */
+    uint8_t solid;
+    uint16_t solidRgb;
 } SWTexture;
 
 /* A page keeps independently loaded regions. A draw whose rect is outside
@@ -960,6 +964,7 @@ static void swEvictCrop(SWRenderer* r, uint32_t idx, SWTexture* t,
     t->spans = nullptr;
     t->spanRow = nullptr;
     t->spansTried = false;
+    t->solid = 0;
     t->loaded = false;
     size_t bytes = t->bytes;
     t->bytes = 0;
@@ -2249,6 +2254,42 @@ static inline uint16_t swConstBlendPixel(const SWConstBlend* b, uint16_t s,
     return swBlendFast(s, d, b->a);
 }
 
+/* swBlendFast with a source fixed for the whole draw, which a darkness
+ * sprite is: sk = s32 * k and nk = -k for k = (a + 4) >> 3, so the product
+ * comes out of one multiply-accumulate, the same bits as swBlendFast's. */
+static inline __attribute__((always_inline)) uint16_t swBlendSolid(
+    uint16_t d, uint32_t sk, uint32_t nk) {
+    uint32_t d32 = ((uint32_t) d | ((uint32_t) d << 16)) & 0x07E0F81Fu;
+    uint32_t r = (d32 + ((d32 * nk + sk) >> 5)) & 0x07E0F81Fu;
+
+    return (uint16_t) (r | (r >> 16));
+}
+
+static bool swTextureSolid(SWTexture* t, uint16_t* rgb) {
+    if (t->solid == 0) {
+        int32_t n = t->w * t->h;
+        int32_t i = 0;
+        uint16_t c = 0;
+
+        t->solid = 1;
+        while (i < n && t->mask && !(t->mask[i >> 3] & (1u << (i & 7))))
+            i++;
+        if (i < n && !t->alpha) {
+            c = t->rgb[i];
+            for (; i < n; i++)
+                if (t->rgb[i] != c &&
+                    (!t->mask || (t->mask[i >> 3] & (1u << (i & 7)))))
+                    break;
+            if (i == n) {
+                t->solid = 2;
+                t->solidRgb = c;
+            }
+        }
+    }
+    *rgb = t->solidRgb;
+    return t->solid == 2;
+}
+
 /* One row a texel a pixel at one alpha. Its own function: inside the big
  * blit below the loop runs out of registers and takes twice the
  * instructions. mask and its bit index are those of src[0]; maskless
@@ -2256,60 +2297,75 @@ static inline uint16_t swConstBlendPixel(const SWConstBlend* b, uint16_t s,
  * the checks compiled out. */
 static inline __attribute__((always_inline)) void swConstBlendRowImpl(
     uint16_t* dst, uint8_t* dstA, const uint16_t* src, const uint8_t* mask,
-    uint32_t bit, int32_t n, const SWConstBlend* b) {
+    uint32_t bit, int32_t n, const SWConstBlend* b, bool solid,
+    uint32_t sk) {
     /* Read once: a byte store through dstA could be b->a, so the compiler
      * would otherwise reload it every pixel. */
     const uint32_t a = b->a;
+    const uint32_t nk = 0u - ((a + 4u) >> 3);
     int32_t k = 0;
+#define SW_CB_PIXEL(i)                                                      \
+    do {                                                                    \
+        dst[i] = solid ? swBlendSolid(dst[i], sk, nk)                       \
+                       : swBlendFast(src[i], dst[i], a);                    \
+        if (dstA) dstA[i] = b->la[dstA[i]];                                 \
+    } while (0)
 
     /* A mask byte that is all shown or all hidden is eight pixels with no
      * bit tests. */
     if (mask) {
         for (; k < n && (bit & 7); k++, bit++) {
             if (!(mask[bit >> 3] & (1u << (bit & 7)))) continue;
-            dst[k] = swBlendFast(src[k], dst[k], a);
-            if (dstA) dstA[k] = b->la[dstA[k]];
+            SW_CB_PIXEL(k);
         }
         for (; k + 8 <= n; k += 8, bit += 8) {
             uint32_t m = mask[bit >> 3];
 
             if (m == 0) continue;
-            for (int32_t j = 0; j < 8; j++) {
-                if (m != 0xFF && !(m & (1u << j))) continue;
-                dst[k + j] = swBlendFast(src[k + j], dst[k + j], a);
-                if (dstA) dstA[k + j] = b->la[dstA[k + j]];
+            if (m == 0xFF) {
+                SW_CB_PIXEL(k); SW_CB_PIXEL(k + 1);
+                SW_CB_PIXEL(k + 2); SW_CB_PIXEL(k + 3);
+                SW_CB_PIXEL(k + 4); SW_CB_PIXEL(k + 5);
+                SW_CB_PIXEL(k + 6); SW_CB_PIXEL(k + 7);
+                continue;
             }
+            for (int32_t j = 0; j < 8; j++)
+                if (m & (1u << j)) SW_CB_PIXEL(k + j);
         }
     }
     for (; k < n; k++, bit++) {
         if (mask && !(mask[bit >> 3] & (1u << (bit & 7)))) continue;
-        dst[k] = swBlendFast(src[k], dst[k], a);
-        if (dstA) dstA[k] = b->la[dstA[k]];
+        SW_CB_PIXEL(k);
     }
+#undef SW_CB_PIXEL
 }
 
-#define SW_CONST_BLEND_ROW(name, M, A)                                      \
+#define SW_CONST_BLEND_ROW(name, M, A, SOLID)                               \
     static __attribute__((noinline)) void name(                             \
         uint16_t* dst, uint8_t* dstA, const uint16_t* src,                  \
         const uint8_t* mask, uint32_t bit, int32_t n,                       \
-        const SWConstBlend* b) {                                            \
-        (void) dstA; (void) mask;                                           \
-        swConstBlendRowImpl(dst, A, src, M, bit, n, b);                     \
+        const SWConstBlend* b, uint32_t sk) {                               \
+        (void) dstA; (void) mask; (void) sk;                                \
+        swConstBlendRowImpl(dst, A, src, M, bit, n, b, SOLID, sk);          \
     }
-SW_CONST_BLEND_ROW(swConstBlendRowPlain, NULL, NULL)
-SW_CONST_BLEND_ROW(swConstBlendRowMask, mask, NULL)
-SW_CONST_BLEND_ROW(swConstBlendRowAlphaOnly, NULL, dstA)
-SW_CONST_BLEND_ROW(swConstBlendRowMaskAlpha, mask, dstA)
+SW_CONST_BLEND_ROW(swConstBlendRowPlain, NULL, NULL, false)
+SW_CONST_BLEND_ROW(swConstBlendRowMask, mask, NULL, false)
+SW_CONST_BLEND_ROW(swConstBlendRowMaskSolid, mask, NULL, true)
+SW_CONST_BLEND_ROW(swConstBlendRowAlphaOnly, NULL, dstA, false)
+SW_CONST_BLEND_ROW(swConstBlendRowMaskAlpha, mask, dstA, false)
 
+/* solid: a masked one-colour texture onto a target with no alpha, and sk
+ * is then swBlendSolid's. */
 static void swConstBlendRow(uint16_t* dst, uint8_t* dstA, const uint16_t* src,
                             const uint8_t* mask, uint32_t bit, int32_t n,
-                            const SWConstBlend* b) {
+                            const SWConstBlend* b, bool solid, uint32_t sk) {
     if (mask)
-        (dstA ? swConstBlendRowMaskAlpha : swConstBlendRowMask)(
-            dst, dstA, src, mask, bit, n, b);
+        (dstA ? swConstBlendRowMaskAlpha
+              : solid ? swConstBlendRowMaskSolid : swConstBlendRowMask)(
+            dst, dstA, src, mask, bit, n, b, sk);
     else
         (dstA ? swConstBlendRowAlphaOnly : swConstBlendRowPlain)(
-            dst, dstA, src, mask, bit, n, b);
+            dst, dstA, src, mask, bit, n, b, sk);
 }
 
 /* One row of a texture with an alpha channel at the draw's alpha, as the
@@ -2853,6 +2909,9 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
     if ((ix1 - ix0) * (iy1 - iy0) >= SW_CONST_BLEND_MIN_AREA) {
         const SWConstBlend* b = swConstBlend(a);
         int32_t uLast = uStart + (ix1 - ix0 - 1) * uStep;
+        uint16_t solidRgb;
+        bool solid = false;
+        uint32_t sk = 0;
         bool uInside = (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
                        (uLast >> 16) >= 0 && (uLast >> 16) < texW;
 
@@ -2867,9 +2926,18 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                      : NULL;
 
             if (uInside && uStep == 65536) {
+                if (y == iy0 && mask && !dstAlpha &&
+                    swTextureSolid((SWTexture*) tex, &solidRgb)) {
+                    uint32_t s32 = ((uint32_t) solidRgb |
+                                    ((uint32_t) solidRgb << 16)) &
+                                   0x07E0F81Fu;
+
+                    sk = s32 * ((a + 4u) >> 3);
+                    solid = true;
+                }
                 swConstBlendRow(dst, dstA, srcRow + (uStart >> 16), mask,
                                 (uint32_t) (srcBase + (uStart >> 16)),
-                                ix1 - ix0, b);
+                                ix1 - ix0, b, solid, sk);
                 continue;
             }
             for (int32_t k = 0; k < ix1 - ix0; k++, u += uStep) {
@@ -6155,7 +6223,7 @@ static bool swTileCacheTry(SWRenderer* r, Renderer* renderer, RoomTile* tile,
         /* A draw event between runs may have put a drawable inside this run or
          * changed a tile layer; then the run cannot be blitted as a unit. */
         float ox, oy;
-        bool mixed;
+        bool mixed = false;
 
         if (!(swTileCacheInsideStillHidden(c, runner) ||
               swTileCacheWalkMatches(r, runner, room, false)) ||
@@ -6705,6 +6773,80 @@ static void swDrawTextColor(Renderer* renderer, const char* text, float x, float
 
 // ===[ Tiling ]===
 
+/* t's columns with the n tiles of a row laid side by side: the texels
+ * before the tile's source, starting at page column srcX0 and srcW wide,
+ * then the source n times, then the texels after it. A row of tiles drawn
+ * from it is one draw with every pixel sampling the texel it would have.
+ * Two are kept, rebuilt when the texture is reloaded; NULL for a mask
+ * texture or no memory. */
+static SWTexture* swWideTexture(const SWTexture* t, int32_t srcX0,
+                                int32_t srcW, int32_t n) {
+    static struct {
+        SWTexture w;
+        const SWTexture* src;
+        const uint16_t* srcRgb;
+        int32_t srcX0, srcW, n;
+    } cache[2];
+    static int next;
+    int32_t lead = srcX0 - t->cropX;
+    int32_t tail = t->w - lead - srcW;
+    int32_t w = lead + n * srcW + tail;
+    SWTexture* wt;
+
+    if (t->mask || lead < 0 || tail < 0 || srcW <= 0) return NULL;
+    for (int32_t i = 0; i < 2; i++) {
+        if (cache[i].src == t && cache[i].srcRgb == t->rgb &&
+            cache[i].srcX0 == srcX0 && cache[i].srcW == srcW &&
+            cache[i].n >= n && cache[i].w.cropX == t->cropX &&
+            cache[i].w.cropY == t->cropY && cache[i].w.h == t->h)
+            return &cache[i].w;
+    }
+    wt = &cache[next++ & 1].w;
+    free(wt->rgb);
+    free(wt->alpha);
+    free(wt->spans);
+    free(wt->spanRow);
+    memset(&cache[(next - 1) & 1], 0, sizeof cache[0]);
+    wt->rgb = (uint16_t*) swCacheMalloc((size_t) w * (size_t) t->h * 2u);
+    wt->alpha = t->alpha ? (uint8_t*) swCacheMalloc((size_t) w * (size_t) t->h)
+                         : NULL;
+    if (!wt->rgb || (t->alpha && !wt->alpha)) {
+        free(wt->rgb);
+        free(wt->alpha);
+        wt->rgb = NULL;
+        wt->alpha = NULL;
+        ut_heap_clear_oom();
+        return NULL;
+    }
+    for (int32_t y = 0; y < t->h; y++) {
+        const uint16_t* sr = t->rgb + (size_t) y * (size_t) t->w;
+        uint16_t* dr = wt->rgb + (size_t) y * (size_t) w;
+        const uint8_t* sa = t->alpha ? t->alpha + (size_t) y * (size_t) t->w
+                                     : NULL;
+        uint8_t* da = wt->alpha ? wt->alpha + (size_t) y * (size_t) w : NULL;
+
+        memcpy(dr, sr, (size_t) lead * 2u);
+        if (sa) memcpy(da, sa, (size_t) lead);
+        for (int32_t i = 0; i < n; i++) {
+            memcpy(dr + lead + i * srcW, sr + lead, (size_t) srcW * 2u);
+            if (sa) memcpy(da + lead + i * srcW, sa + lead, (size_t) srcW);
+        }
+        memcpy(dr + lead + n * srcW, sr + lead + srcW, (size_t) tail * 2u);
+        if (sa) memcpy(da + lead + n * srcW, sa + lead + srcW, (size_t) tail);
+    }
+    wt->w = w;
+    wt->h = t->h;
+    wt->cropX = t->cropX;
+    wt->cropY = t->cropY;
+    wt->loaded = true;
+    cache[(next - 1) & 1].src = t;
+    cache[(next - 1) & 1].srcRgb = t->rgb;
+    cache[(next - 1) & 1].srcX0 = srcX0;
+    cache[(next - 1) & 1].srcW = srcW;
+    cache[(next - 1) & 1].n = n;
+    return wt;
+}
+
 static void swDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex,
                               float originX, float originY, float x, float y,
                               float xscale, float yscale, bool tileX, bool tileY,
@@ -6758,10 +6900,42 @@ static void swDrawSpriteTiled(Renderer* renderer, int32_t tpagIndex,
 
     int32_t tilesX = (int32_t)(spanX / tileW) + 1;
     int32_t tilesY = (int32_t)(spanY / tileH) + 1;
+    /* Narrow tiles that meet edge to edge a whole number of pixels apart on
+     * screen: the ones in view, as one draw from a texture of them side by
+     * side. A strip a few pixels wide otherwise costs a row's setup for
+     * every few pixels. */
+    const float* m = r->drawTransform.m;
+    int32_t i0 = 0, n = 0, period;
+    SWTexture* wide = NULL;
+
+    if (tileX && xscale > 0.0f && r->axisAligned && m[0] > 0.0f &&
+        tpag->targetX == 0 && tpag->targetWidth == tpag->boundingWidth &&
+        tpag->sourceWidth <= 32 && swFloatIsInt(tileW * m[0], &period) &&
+        period > 0) {
+        float x0 = (startX + quadOffX) * m[0] + m[12];
+        int32_t i1 = tilesX;
+
+        while (i1 > 0 && startX + (float) (i1 - 1) * tileW >= endX) i1--;
+        i0 = (int32_t) floorf(((float) r->clipX0 - x0) / (float) period);
+        if (i0 < 0) i0 = 0;
+        if ((int32_t) ((float) r->clipX1 - x0) / period + 1 < i1)
+            i1 = (int32_t) ((float) r->clipX1 - x0) / period + 1;
+        n = i1 - i0;
+        if (n >= 2) wide = swWideTexture(tex, tpag->sourceX,
+                                         tpag->sourceWidth, n);
+    }
 
     for (int32_t iy = 0; iy < tilesY; iy++) {
         float dy = startY + (float) iy * tileH;
         if (dy >= endY) break;
+        if (wide) {
+            swDrawTextureRectRaw(r, wide, tpag->sourceX, tpag->sourceY,
+                                 tpag->sourceWidth * n, tpag->sourceHeight,
+                                 startX + (float) i0 * tileW + quadOffX,
+                                 dy + quadOffY, quadW * (float) n, quadH,
+                                 color, alpha);
+            continue;
+        }
         for (int32_t ix = 0; ix < tilesX; ix++) {
             float dx = startX + (float) ix * tileW;
             if (dx >= endX) break;
