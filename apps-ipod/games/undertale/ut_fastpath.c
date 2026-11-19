@@ -63,6 +63,9 @@ static int32_t s_var_language = -1;
 static int32_t s_var_typer = -1;
 static int32_t s_var_faceemotion = -1;
 static int32_t s_var_flag = -1;
+static int32_t s_var_facechoice = -1, s_var_facechange = -1;
+static int32_t s_texttype_code = -1;
+static BuiltinFunc s_fp_event_user;
 static int32_t s_var_direction = -1;
 static int32_t s_var_hspeed = -1;
 static int32_t s_var_vspeed = -1;
@@ -173,6 +176,28 @@ static void fp_fail(const char *why)
 #endif
 #define fp_debug_state(...) ((void) 0)
 
+/* \T's letter as the typer the writer sets, -1 for one it does not set
+ * (the half-size switches, or a letter it leaves alone). */
+static int32_t fp_typer_code(char c)
+{
+    switch (c)
+    {
+        case 'T': return 4;
+        case 't': return 48;
+        case '0': return 5;
+        case 'S': return 10;
+        case 'F': return 16;
+        case 's': return 17;
+        case 'P': return 18;
+        case 'M': return 27;
+        case 'U': return 37;
+        case 'A': return 47;
+        case 'a': return 60;
+        case 'R': return 76;
+        default: return -1;
+    }
+}
+
 static bool fp_safe_text(const char *text, int32_t count)
 {
     int32_t i;
@@ -205,13 +230,16 @@ static bool fp_safe_text(const char *text, int32_t count)
                         goto unsupported;
                     i += 2;
                 }
-                else if (c == 'S' || c == 'M')
+                else if (c == 'S' || c == 'M' || c == 'F')
                 {
                     if (i + 2 >= count)
                         goto unsupported;
                     i += 2;
                 }
-                else if (strchr("RGWYXBOLPp", c) != NULL)
+                /* A typer at the very start, which fp_prepare applies. */
+                else if (c == 'T' && i == 0 && fp_typer_code(text[1 + 1]) >= 0)
+                    i += 2;
+                else if (strchr("RGWYXBOLPpC", c) != NULL)
                     i++;
                 else
                     goto unsupported;
@@ -430,13 +458,43 @@ static bool fp_prepare(VMContext *ctx, int32_t code_index, struct fp_state *st)
         return false;
     }
     st->display_scale = (GMLReal) app_width / (GMLReal) view_width;
+    /* The event takes myx and myy from writingx and writingy before its
+     * loop reaches a leading \T, whose setup moves them; everything else
+     * it reads after. */
+    st->writingx = Instance_getSelfVar(writer, s_var_writingx);
+    st->writingy = Instance_getSelfVar(writer, s_var_writingy);
+    if (count >= 1 && text.string[0] == '\\' && text.string[1] == 'T')
+    {
+        RValue arg = RValue_makeInt32(fp_typer_code(text.string[2])), r;
+
+        if (s_texttype_code < 0)
+            return false;
+        Instance_setSelfVar(global, s_var_typer, arg);
+        r = VM_callCodeIndex(ctx, s_texttype_code, &arg, 1);
+        RValue_free(&r);
+        Instance_setSelfVar(global, s_var_facechange, RValue_makeInt32(1));
+        typer = Instance_getSelfVar(global, s_var_typer);
+        myfont = Instance_getSelfVar(writer, s_var_myfont);
+        spacing = Instance_getSelfVar(writer, s_var_spacing);
+        hscale = Instance_getSelfVar(writer, s_var_htextscale);
+        vscale = Instance_getSelfVar(writer, s_var_vtextscale);
+        vtext = Instance_getSelfVar(writer, s_var_vtext);
+        shake = Instance_getSelfVar(writer, s_var_shake);
+        if (!fp_is_number(typer) || !fp_is_number(myfont) ||
+            !fp_is_number(spacing) || !fp_is_number(hscale) ||
+            !fp_is_number(vscale) || !fp_is_number(vtext) ||
+            !fp_is_number(shake) || RValue_toReal(vtext) != 0.0 ||
+            RValue_toReal(shake) < 0.0)
+        {
+            fp_skip("typer");
+            return false;
+        }
+    }
 
     st->writer = writer;
     st->global = global;
     st->text = text.string;
     st->count = count;
-    st->writingx = Instance_getSelfVar(writer, s_var_writingx);
-    st->writingy = Instance_getSelfVar(writer, s_var_writingy);
     st->mycolor = Instance_getSelfVar(writer, s_var_mycolor);
     st->spacing = RValue_toReal(spacing);
     st->htextscale = RValue_toReal(hscale);
@@ -594,6 +652,39 @@ static bool fp_native(VMContext *ctx, const struct fp_state *st,
             }
             if (esc == 'S')
             {
+                i += 3;
+                continue;
+            }
+            /* \C: the writer's user event 1, which opens the choice box
+             * once. */
+            if (esc == 'C')
+            {
+                RValue arg = RValue_makeInt32(1), r;
+
+                if (s_fp_event_user == NULL)
+                    return false;
+                r = s_fp_event_user(ctx, &arg, 1);
+                RValue_free(&r);
+                i += 2;
+                continue;
+            }
+            /* A leading \T was applied by fp_prepare. */
+            if (esc == 'T')
+            {
+                i += 3;
+                continue;
+            }
+            /* \Fn: the face to show. */
+            if (esc == 'F')
+            {
+                char d = st->text[i + 2];
+
+                if (d < '0' || d > '9')
+                    return false;
+                Instance_setSelfVar(st->global, s_var_facechoice,
+                                    RValue_makeReal((GMLReal) (d - '0')));
+                Instance_setSelfVar(st->global, s_var_facechange,
+                                    RValue_makeInt32(1));
                 i += 3;
                 continue;
             }
@@ -3987,6 +4078,8 @@ void ut_fastpath_init(VMContext *ctx)
     s_var_typer = fp_var(ctx, "typer");
     s_var_faceemotion = fp_var(ctx, "faceemotion");
     s_var_flag = fp_var(ctx, "flag");
+    s_var_facechoice = fp_var(ctx, "facechoice");
+    s_var_facechange = fp_var(ctx, "facechange");
     s_var_direction = fp_var(ctx, "direction");
     s_var_hspeed = fp_var(ctx, "hspeed");
     s_var_vspeed = fp_var(ctx, "vspeed");
@@ -4008,6 +4101,8 @@ void ut_fastpath_init(VMContext *ctx)
     if (ctx->dataWin->scpt.count > 153)
         s_textsetup_code = ctx->dataWin->scpt.scripts[153].codeId;
     s_button_sprite_code = fp_find_code(ctx, "gml_Script_scr_getbuttonsprite");
+    s_texttype_code = fp_find_code(ctx, "gml_Script_SCR_TEXTTYPE");
+    s_fp_event_user = VM_findBuiltin(ctx, "event_user");
 
     s_enabled = true;
 #ifdef SIMULATOR
