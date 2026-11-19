@@ -1860,7 +1860,7 @@ static bool fire_native(VMContext *ctx, RValue *result)
 #define UT_HELIX_LENGTH 220u
 
 /* x and y's builtin ids, from wf_init below. */
-static int16_t s_wf_x, s_wf_y;
+static int16_t s_wf_x, s_wf_y, s_wf_xscale, s_wf_yscale;
 static int fp_cmp(GMLReal a, GMLReal b);
 
 static int32_t s_helix_code = -1, s_helix_s, s_helix_sv, s_helix_sf;
@@ -1930,8 +1930,90 @@ static bool helix_native(VMContext *ctx, RValue *result)
     return true;
 }
 
+/* gml_Object_obj_orangeparticle_Step_0, the embers around Asgore:
+ *     if (goalsize > size + 0.1) size += 0.03;
+ *     if (goalsize < size - 0.1) size -= 0.03;
+ *     image_xscale = size; image_yscale = size;
+ *     image_alpha -= 0.01; if (image_alpha < 0.01) instance_destroy();
+ *     siner += 1; x += sin(siner / gg) * rr; y += cos(siner / gg) * vv; */
+#define UT_EMBER_SCRIPT "gml_Object_obj_orangeparticle_Step_0"
+#define UT_EMBER_LENGTH 392u
+
+static int32_t s_ember_code = -1, s_ember_goal, s_ember_size, s_ember_siner;
+static int32_t s_ember_gg, s_ember_rr, s_ember_vv;
+static int16_t s_ember_alpha;
+
+static bool ember_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue goal, size, siner, gg, rr, vv, r;
+    GMLReal a, x, y, t;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    goal = Instance_getSelfVar(self, s_ember_goal);
+    size = Instance_getSelfVar(self, s_ember_size);
+    siner = Instance_getSelfVar(self, s_ember_siner);
+    gg = Instance_getSelfVar(self, s_ember_gg);
+    rr = Instance_getSelfVar(self, s_ember_rr);
+    vv = Instance_getSelfVar(self, s_ember_vv);
+    if (!fp_is_number(goal) || !fp_is_number(size) || !fp_is_number(siner) ||
+        !fp_is_number(gg) || !fp_is_number(rr) || !fp_is_number(vv))
+        return false;
+    if (fp_cmp(RValue_toReal(goal),
+               RValue_toReal(size) + (GMLReal) 0.1) > 0)
+    {
+        size = RValue_makeReal(RValue_toReal(size) + (GMLReal) 0.03);
+        Instance_setSelfVar(self, s_ember_size, size);
+    }
+    if (fp_cmp(RValue_toReal(goal),
+               RValue_toReal(size) - (GMLReal) 0.1) < 0)
+    {
+        size = RValue_makeReal(RValue_toReal(size) - (GMLReal) 0.03);
+        Instance_setSelfVar(self, s_ember_size, size);
+    }
+    VMBuiltins_setVariable(ctx, self, s_wf_xscale, "image_xscale", size, -1);
+    VMBuiltins_setVariable(ctx, self, s_wf_yscale, "image_yscale", size, -1);
+    a = vap_get(ctx, self, s_ember_alpha, "image_alpha") - (GMLReal) 0.01;
+    VMBuiltins_setVariable(ctx, self, s_ember_alpha, "image_alpha",
+                           RValue_makeReal(a), -1);
+    if (fp_cmp(vap_get(ctx, self, s_ember_alpha, "image_alpha"),
+               (GMLReal) 0.01) < 0)
+    {
+        r = s_pj_destroy(ctx, NULL, 0);
+        RValue_free(&r);
+    }
+    siner = snow_add(siner, RValue_makeInt32(1));
+    Instance_setSelfVar(self, s_ember_siner, siner);
+    t = RValue_toReal(siner) / RValue_toReal(gg);
+    x = vap_get(ctx, self, s_wf_x, "x") + GMLReal_sin(t) * RValue_toReal(rr);
+    VMBuiltins_setVariable(ctx, self, s_wf_x, "x", RValue_makeReal(x), -1);
+    y = vap_get(ctx, self, s_wf_y, "y") + GMLReal_cos(t) * RValue_toReal(vv);
+    VMBuiltins_setVariable(ctx, self, s_wf_y, "y", RValue_makeReal(y), -1);
+    return true;
+}
+
 static void helix_init(VMContext *ctx)
 {
+    int32_t ecode = fp_find_code(ctx, UT_EMBER_SCRIPT);
+
+    s_ember_code = -1;
+    s_ember_goal = vap_var(ctx, "goalsize");
+    s_ember_size = vap_var(ctx, "size");
+    s_ember_siner = vap_var(ctx, "siner");
+    s_ember_gg = vap_var(ctx, "gg");
+    s_ember_rr = vap_var(ctx, "rr");
+    s_ember_vv = vap_var(ctx, "vv");
+    s_ember_alpha = (int16_t) VMBuiltins_resolveBuiltinVarId("image_alpha");
+    if (ecode >= 0 && ctx->dataWin->code.entries[ecode].length == UT_EMBER_LENGTH &&
+        s_pj_destroy != NULL && s_ember_alpha != BUILTIN_VAR_UNKNOWN &&
+        s_wf_xscale != BUILTIN_VAR_UNKNOWN)
+    {
+        s_ember_code = ecode;
+        ut_log("UNDERTALE: fastpath Asgore's embers (native)\n");
+    }
+
     int32_t code = fp_find_code(ctx, UT_HELIX_SCRIPT);
 
     s_helix_code = -1;
@@ -4276,6 +4358,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return waver_native(ctx, result);
     if (code_index >= 0 && code_index == s_helix_code)
         return helix_native(ctx, result);
+    if (code_index >= 0 && code_index == s_ember_code)
+        return ember_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
