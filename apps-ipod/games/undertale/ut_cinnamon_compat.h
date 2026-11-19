@@ -143,4 +143,7 @@ float frexpf(float x, int *exp);
 double frexp(double x, int *exp);
 #endif /* !SIMULATOR */
 
+/* sinf and cosf of one angle, with one reduction (ut_math.c). */
+void ut_sincosf(float x, float *s, float *c);
+
 #endif /* UT_CINNAMON_COMPAT_H */

@@ -1496,7 +1496,9 @@ void VMBuiltins_setVariable(VMContext* ctx, Instance* inst, int16_t builtinVarId
             return;
         case BUILTIN_VAR_DIRECTION: {
             if (inst == nullptr) break;
-            GMLReal d = GMLReal_fmod(RValue_toReal(val), 360.0);
+            GMLReal d = RValue_toReal(val);
+            /* fmod returns a value in (0, 360) unchanged; it makes -0 +0. */
+            if (!(d > 0.0 && d < 360.0)) d = GMLReal_fmod(d, 360.0);
             if (d < 0.0) d += 360.0;
             Instance_syncSpeed(inst);
             inst->direction = (float) d;

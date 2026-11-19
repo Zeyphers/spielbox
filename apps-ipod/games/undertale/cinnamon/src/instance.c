@@ -213,8 +213,12 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
 // Compute hspeed/vspeed from speed and direction (HTML5: Compute_Speed2)
 void Instance_computeComponentsFromSpeed(Instance* inst) {
     if (!inst->dirTrigValid || inst->dirTrigKey != inst->direction) {
-        inst->dirCos = clampFloat(GMLReal_cos(inst->direction * (M_PI / 180.0)));
-        inst->dirSin = clampFloat(GMLReal_sin(inst->direction * (M_PI / 180.0)));
+        float rad = (float) (inst->direction * (M_PI / 180.0));
+        float s, c;
+
+        ut_sincosf(rad, &s, &c);
+        inst->dirCos = clampFloat(c);
+        inst->dirSin = clampFloat(s);
         inst->dirTrigKey = inst->direction;
         inst->dirTrigValid = true;
     }

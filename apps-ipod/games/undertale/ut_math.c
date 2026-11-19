@@ -199,6 +199,40 @@ float sinf(float x)
     return sin_quadrant(x, 0);
 }
 
+/* sinf and cosf of one angle with one reduction: the same values, since
+ * each is sin_quadrant's kernel for its quarter of the same k and r. */
+void ut_sincosf(float x, float *s, float *c)
+{
+    float ax = x < 0.0f ? -x : x;
+    float fk, kf, r, sk, ck;
+    int k;
+
+    if (!(ax < 8192.0f))
+    {
+        if (x != x)
+        {
+            *s = x;
+            *c = x;
+            return;
+        }
+        x = fmodf(x, 2.0f * UT_PI);
+    }
+    fk = x * 0.63661977236758134308f;
+    k = (int)(fk + (fk < 0.0f ? -0.5f : 0.5f));
+    kf = (float)k;
+    r = ((x - kf * 1.5703125f) - kf * 4.8351287841796875e-4f) -
+        kf * 3.13916473e-07f;
+    sk = sin_kernel(r);
+    ck = cos_kernel(r);
+    switch (k & 3)
+    {
+        case 0: *s = sk; *c = ck; break;
+        case 1: *s = ck; *c = -sk; break;
+        case 2: *s = -sk; *c = -ck; break;
+        default: *s = -ck; *c = sk; break;
+    }
+}
+
 double sin(double x)
 {
     return (double)sinf((float)x);
