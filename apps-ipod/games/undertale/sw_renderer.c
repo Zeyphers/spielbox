@@ -6848,19 +6848,25 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
     if (0 > fontIndex || dw->font.count <= (uint32_t) fontIndex) return;
 
     /* The bubble writer may draw its text taller than the game does, where
-     * the bubble has room (ut_fastpath.c): the mini font's rows stretch. */
-    bool mini = false;
-    if (r->bubbleCount > 0 && angleDeg == 0.0f && swHalfScale(r) &&
-        xscale == 1.0f &&
-        (yscale == 1.0f || yscale == 1.5f || yscale == 2.0f) &&
-        dw->font.fonts[fontIndex].name != nullptr &&
-        strcmp(dw->font.fonts[fontIndex].name, "fnt_plain") == 0) {
+     * the bubble has room (ut_fastpath.c): the mini font's rows stretch.
+     * Other fonts' bubble text at its own size on the half-size battle
+     * screen (dense) is drawn four times over, so every texel row and
+     * column reaches a pixel: point sampling alone keeps every other one,
+     * and a font's one-texel strokes vanish. */
+    bool inBubble = false, mini = false, dense = false;
+    if (r->bubbleCount > 0 && angleDeg == 0.0f && swHalfScale(r)) {
         for (int32_t i = 0; i < r->bubbleCount; i++) {
             const SWBubble* b = &r->bubbles[i];
             if (x >= b->x0 && x < b->x1 && y >= b->y0 && y < b->y1)
-                mini = true;
+                inBubble = true;
         }
     }
+    if (inBubble && xscale == 1.0f &&
+        (yscale == 1.0f || yscale == 1.5f || yscale == 2.0f) &&
+        dw->font.fonts[fontIndex].name != nullptr &&
+        strcmp(dw->font.fonts[fontIndex].name, "fnt_plain") == 0)
+        mini = true;
+    dense = inBubble && !mini && xscale == 1.0f && yscale == 1.0f;
 
     Font* font = &dw->font.fonts[fontIndex];
     SWFontState fontState;
@@ -6969,6 +6975,21 @@ static void swDrawTextInternal(Renderer* renderer, const char* text, float x, fl
                         swDrawTextureQuad(r, tex, u0, v0, u1, v1,
                                           p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                           cc1, cc2, cc3, cc4, alphaByte, needsLerp);
+                        /* The copies start a texel into the glyph and a
+                         * game pixel over, at the same scale: the screen's
+                         * pixels then land on the texels the first draw
+                         * stepped over, and nothing outside the glyph is
+                         * read. */
+                        for (int32_t k = 1; dense && straight && sx == 1.0f &&
+                                            sy == 1.0f && k < 4; k++) {
+                            float ox = (float) (k & 1), oy = (float) (k >> 1);
+
+                            if (u1 - u0 <= ox || v1 - v0 <= oy) continue;
+                            swDrawTextureQuad(r, tex, u0 + ox, v0 + oy, u1, v1,
+                                              p0x + ox, p0y + oy, p1x, p1y + oy,
+                                              p2x, p2y, p3x + ox, p3y,
+                                              cc1, cc2, cc3, cc4, alphaByte, needsLerp);
+                        }
                         s_drawingText = false;
                         drew = true;
                         r->stats.glyph_calls++;
