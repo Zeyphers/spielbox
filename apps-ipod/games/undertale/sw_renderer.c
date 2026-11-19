@@ -2622,6 +2622,14 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                 }
                             }
                         }
+                        /* A large one on a target without alpha: the
+                         * blended fill's two-table loop. */
+                        if (!dstAlpha && area >= 4096) {
+                            static SWFillLut lut;
+
+                            swApplyFillLut(t, ix0, iy0, ix1, iy1, &lut, bt);
+                            return;
+                        }
                         for (int32_t y = iy0; y < iy1; y++) {
                             uint16_t* dst = dstRgb + y * dstW + ix0;
                             uint16_t* end = dst + (ix1 - ix0);
@@ -6129,8 +6137,9 @@ static bool swTileCacheCanBlit(SWRenderer* r) {
            r->colorWriteB && r->colorWriteA;
 }
 
-/* A run's row with see-through pixels: solid ones copied, the others
- * premultiplied over the target, colour + target * (1 - coverage). */
+/* A run's row with see-through pixels: solid ones copied, a stretch at a
+ * time, clear ones skipped, the others premultiplied over the target,
+ * colour + target * (1 - coverage). */
 static __attribute__((noinline)) void swPremulRow(uint16_t* dst, uint8_t* dstA,
                                                  const uint16_t* src,
                                                  const uint8_t* cov, int32_t n) {
@@ -6140,8 +6149,16 @@ static __attribute__((noinline)) void swPremulRow(uint16_t* dst, uint8_t* dstA,
 
         if (a == 0) continue;
         if (a == 255) {
-            dst[k] = src[k];
-            if (dstA) dstA[k] = 255;
+            int32_t e = k + 1;
+
+            while (e < n && cov[e] == 255) e++;
+            if (e - k >= 16) {
+                memcpy(dst + k, src + k, (size_t) (e - k) * sizeof(uint16_t));
+            } else {
+                for (int32_t j = k; j < e; j++) dst[j] = src[j];
+            }
+            if (dstA) memset(dstA + k, 255, (size_t) (e - k));
+            k = e - 1;
             continue;
         }
         /* All three channels in one word, spread to 0x07E0F81F: each field
