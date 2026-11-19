@@ -3346,6 +3346,152 @@ static void edge_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath Hotland edges out of view (native)\n");
 }
 
+/* ---- scr_waver_height_bg ------------------------------------------- */
+
+/* CORE's backgrounds: the room background drawn a row at a time, each row
+ * shifted by a sine whose size c shrinks by 0.1 a row, so after ten rows it
+ * is all but nothing and the rows land at the same x. The native script
+ * does the same arithmetic and leaves a, b, c and i as the script does; it
+ * draws rows that land at the same x one after another as one draw of the
+ * same part, which samples the same texels, and leaves out those out of
+ * view. Rows do not overlap, so their order does not matter. */
+#define UT_WAVER_SCRIPT "gml_Script_scr_waver_height_bg"
+#define UT_WAVER_LENGTH 432u
+
+static int32_t s_waver_code = -1, s_waver_a, s_waver_b, s_waver_c;
+static int16_t s_waver_bh, s_waver_bw, s_waver_bi;
+
+struct waver_rows
+{
+    VMContext *ctx;
+    int32_t tpag, width, top, count;
+    float x, y, alpha;
+    GMLReal v[4];
+    bool cull;
+};
+
+static void waver_flush(struct waver_rows *w)
+{
+    Renderer *rd = w->ctx->runner->renderer;
+    float y = w->y + (float) w->top;
+
+    if (w->count > 0 &&
+        !(w->cull && ((GMLReal) y + (GMLReal) w->count < w->v[1] - 2 ||
+                      (GMLReal) y > w->v[1] + w->v[3] + 2 ||
+                      (GMLReal) w->x + (GMLReal) w->width < w->v[0] - 2 ||
+                      (GMLReal) w->x > w->v[0] + w->v[2] + 2)))
+        rd->vtable->drawSpritePart(rd, w->tpag, 0, w->top, w->width, w->count,
+                                   w->x, y, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+                                   0xFFFFFFu, w->alpha);
+    w->count = 0;
+}
+
+static bool waver_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    RValue av, bv, cv, iv, bh, bw, bi, al;
+    GMLReal x, y;
+    struct waver_rows w;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL || ctx->runner == NULL || ctx->runner->renderer == NULL)
+        return false;
+    av = Instance_getSelfVar(self, s_waver_a);
+    bv = VMBuiltins_getVariable(ctx, self, s_lava_arg0, "argument0", -1);
+    cv = VMBuiltins_getVariable(ctx, self, s_lava_arg1, "argument1", -1);
+    bh = fg_get_at(ctx, self, s_waver_bh, "background_height", 0);
+    bw = fg_get_at(ctx, self, s_waver_bw, "background_width", 0);
+    bi = fg_get_at(ctx, self, s_waver_bi, "background_index", 0);
+    if (!fp_is_number(av) || !fp_is_number(bv) || !fp_is_number(cv) ||
+        !fp_is_number(bh) || !fp_is_number(bw) || !fp_is_number(bi))
+    {
+        RValue_free(&bv);
+        RValue_free(&cv);
+        RValue_free(&bh);
+        RValue_free(&bw);
+        RValue_free(&bi);
+        return false;
+    }
+    w.ctx = ctx;
+    w.tpag = Renderer_resolveBackgroundTPAGIndex(ctx->dataWin,
+                                                 RValue_toInt32(bi));
+    w.width = RValue_toInt32(bw);
+    w.count = 0;
+    al = VMBuiltins_getVariable(ctx, self, s_conv_alpha, "image_alpha", -1);
+    w.alpha = (float) RValue_toReal(al);
+    RValue_free(&al);
+    x = vap_get(ctx, self, s_wf_x, "x");
+    y = vap_get(ctx, self, s_wf_y, "y");
+    w.y = (float) y;
+    w.cull = edge_view(ctx, self, w.v);
+    av = snow_add(av, RValue_makeInt32(1));
+    iv = bh;
+    while (fp_cmp(RValue_toReal(iv), 0) > 0)
+    {
+        GMLReal xx;
+        int32_t top = RValue_toInt32(iv);
+
+        av = snow_add(av, RValue_makeInt32(1));
+        if (fp_cmp(RValue_toReal(cv), 0) > 0)
+            cv = RValue_makeReal(RValue_toReal(cv) - (GMLReal) 0.1);
+        if (fp_cmp(RValue_toReal(cv), 0) < 0)
+            cv = RValue_makeReal(RValue_toReal(cv) - (GMLReal) 0.1);
+        xx = x + GMLReal_sin(RValue_toReal(av) / RValue_toReal(bv)) *
+                 RValue_toReal(cv);
+        if (0 <= w.tpag)
+        {
+            /* Whole rows only, as each draw's top and the y it lands on
+             * are then whole steps apart. */
+            if (w.count > 0 && ((float) xx != w.x || top != w.top - 1 ||
+                                (GMLReal) top != RValue_toReal(iv)))
+                waver_flush(&w);
+            if (w.count == 0)
+                w.x = (float) xx;
+            if ((GMLReal) top != RValue_toReal(iv))
+            {
+                w.top = top;
+                w.count = 1;
+                waver_flush(&w);
+            }
+            else
+            {
+                w.top = top;
+                w.count++;
+            }
+        }
+        iv = snow_sub(iv, RValue_makeInt32(1));
+    }
+    if (0 <= w.tpag)
+        waver_flush(&w);
+    Instance_setSelfVar(self, s_waver_a, av);
+    Instance_setSelfVar(self, s_waver_b, bv);
+    Instance_setSelfVar(self, s_waver_c, cv);
+    Instance_setSelfVar(self, s_wf_i, iv);
+    RValue_free(&bw);
+    RValue_free(&bi);
+    return true;
+}
+
+static void waver_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_WAVER_SCRIPT);
+
+    s_waver_code = -1;
+    s_waver_a = vap_var(ctx, "a");
+    s_waver_b = vap_var(ctx, "b");
+    s_waver_c = vap_var(ctx, "c");
+    s_waver_bh = (int16_t) VMBuiltins_resolveBuiltinVarId("background_height");
+    s_waver_bw = (int16_t) VMBuiltins_resolveBuiltinVarId("background_width");
+    s_waver_bi = (int16_t) VMBuiltins_resolveBuiltinVarId("background_index");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_WAVER_LENGTH ||
+        s_lava_code < 0 || s_conv_code < 0 || s_bedge_code < 0 ||
+        s_waver_bh == BUILTIN_VAR_UNKNOWN || s_waver_bw == BUILTIN_VAR_UNKNOWN ||
+        s_waver_bi == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_waver_code = code;
+    ut_log("UNDERTALE: fastpath background waver (native)\n");
+}
+
 static void wf_init(VMContext *ctx)
 {
     s_wf_code[0] = s_wf_code[1] = -1;
@@ -3787,6 +3933,7 @@ void ut_fastpath_init(VMContext *ctx)
     conv_init(ctx);
     cog_init(ctx);
     edge_init(ctx);
+    waver_init(ctx);
     pollen_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -3912,6 +4059,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return bedge_native(ctx, result);
     if (code_index >= 0 && code_index == s_redge_code)
         return redge_native(ctx, result);
+    if (code_index >= 0 && code_index == s_waver_code)
+        return waver_native(ctx, result);
     if (!s_enabled || code_index != s_code_index)
         return false;
     if (fp_prepare(ctx, code_index, &st))
