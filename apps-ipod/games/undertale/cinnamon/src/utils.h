@@ -178,6 +178,26 @@ static inline char *safeStrdupFunction(const char *str, const char *file, int li
 
 // Truncates to 6 decimal places, matching the HTML5 runner's ClampFloat
 static inline GMLReal clampFloat(GMLReal f) {
+#ifdef USE_FLOAT_REALS
+    /* Below 2048 in size, trunc(f * 1e6) from the float's bits: the
+     * mantissa times 1e6 is exact in 64 bits, and the float divide gives
+     * the double expression's result for every such float (checked
+     * exhaustively). The player has no FPU, so this skips three software
+     * double operations. */
+    union { float f; uint32_t u; } b = { f };
+    uint32_t mag = b.u & 0x7FFFFFFFu;
+
+    if (mag < 0x45000000u) {
+        uint32_t e = mag >> 23;
+        uint32_t m = (mag & 0x7FFFFFu) | (e ? 0x800000u : 0);
+        int32_t s = 150 - (int32_t) (e ? e : 1);
+        uint64_t p = (uint64_t) m * 1000000u;
+        uint32_t q = s >= 64 ? 0 : (uint32_t) (p >> s);
+
+        return (GMLReal) ((b.u >> 31) ? -(int32_t) q : (int32_t) q) /
+               1000000.0f;
+    }
+#endif
     return ((GMLReal) ((int64_t) (f * 1000000.0))) / 1000000.0;
 }
 
