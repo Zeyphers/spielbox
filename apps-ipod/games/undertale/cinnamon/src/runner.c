@@ -3342,9 +3342,6 @@ static void dispatchMouseEvents(Runner* runner) {
     RunnerMouseState* mouse = runner->mouse;
     DataWin* dataWin = runner->dataWin;
 
-    GMLReal mx, my;
-    Runner_getMouseRoomPosition(runner, &mx, &my);
-
     // ---[ Global events: fire for all objects regardless of mouse position ]---
 
     // Global button held (50-52)
@@ -3399,6 +3396,9 @@ static void dispatchMouseEvents(Runner* runner) {
                         slotMiddlePress >= 0 || slotLeftRel >= 0 || slotRightRel >= 0 ||
                         slotMiddleRel >= 0 || slotEnter >= 0 || slotLeave >= 0;
     if (!anyLocalSlot) return;
+
+    GMLReal mx, my;
+    Runner_getMouseRoomPosition(runner, &mx, &my);
 
     // Snapshot all instances (local mouse events can run user code that changes the instance list)
     int32_t instCount = (int32_t) arrlen(runner->instances);
@@ -4266,7 +4266,17 @@ void Runner_step(Runner* runner) {
     STEP_PHASE(STEP_PH_BEGIN);
 
     // Process alarms. Outer loop is over alarm slots (matching the native runner's HandleAlarm), and for each slot we walk only the objects in the event table's bySlot range and only those objects' exact instance buckets. Idle instances are further skipped via activeAlarmMask.
+    // The alarms counting down anywhere, so an idle slot skips its object walk. Only GML code sets an alarm, and here that runs only when one fires, so a fire refreshes it.
+    uint32_t liveAlarms = 0;
+    bool liveAlarmsStale = true;
     repeat(GML_ALARM_COUNT, alarmIdx) {
+        if (liveAlarmsStale) {
+            int32_t count = (int32_t) arrlen(runner->instances);
+            liveAlarms = 0;
+            repeat(count, i) liveAlarms |= runner->instances[i]->activeAlarmMask;
+            liveAlarmsStale = false;
+        }
+        if ((liveAlarms & (1u << alarmIdx)) == 0) continue;
         int32_t alarmSlot = EventSlotMap_lookup(&runner->eventSlotMap, EVENT_ALARM, alarmIdx);
         if (0 > alarmSlot) continue;
         ResolvedEventTable* table = &runner->eventTable;
@@ -4314,6 +4324,7 @@ void Runner_step(Runner* runner) {
 #endif
 
                     Runner_executeResolvedEvent(runner, inst, EVENT_ALARM, alarmIdx, codeId, ownerObjectIndex);
+                    liveAlarmsStale = true;
                 }
             }
 
