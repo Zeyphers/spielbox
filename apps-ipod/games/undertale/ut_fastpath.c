@@ -2408,6 +2408,171 @@ static bool fg_native(VMContext *ctx, RValue *result)
     return true;
 }
 
+/* ---- obj_waterstar_bg user event 0 ----------------------------------- */
+
+/* Waterfall's star backdrop, forty to a room, each run from the player's
+ * End Step:
+ *     if (f_test == 1) {
+ *       myview = view_xview[0]; myview_b = view_xview[0];
+ *       if (g_heart < 4 && obj_mainchara.x > room_width - 160)
+ *         myview -= 140;
+ *       g_heart += 1; gg = room_width - view_wview[0];
+ *       if (myview < 0) myview = 0;
+ *       if (x < myview - 20 && myview < gg) { x += 350; xhome += 350; }
+ *       if (x > myview + 340) { x -= 350; xhome -= 350; }
+ *       if (view_xview[0] >= 0)
+ *         x = xhome + round(view_xview[0] - view_xview[0] * scrollspeed);
+ *       if (view_xview[0] >= gg) x = xhome + round(gg - gg * scrollspeed); }
+ * with the VM's int and real arithmetic, so every variable keeps its type. */
+#define UT_STAR_SCRIPT "gml_Object_obj_waterstar_bg_Other_10"
+#define UT_STAR_LENGTH 632u
+
+static int32_t s_star_code = -1, s_star_ftest, s_star_myview, s_star_myview_b;
+static int32_t s_star_gheart, s_star_gg, s_star_xhome, s_star_speed;
+static int16_t s_star_x, s_star_rw, s_star_xview, s_star_wview;
+static BuiltinFunc s_star_round;
+
+static RValue star_mul(RValue a, RValue b)
+{
+    if (a.type == RVALUE_INT32 && b.type == RVALUE_INT32)
+        return RValue_makeInt32((int32_t) ((uint32_t) a.int32 *
+                                           (uint32_t) b.int32));
+    return RValue_makeReal(RValue_toReal(a) * RValue_toReal(b));
+}
+
+static RValue star_get(VMContext *ctx, Instance *self, int16_t id,
+                       const char *name, int32_t idx)
+{
+    return VMBuiltins_getVariable(ctx, self, id, name, idx);
+}
+
+/* x = xhome + round(v - v * scrollspeed) */
+static void star_place(VMContext *ctx, Instance *self, RValue v)
+{
+    RValue d = snow_sub(v, star_mul(v, Instance_getSelfVar(self,
+                                                           s_star_speed)));
+    RValue r = s_star_round(ctx, &d, 1);
+
+    VMBuiltins_setVariable(
+        ctx, self, s_star_x, "x",
+        snow_add(Instance_getSelfVar(self, s_star_xhome), r), -1);
+}
+
+static bool star_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    Instance *player = NULL;
+    RValue gheart, xhome, speed, xview, wview, rw, myview, gg, x;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    {
+        RValue ftest = Instance_getSelfVar(self, s_star_ftest);
+
+        if (!fp_is_number(ftest))
+            return false;
+        if (snow_cmp(ftest, RValue_makeInt32(1)) != 0)
+            return true;
+    }
+    gheart = Instance_getSelfVar(self, s_star_gheart);
+    xhome = Instance_getSelfVar(self, s_star_xhome);
+    speed = Instance_getSelfVar(self, s_star_speed);
+    xview = star_get(ctx, self, s_star_xview, "view_xview", 0);
+    wview = star_get(ctx, self, s_star_wview, "view_wview", 0);
+    rw = star_get(ctx, self, s_star_rw, "room_width", -1);
+    if (!fp_is_number(gheart) || !fp_is_number(xhome) ||
+        !fp_is_number(speed) || !fp_is_number(xview) ||
+        !fp_is_number(wview) || !fp_is_number(rw))
+        return false;
+    if (snow_cmp(gheart, RValue_makeInt32(4)) < 0)
+    {
+        player = VM_findInstanceByTarget(ctx, UT_SNOW_PLAYER);
+        if (player == NULL)
+            return false;
+    }
+
+    Instance_setSelfVar(self, s_star_myview, xview);
+    Instance_setSelfVar(self, s_star_myview_b, xview);
+    myview = xview;
+    if (player != NULL)
+    {
+        RValue px = star_get(ctx, player, s_star_x, "x", -1);
+
+        if (snow_cmp(px, snow_sub(rw, RValue_makeInt32(160))) > 0)
+        {
+            myview = snow_sub(myview, RValue_makeInt32(140));
+            Instance_setSelfVar(self, s_star_myview, myview);
+        }
+    }
+    Instance_setSelfVar(self, s_star_gheart,
+                        snow_add(gheart, RValue_makeInt32(1)));
+    gg = snow_sub(rw, wview);
+    Instance_setSelfVar(self, s_star_gg, gg);
+    if (snow_cmp(myview, RValue_makeInt32(0)) < 0)
+    {
+        myview = RValue_makeInt32(0);
+        Instance_setSelfVar(self, s_star_myview, myview);
+    }
+    x = star_get(ctx, self, s_star_x, "x", -1);
+    if (snow_cmp(x, snow_sub(myview, RValue_makeInt32(20))) < 0 &&
+        snow_cmp(myview, gg) < 0)
+    {
+        VMBuiltins_setVariable(ctx, self, s_star_x, "x",
+                               snow_add(x, RValue_makeInt32(350)), -1);
+        Instance_setSelfVar(self, s_star_xhome,
+                            snow_add(Instance_getSelfVar(self, s_star_xhome),
+                                     RValue_makeInt32(350)));
+    }
+    x = star_get(ctx, self, s_star_x, "x", -1);
+    if (snow_cmp(x, snow_add(myview, RValue_makeInt32(340))) > 0)
+    {
+        VMBuiltins_setVariable(ctx, self, s_star_x, "x",
+                               snow_sub(x, RValue_makeInt32(350)), -1);
+        Instance_setSelfVar(self, s_star_xhome,
+                            snow_sub(Instance_getSelfVar(self, s_star_xhome),
+                                     RValue_makeInt32(350)));
+    }
+    if (snow_cmp(xview, RValue_makeInt32(0)) >= 0)
+        star_place(ctx, self, xview);
+    if (snow_cmp(xview, gg) >= 0)
+        star_place(ctx, self, gg);
+    return true;
+}
+
+static void star_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_STAR_SCRIPT);
+
+    s_star_code = -1;
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_STAR_LENGTH ||
+        ctx->dataWin->code.entries[code].argumentsCount != 0 ||
+        ctx->dataWin->objt.count <= UT_SNOW_PLAYER ||
+        ctx->dataWin->objt.objects[UT_SNOW_PLAYER].name == NULL ||
+        strcmp(ctx->dataWin->objt.objects[UT_SNOW_PLAYER].name,
+               "obj_mainchara") != 0)
+        return;
+    s_star_round = VM_findBuiltin(ctx, "round");
+    s_star_ftest = vap_var(ctx, "f_test");
+    s_star_myview = vap_var(ctx, "myview");
+    s_star_myview_b = vap_var(ctx, "myview_b");
+    s_star_gheart = vap_var(ctx, "g_heart");
+    s_star_gg = vap_var(ctx, "gg");
+    s_star_xhome = vap_var(ctx, "xhome");
+    s_star_speed = vap_var(ctx, "scrollspeed");
+    s_star_x = (int16_t) VMBuiltins_resolveBuiltinVarId("x");
+    s_star_rw = (int16_t) VMBuiltins_resolveBuiltinVarId("room_width");
+    s_star_xview = (int16_t) VMBuiltins_resolveBuiltinVarId("view_xview");
+    s_star_wview = (int16_t) VMBuiltins_resolveBuiltinVarId("view_wview");
+    if (s_star_round == NULL || s_star_x == BUILTIN_VAR_UNKNOWN ||
+        s_star_rw == BUILTIN_VAR_UNKNOWN ||
+        s_star_xview == BUILTIN_VAR_UNKNOWN ||
+        s_star_wview == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_star_code = code;
+    ut_log("UNDERTALE: fastpath star backdrop (native)\n");
+}
+
 /* ---- obj_glowparticle_1 Step ----------------------------------------- */
 
 /* Waterfall's glowing specks, a hundred to a room:
@@ -4214,6 +4379,7 @@ void ut_fastpath_init(VMContext *ctx)
     proj_init(ctx);
     div_init(ctx);
     wf_init(ctx);
+    star_init(ctx);
     glow_init(ctx);
     ofr_init(ctx);
     sign_init(ctx);
@@ -4332,6 +4498,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return wf_native(ctx, 1, result);
     if (code_index >= 0 && code_index == s_fg_code)
         return fg_native(ctx, result);
+    if (code_index >= 0 && code_index == s_star_code)
+        return star_native(ctx, result);
     if (code_index >= 0 && code_index == s_glow_code)
         return glow_native(ctx, result);
     if (code_index >= 0 && code_index == s_lava_code)
