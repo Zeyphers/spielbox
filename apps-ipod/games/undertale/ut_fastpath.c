@@ -2573,6 +2573,67 @@ static void star_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath star backdrop (native)\n");
 }
 
+/* ---- scr_gettext ----------------------------------------------------- */
+
+/* Every on-screen string, dozens a frame on a menu: text_data_en[id], the
+ * Japanese map's entry instead when the language is "ja", then each
+ * "\[X]" replaced by a name, the gold or an argument. The script finds
+ * those by copying out every two-character substring. A string without
+ * "\[" (UTF-8 never puts those bytes inside a character) comes back as
+ * the map holds it; any other case runs the script. */
+#define UT_GT_SCRIPT "gml_Script_scr_gettext"
+#define UT_GT_LENGTH 1520u
+
+static int32_t s_gt_code = -1, s_gt_language, s_gt_en;
+static BuiltinFunc s_gt_find;
+
+static bool gt_native(VMContext *ctx, RValue *result)
+{
+    Instance *global = ctx->globalScopeInstance;
+    RValue lang, map, args[2], text;
+
+    *result = RValue_makeUndefined();
+    if (global == NULL || ctx->scriptArgCount < 1 || ctx->scriptArgs == NULL)
+        return false;
+    lang = Instance_getSelfVar(global, s_gt_language);
+    map = Instance_getSelfVar(global, s_gt_en);
+    if (lang.type != RVALUE_STRING || lang.string == NULL ||
+        strcmp(lang.string, "ja") == 0 || !fp_is_number(map))
+        return false;
+    args[0] = map;
+    args[1] = ctx->scriptArgs[0];
+    text = s_gt_find(ctx, args, 2);
+    if (text.type == RVALUE_UNDEFINED)
+    {
+        *result = RValue_makeOwnedString(safeStrdup(""));
+        return true;
+    }
+    if (text.type != RVALUE_STRING || text.string == NULL ||
+        strstr(text.string, "\\[") != NULL)
+    {
+        RValue_free(&text);
+        return false;
+    }
+    *result = text;
+    return true;
+}
+
+static void gt_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_GT_SCRIPT);
+
+    s_gt_code = -1;
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_GT_LENGTH)
+        return;
+    s_gt_find = VM_findBuiltin(ctx, "ds_map_find_value");
+    if (s_gt_find == NULL)
+        return;
+    s_gt_language = fp_var(ctx, "language");
+    s_gt_en = fp_var(ctx, "text_data_en");
+    s_gt_code = code;
+    ut_log("UNDERTALE: fastpath gettext (native)\n");
+}
+
 /* ---- obj_glowparticle_1 Step ----------------------------------------- */
 
 /* Waterfall's glowing specks, a hundred to a room:
@@ -4380,6 +4441,7 @@ void ut_fastpath_init(VMContext *ctx)
     div_init(ctx);
     wf_init(ctx);
     star_init(ctx);
+    gt_init(ctx);
     glow_init(ctx);
     ofr_init(ctx);
     sign_init(ctx);
@@ -4498,6 +4560,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return wf_native(ctx, 1, result);
     if (code_index >= 0 && code_index == s_fg_code)
         return fg_native(ctx, result);
+    if (code_index >= 0 && code_index == s_gt_code)
+        return gt_native(ctx, result);
     if (code_index >= 0 && code_index == s_star_code)
         return star_native(ctx, result);
     if (code_index >= 0 && code_index == s_glow_code)
