@@ -671,6 +671,34 @@ static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
     }
 }
 
+/* Whether every pixel of a rectangle is one colour, which *c gets: words
+ * compared eight pixels a pass, stopping at the first that differs. */
+static bool swRectUniform(const SWTarget* t, int32_t x0, int32_t y0,
+                          int32_t x1, int32_t y1, uint16_t* c)
+{
+    uint16_t c0 = t->rgb[(size_t) y0 * (size_t) t->w + (size_t) x0];
+    uint32_t cc = (uint32_t) c0 * 0x00010001u;
+
+    for (int32_t y = y0; y < y1; y++) {
+        const uint16_t* p = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
+        int32_t n = x1 - x0;
+        const SWWord* w;
+
+        if (((uintptr_t) p & 2u) && n > 0) {
+            if (*p++ != c0) return false;
+            n--;
+        }
+        w = (const SWWord*) (const void*) p;
+        for (; n >= 8; n -= 8, w += 4)
+            if ((w[0] ^ cc) | (w[1] ^ cc) | (w[2] ^ cc) | (w[3] ^ cc))
+                return false;
+        for (p = (const uint16_t*) (const void*) w; n > 0; n--, p++)
+            if (*p != c0) return false;
+    }
+    *c = c0;
+    return true;
+}
+
 /* swApplyFillTables for a large fill on a target without alpha: two table
  * reads a pixel instead of three. The masks and table bases are hidden from
  * the compiler so each stays in a register: as constants, each index costs
@@ -683,7 +711,17 @@ static void swApplyFillLut(SWTarget* t, int32_t x0, int32_t y0,
     uint32_t m11 = 0xFFEu, m5 = 31u;
     const uint8_t* rg;
     const uint8_t* b;
+    uint16_t c;
 
+    /* Over one colour, as a glow over a cleared screen is, the result is
+     * one colour too. */
+    if (swRectUniform(t, x0, y0, x1, y1, &c)) {
+        c = bt->lr[(c >> 11) & 31] | bt->lg[(c >> 5) & 63] | bt->lb[c & 31];
+        for (int32_t y = y0; y < y1; y++)
+            swFillRGB565Row(t->rgb + (size_t) y * (size_t) t->w + (size_t) x0,
+                            (size_t) (x1 - x0), c);
+        return;
+    }
     for (int32_t i = 0; i < 2048; i += 64) {
         uint16_t red = bt->lr[i >> 6];
 
@@ -6345,10 +6383,28 @@ static __attribute__((noinline)) void swPremulRow(uint16_t* dst, uint8_t* dstA,
         uint32_t a = cov[k];
         uint16_t c, d;
 
-        if (a == 0) continue;
+        if (a == 0) {
+            /* Clear texels, a word at a time once aligned. */
+            while (k + 1 < n && ((uintptr_t) (cov + k + 1) & 3) &&
+                   cov[k + 1] == 0)
+                k++;
+            if (!((uintptr_t) (cov + k + 1) & 3))
+                while (k + 5 <= n &&
+                       *(const SWWord*) (const void*) (cov + k + 1) == 0)
+                    k += 4;
+            continue;
+        }
         if (a == 255) {
             int32_t e = k + 1;
 
+            /* The run's end, a word of four texels at a time. */
+            while (e < n && ((uintptr_t) (cov + e) & 3) && cov[e] == 255)
+                e++;
+            if (!((uintptr_t) (cov + e) & 3))
+                while (e + 4 <= n &&
+                       *(const SWWord*) (const void*) (cov + e) ==
+                           0xffffffffu)
+                    e += 4;
             while (e < n && cov[e] == 255) e++;
             if (e - k >= 16) {
                 memcpy(dst + k, src + k, (size_t) (e - k) * sizeof(uint16_t));
@@ -6369,10 +6425,11 @@ static __attribute__((noinline)) void swPremulRow(uint16_t* dst, uint8_t* dstA,
             uint32_t d32 = ((uint32_t) d | ((uint32_t) d << 16)) & 0x07E0F81Fu;
             uint32_t res = c32 + (((d32 * (32u - ((a + 4u) >> 3))) >> 5) &
                                   0x07E0F81Fu);
-            uint32_t sat = (((res >> 5) & 0x00000801u) * 31u) |
-                           (((res >> 6) & 0x00200000u) * 63u);
-
-            res = (res | sat) & 0x07E0F81Fu;
+            /* The carry bits above each field; mostly none. */
+            if (res & 0x08010020u)
+                res |= (((res >> 5) & 0x00000801u) * 31u) |
+                       (((res >> 6) & 0x00200000u) * 63u);
+            res &= 0x07E0F81Fu;
             dst[k] = (uint16_t) (res | (res >> 16));
         }
         if (dstA) {
