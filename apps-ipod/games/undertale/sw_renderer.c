@@ -2144,7 +2144,8 @@ static bool swCoverage(void) {
 
 /* The texels a pixel at fixed-point coordinate c with step st covers,
  * clamped to [lo, hi]: up to four, evenly spaced. */
-static int32_t swCoverTexels(int32_t c, int32_t st, int32_t lo, int32_t hi,
+static inline __attribute__((always_inline)) int32_t swCoverTexels(
+    int32_t c, int32_t st, int32_t lo, int32_t hi,
                              int32_t out[4]) {
     int32_t half = (st < 0 ? -st : st) / 2;
     int32_t first = (c - half) >> 16;
@@ -2216,6 +2217,18 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                 }
             }
             ncols = swCoverTexels(u, uStep, bx0, bx1, cols);
+            /* Most clear pixels cover only clear texels, and then draw
+             * nothing: one pass of loads finds that. */
+            if (tex->alpha != NULL) {
+                uint32_t any = 0;
+
+                for (int32_t j = 0; j < nrows; j++) {
+                    const uint8_t* ar = tex->alpha + rows[j] * texW;
+
+                    for (int32_t i = 0; i < ncols; i++) any |= ar[cols[i]];
+                }
+                if (any == 0) continue;
+            }
             for (int32_t j = 0; j < nrows; j++) {
                 for (int32_t i = 0; i < ncols; i++) {
                     int32_t idx = rows[j] * texW + cols[i];
