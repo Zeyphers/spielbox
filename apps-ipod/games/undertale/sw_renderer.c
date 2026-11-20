@@ -4907,7 +4907,7 @@ typedef struct {
 static __attribute__((noinline)) void swGradientSpan(
     SWRenderer* r, SWTarget* t, SWGradColour* col, int32_t y, int32_t xs,
     int32_t xe, int32_t ix0, int32_t crX, int32_t cgX, int32_t cbX,
-    uint8_t alpha) {
+    uint8_t alpha, bool plain) {
     int32_t k = y - col->y, idx = y * t->w + xs, rr, gg, bb;
 
     for (; k > 0; k--) {
@@ -4921,6 +4921,38 @@ static __attribute__((noinline)) void swGradientSpan(
     rr = (int32_t) (swTrunc32(&col->c[0]) + (int64_t) crX * (xs - ix0));
     gg = (int32_t) (swTrunc32(&col->c[1]) + (int64_t) cgX * (xs - ix0));
     bb = (int32_t) (swTrunc32(&col->c[2]) + (int64_t) cbX * (xs - ix0));
+    if (plain) {
+        /* swBlendColor's normal blend with its state checks made once
+         * (swGradientPlain). */
+        uint32_t a = alpha, invA = 255u - a;
+        uint16_t* p = t->rgb + idx;
+        uint8_t* pa = t->alpha ? t->alpha + idx : NULL;
+
+        for (int32_t x = xs; x < xe; x++, p++) {
+            int32_t cr = rr >> 16, cg = gg >> 16, cb = bb >> 16;
+            uint16_t d = *p;
+
+            if (cr < 0) cr = 0; else if (cr > 255) cr = 255;
+            if (cg < 0) cg = 0; else if (cg > 255) cg = 255;
+            if (cb < 0) cb = 0; else if (cb > 255) cb = 255;
+            *p = swPack(
+                (int32_t) swDiv255((uint32_t) (cr >> 3) * a +
+                                   ((d >> 11) & 31) * invA),
+                (int32_t) swDiv255((uint32_t) (cg >> 2) * a +
+                                   ((d >> 5) & 63) * invA),
+                (int32_t) swDiv255((uint32_t) (cb >> 3) * a +
+                                   (d & 31) * invA));
+            if (pa) {
+                uint32_t oa = a + swDiv255((uint32_t) *pa * invA);
+
+                *pa++ = (uint8_t) (oa > 255 ? 255 : oa);
+            }
+            rr += crX;
+            gg += cgX;
+            bb += cbX;
+        }
+        return;
+    }
     for (int32_t x = xs; x < xe; x++) {
         swBlendColor(r, t, idx, rr >> 16, gg >> 16, bb >> 16, alpha);
         rr += crX;
@@ -4928,6 +4960,14 @@ static __attribute__((noinline)) void swGradientSpan(
         bb += cbX;
         idx++;
     }
+}
+
+/* Whether swBlendColor at this alpha is the plain normal blend: blending
+ * on in normal mode, every channel written, no fog or alpha test. */
+static bool swGradientPlain(const SWRenderer* r, uint8_t alpha) {
+    return alpha != 0 && r->blendEnabled && r->blendMode == bm_normal &&
+           !r->fogEnabled && !r->alphaTestEnabled && r->colorWriteR &&
+           r->colorWriteG && r->colorWriteB && r->colorWriteA;
 }
 
 static __attribute__((noinline)) void swGradientRows32(
@@ -4940,6 +4980,7 @@ static __attribute__((noinline)) void swGradientRows32(
     int32_t q1 = l[1].q, r1 = l[1].r, dq1 = l[1].dq, dr1 = l[1].dr, m1 = l[1].m;
     int32_t q2 = l[2].q, r2 = l[2].r, dq2 = l[2].dq, dr2 = l[2].dr, m2 = l[2].m;
     SWGradColour col;
+    bool plain = swGradientPlain(r, alpha);
 
     col.c[0] = c[0];
     col.c[1] = c[1];
@@ -4953,7 +4994,8 @@ static __attribute__((noinline)) void swGradientRows32(
         SW_GRAD_EDGE(k1, q1, r1, dq1, dr1, m1, xs, xe, none);
         SW_GRAD_EDGE(k2, q2, r2, dq2, dr2, m2, xs, xe, none);
         if (!none && xs < xe)
-            swGradientSpan(r, t, &col, y, xs, xe, ix0, crX, cgX, cbX, alpha);
+            swGradientSpan(r, t, &col, y, xs, xe, ix0, crX, cgX, cbX, alpha,
+                           plain);
         SW_GRAD_STEP(q0, r0, dq0, dr0, m0);
         SW_GRAD_STEP(q1, r1, dq1, dr1, m1);
         SW_GRAD_STEP(q2, r2, dq2, dr2, m2);
