@@ -2544,6 +2544,14 @@ static __attribute__((noinline)) void swCopyAlphaRow(
         if (a == 255) {
             int32_t e = k + 1;
 
+            /* The run's end, a word of four texels at a time. */
+            while (e < n && ((uintptr_t) (alpha + e) & 3) && alpha[e] == 255)
+                e++;
+            if (!((uintptr_t) (alpha + e) & 3))
+                while (e + 4 <= n &&
+                       *(const SWWord*) (const void*) (alpha + e) ==
+                           0xffffffffu)
+                    e += 4;
             while (e < n && alpha[e] == 255) e++;
             if (e - k >= 16) {
                 memcpy(dst + k, src + k, (size_t) (e - k) * sizeof(uint16_t));
@@ -2556,12 +2564,21 @@ static __attribute__((noinline)) void swCopyAlphaRow(
             k = e;
             continue;
         }
-        if (a != 0) {
-            dst[k] = swBlendFast(src[k], dst[k], a);
-            if (dstA) {
-                uint32_t oa = a + swDiv255(dstA[k] * (255u - a));
-                dstA[k] = (uint8_t) (oa > 255 ? 255 : oa);
-            }
+        if (a == 0) {
+            /* Clear texels draw nothing: skip them a word at a time. */
+            k++;
+            while (k < n && ((uintptr_t) (alpha + k) & 3) && alpha[k] == 0)
+                k++;
+            if (!((uintptr_t) (alpha + k) & 3))
+                while (k + 4 <= n &&
+                       *(const SWWord*) (const void*) (alpha + k) == 0)
+                    k += 4;
+            continue;
+        }
+        dst[k] = swBlendFast(src[k], dst[k], a);
+        if (dstA) {
+            uint32_t oa = a + swDiv255(dstA[k] * (255u - a));
+            dstA[k] = (uint8_t) (oa > 255 ? 255 : oa);
         }
         k++;
     }
@@ -2795,6 +2812,21 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
             return;
         }
 
+        /* A texel a pixel over a wide row: runs of clear and solid texels go
+         * a word at a time. */
+        if (uInside && drawA == 255 && uStep == 65536 && ix1 - ix0 >= 64) {
+            for (int32_t y = iy0; y < iy1; y++, v += vStep) {
+                int32_t ty = v >> 16;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                size_t row = (size_t) ty * (size_t) texW + (size_t) (uStart >> 16);
+                int32_t dstIdx = y * dstW + ix0;
+
+                swCopyAlphaRow(dstRgb + dstIdx,
+                               dstAlpha ? dstAlpha + dstIdx : NULL,
+                               srcRgb + row, srcAlpha + row, ix1 - ix0);
+            }
+            return;
+        }
         if (uInside && drawA == 255 && !dstAlpha) {
             for (int32_t y = iy0; y < iy1; y++) {
                 int32_t ty = v >> 16;
