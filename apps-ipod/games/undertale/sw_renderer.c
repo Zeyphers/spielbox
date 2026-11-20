@@ -4934,6 +4934,58 @@ typedef struct {
     int32_t y;
 } SWGradColour;
 
+/* Gradient triangles that repeat, as Muffet's web strands do every frame,
+ * moved only by whole pixels as the view scrolls: each one's covered
+ * pixels and colours are recorded once, relative to its first corner's
+ * pixel, and blended from that list after. The key is everything the
+ * rasterizer reads, relative to that pixel: the corners in 28.4 fixed
+ * point, the corner's fraction, the pixel box and the colours. Only
+ * triangles wholly inside the clip, at non-negative coordinates, are kept,
+ * so clipping and truncation toward zero cannot tell two positions apart. */
+#define SW_TRI_ENTRIES 96
+#define SW_TRI_PIX 384
+typedef struct {
+    int32_t k[15];              /* k[14]: 0 relative key, 1 absolute */
+    uint32_t c[3];
+} SWTriKey;
+typedef struct {
+    SWTriKey key;
+    uint32_t hash;
+    int32_t count;              /* -1: unused; past SW_TRI_PIX: too big */
+    int16_t dx[SW_TRI_PIX], dy[SW_TRI_PIX];
+    uint16_t src[SW_TRI_PIX];
+} SWTriEntry;
+static SWTriEntry s_tri[SW_TRI_ENTRIES];
+static int32_t s_triNext;
+static bool s_triInit;
+/* The entry being recorded and its anchor pixel; the rasterizer records
+ * instead of blending while it is set. */
+static SWTriEntry* s_triRec;
+static int32_t s_triAx, s_triAy;
+
+static uint32_t swTriHash(const SWTriKey* k) {
+    uint32_t h = 2166136261u;
+
+    for (int i = 0; i < 15; i++) h = (h ^ (uint32_t) k->k[i]) * 16777619u;
+    for (int i = 0; i < 3; i++) h = (h ^ k->c[i]) * 16777619u;
+    return h;
+}
+
+static void swTriRecord(int32_t x, int32_t y, int32_t cr, int32_t cg,
+                        int32_t cb) {
+    SWTriEntry* e = s_triRec;
+
+    if (e->count < SW_TRI_PIX) {
+        if (cr < 0) cr = 0; else if (cr > 255) cr = 255;
+        if (cg < 0) cg = 0; else if (cg > 255) cg = 255;
+        if (cb < 0) cb = 0; else if (cb > 255) cb = 255;
+        e->dx[e->count] = (int16_t) (x - s_triAx);
+        e->dy[e->count] = (int16_t) (y - s_triAy);
+        e->src[e->count] = swPack(cr >> 3, cg >> 2, cb >> 3);
+    }
+    e->count++;
+}
+
 static __attribute__((noinline)) void swGradientSpan(
     SWRenderer* r, SWTarget* t, SWGradColour* col, int32_t y, int32_t xs,
     int32_t xe, int32_t ix0, int32_t crX, int32_t cgX, int32_t cbX,
@@ -4951,6 +5003,15 @@ static __attribute__((noinline)) void swGradientSpan(
     rr = (int32_t) (swTrunc32(&col->c[0]) + (int64_t) crX * (xs - ix0));
     gg = (int32_t) (swTrunc32(&col->c[1]) + (int64_t) cgX * (xs - ix0));
     bb = (int32_t) (swTrunc32(&col->c[2]) + (int64_t) cbX * (xs - ix0));
+    if (s_triRec != NULL) {
+        for (int32_t x = xs; x < xe; x++) {
+            swTriRecord(x, y, rr >> 16, gg >> 16, bb >> 16);
+            rr += crX;
+            gg += cgX;
+            bb += cbX;
+        }
+        return;
+    }
     if (plain) {
         /* swBlendColor's normal blend with its state checks made once
          * (swGradientPlain). */
@@ -5034,10 +5095,8 @@ static __attribute__((noinline)) void swGradientRows32(
 #undef SW_GRAD_EDGE
 #undef SW_GRAD_STEP
 
-static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
-                                   uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha) {
-    SWTarget* t = swCurrentTarget(r);
-    if (!t || !t->rgb || alpha == 0) return;
+static void swFillTriangleGradientRaster(SWRenderer* r, SWTarget* t, float ax, float ay, float bx, float by, float cx, float cy,
+                                         uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha, bool cache) {
 
     float p0x, p0y, p1x, p1y, p2x, p2y;
     Matrix4f_transformPoint(&r->drawTransform, ax, ay, &p0x, &p0y);
@@ -5063,6 +5122,54 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
     int32_t ix1 = (int32_t) ceilf(fmaxX - 0.5f);
     int32_t iy0 = (int32_t) ceilf(fminY - 0.5f);
     int32_t iy1 = (int32_t) ceilf(fmaxY - 0.5f);
+    if (cache && ix1 > r->clipX0 && iy1 > r->clipY0 && ix0 < r->clipX1 &&
+        iy0 < r->clipY1 && ix1 > ix0 && iy1 > iy0) {
+        SWTriKey key;
+        uint32_t h;
+
+        memset(&key, 0, sizeof(key));
+        if (x0 >= 0 && y0 >= 0 && x1 >= 0 && y1 >= 0 && x2 >= 0 &&
+            y2 >= 0 && ix0 >= r->clipX0 && iy0 >= r->clipY0 &&
+            ix1 <= r->clipX1 && iy1 <= r->clipY1) {
+            key.k[0] = x1 - x0; key.k[1] = y1 - y0;
+            key.k[2] = x2 - x0; key.k[3] = y2 - y0;
+            key.k[4] = x0 & 15; key.k[5] = y0 & 15;
+            key.k[6] = ix0 - (x0 >> 4); key.k[7] = iy0 - (y0 >> 4);
+            key.k[8] = ix1 - (x0 >> 4); key.k[9] = iy1 - (y0 >> 4);
+            s_triAx = x0 >> 4;
+            s_triAy = y0 >> 4;
+        } else {
+            /* Clipped, or past the left or top edge: kept where it is, so
+             * it repeats only while the view holds still. */
+            key.k[0] = x0; key.k[1] = y0; key.k[2] = x1; key.k[3] = y1;
+            key.k[4] = x2; key.k[5] = y2;
+            key.k[6] = ix0; key.k[7] = iy0; key.k[8] = ix1; key.k[9] = iy1;
+            key.k[10] = r->clipX0; key.k[11] = r->clipY0;
+            key.k[12] = r->clipX1; key.k[13] = r->clipY1;
+            key.k[14] = 1;
+            s_triAx = 0;
+            s_triAy = 0;
+        }
+        key.c[0] = c1; key.c[1] = c2; key.c[2] = c3;
+        h = swTriHash(&key);
+        if (!s_triInit) {
+            for (int i = 0; i < SW_TRI_ENTRIES; i++) s_tri[i].count = -1;
+            s_triInit = true;
+        }
+        for (int i = 0; i < SW_TRI_ENTRIES; i++) {
+            if (s_tri[i].count >= 0 && s_tri[i].hash == h &&
+                memcmp(&s_tri[i].key, &key, sizeof(key)) == 0) {
+                s_triRec = &s_tri[i];
+                return;
+            }
+        }
+        s_triRec = &s_tri[s_triNext];
+        s_triNext = (s_triNext + 1) % SW_TRI_ENTRIES;
+        s_triRec->key = key;
+        s_triRec->hash = h;
+        s_triRec->count = 0;
+        /* Recorded below; the caller blends the list. */
+    }
     if (ix0 < r->clipX0) ix0 = r->clipX0;
     if (iy0 < r->clipY0) iy0 = r->clipY0;
     if (ix1 > r->clipX1) ix1 = r->clipX1;
@@ -5210,8 +5317,12 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
             int64_t bb = swTruncValue(&colB) + (int64_t) cbX * (xs - ix0);
 
             for (int32_t x = xs; x < xe; x++) {
-                swBlendColor(r, t, idx, (int32_t) (rr >> 16), (int32_t) (gg >> 16),
-                             (int32_t) (bb >> 16), alpha);
+                if (s_triRec != NULL)
+                    swTriRecord(x, y, (int32_t) (rr >> 16), (int32_t) (gg >> 16),
+                                (int32_t) (bb >> 16));
+                else
+                    swBlendColor(r, t, idx, (int32_t) (rr >> 16), (int32_t) (gg >> 16),
+                                 (int32_t) (bb >> 16), alpha);
                 rr += crX;
                 gg += cgX;
                 bb += cbX;
@@ -5226,6 +5337,91 @@ static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, 
         swTruncStep(&colG);
         swTruncStep(&colB);
     }
+}
+
+/* Blends a recorded triangle at anchor (ax, ay): swGradientSpan's two
+ * blends, in the order the rows were recorded. */
+static void swTriBlend(SWRenderer* r, SWTarget* t, const SWTriEntry* e,
+                       int32_t ax, int32_t ay, uint8_t alpha) {
+    int32_t w = t->w;
+
+    if (swGradientPlain(r, alpha)) {
+        uint32_t a = alpha, invA = 255u - a;
+
+        for (int32_t i = 0; i < e->count; i++) {
+            int32_t idx = (ay + e->dy[i]) * w + ax + e->dx[i];
+            uint16_t* p = t->rgb + idx;
+            uint32_t sc = e->src[i];
+            uint16_t d = *p;
+
+            *p = swPack(
+                (int32_t) swDiv255((sc >> 11) * a + ((d >> 11) & 31) * invA),
+                (int32_t) swDiv255(((sc >> 5) & 63) * a +
+                                   ((d >> 5) & 63) * invA),
+                (int32_t) swDiv255((sc & 31) * a + (d & 31) * invA));
+            if (t->alpha) {
+                uint32_t oa = a + swDiv255((uint32_t) t->alpha[idx] * invA);
+
+                t->alpha[idx] = (uint8_t) (oa > 255 ? 255 : oa);
+            }
+        }
+        return;
+    }
+    if (r->alphaTestEnabled && alpha <= r->alphaTestRef) return;
+    for (int32_t i = 0; i < e->count; i++) {
+        int32_t idx = (ay + e->dy[i]) * w + ax + e->dx[i];
+
+        swBlendRGB565(r, t, idx, r->fogEnabled ? r->fogRGB : e->src[i],
+                      alpha, r->blendMode);
+    }
+}
+
+static void swFillTriangleGradient(SWRenderer* r, float ax, float ay, float bx, float by, float cx, float cy,
+                                   uint32_t c1, uint32_t c2, uint32_t c3, uint8_t alpha) {
+    SWTarget* t = swCurrentTarget(r);
+    SWTriEntry* e;
+
+    if (!t || !t->rgb || alpha == 0) return;
+    s_triRec = NULL;
+    swFillTriangleGradientRaster(r, t, ax, ay, bx, by, cx, cy, c1, c2, c3,
+                                 alpha, true);
+    e = s_triRec;
+    s_triRec = NULL;
+    if (e == NULL) return;
+    if (e->count > SW_TRI_PIX) {
+        /* Too many pixels to keep: drawn directly, every time. */
+        e->count = -1;
+        swFillTriangleGradientRaster(r, t, ax, ay, bx, by, cx, cy, c1, c2,
+                                     c3, alpha, false);
+        return;
+    }
+#ifdef SIMULATOR
+    {
+        static int check = -1;
+
+        if (check < 0) check = getenv("UNDERTALE_TRI_CHECK") != NULL;
+        if (check) {
+            static SWTriEntry fresh;
+            int32_t ax0 = s_triAx, ay0 = s_triAy;
+
+            fresh.key = e->key;
+            fresh.count = 0;
+            s_triRec = &fresh;
+            swFillTriangleGradientRaster(r, t, ax, ay, bx, by, cx, cy, c1,
+                                         c2, c3, alpha, false);
+            s_triRec = NULL;
+            if (fresh.count != e->count ||
+                memcmp(fresh.dx, e->dx, (size_t) e->count * 2) != 0 ||
+                memcmp(fresh.dy, e->dy, (size_t) e->count * 2) != 0 ||
+                memcmp(fresh.src, e->src, (size_t) e->count * 2) != 0)
+                fprintf(stderr, "UNDERTALE: tri cache MISMATCH %d vs %d\n",
+                        (int) fresh.count, (int) e->count);
+            s_triAx = ax0;
+            s_triAy = ay0;
+        }
+    }
+#endif
+    swTriBlend(r, t, e, s_triAx, s_triAy, alpha);
 }
 
 static void swFillQuadColors(SWRenderer* r, float x0, float y0, float x1, float y1,
