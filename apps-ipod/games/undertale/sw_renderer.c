@@ -5960,7 +5960,13 @@ static void swTileCachePrepare(SWRenderer* r, Renderer* renderer) {
         c->tileVersion == runner->tileStateVersion &&
         swTileCacheInsideStillHidden(c, runner))
         return;
-    if (!c->recapture && swTileCacheWalkMatches(r, runner, room, true)) {
+    /* A draw list that changed while the tiles did not, as particles
+     * coming and going make it, needs only the order walked. */
+    if (!c->recapture &&
+        swTileCacheWalkMatches(r, runner, room,
+                               !(c->tilesChecked &&
+                                 c->tileVersion ==
+                                     runner->tileStateVersion))) {
         c->tilesChecked = true;
         c->tileVersion = runner->tileStateVersion;
         return;
