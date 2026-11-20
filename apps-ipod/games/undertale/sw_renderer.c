@@ -2468,7 +2468,45 @@ static inline __attribute__((always_inline)) void swConstBlendRowImpl(
         swConstBlendRowImpl(dst, A, src, M, bit, n, b, SOLID, sk);          \
     }
 SW_CONST_BLEND_ROW(swConstBlendRowPlain, NULL, NULL, false)
-SW_CONST_BLEND_ROW(swConstBlendRowMask, mask, NULL, false)
+
+/* The masked case on its own: a light over a plain floor repeats one
+ * source over one colour, so a pixel like the last takes its result. */
+static __attribute__((noinline)) void swConstBlendRowMask(
+    uint16_t* dst, uint8_t* dstA, const uint16_t* src, const uint8_t* mask,
+    uint32_t bit, int32_t n, const SWConstBlend* b, uint32_t sk) {
+    const uint32_t a = b->a;
+    uint16_t* const end = dst + n;
+    const uint8_t* mp;
+    uint32_t ps = 0x10000u, pd = 0, pr = 0;
+
+    (void) dstA; (void) sk;
+#define SW_CB_MEMO(j)                                                       \
+    do {                                                                    \
+        uint32_t s_ = src[j], d_ = dst[j];                                  \
+        if (s_ != ps || d_ != pd) {                                         \
+            ps = s_;                                                        \
+            pd = d_;                                                        \
+            pr = swBlendFast((uint16_t) s_, (uint16_t) d_, a);              \
+        }                                                                   \
+        dst[j] = (uint16_t) pr;                                             \
+    } while (0)
+    for (; dst < end && (bit & 7); dst++, src++, bit++)
+        if (mask[bit >> 3] & (1u << (bit & 7))) SW_CB_MEMO(0);
+    for (mp = mask + (bit >> 3); end - dst >= 8; dst += 8, src += 8) {
+        uint32_t m = *mp++;
+
+        if (m == 0xFF) {
+            SW_CB_MEMO(0); SW_CB_MEMO(1); SW_CB_MEMO(2); SW_CB_MEMO(3);
+            SW_CB_MEMO(4); SW_CB_MEMO(5); SW_CB_MEMO(6); SW_CB_MEMO(7);
+        } else if (m) {
+            for (int32_t j = 0; j < 8; j++)
+                if (m & (1u << j)) SW_CB_MEMO(j);
+        }
+    }
+    for (bit = (uint32_t) (mp - mask) << 3; dst < end; dst++, src++, bit++)
+        if (mask[bit >> 3] & (1u << (bit & 7))) SW_CB_MEMO(0);
+#undef SW_CB_MEMO
+}
 SW_CONST_BLEND_ROW(swConstBlendRowMaskSolid, mask, NULL, true)
 SW_CONST_BLEND_ROW(swConstBlendRowAlphaOnly, NULL, dstA, false)
 SW_CONST_BLEND_ROW(swConstBlendRowMaskAlpha, mask, dstA, false)
