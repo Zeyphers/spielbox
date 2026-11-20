@@ -2560,6 +2560,56 @@ static __attribute__((noinline)) void swBlendRowAlphaInside(
         }
         return;
     }
+    if (uStep == 32768) {
+        /* Twice the width: each texel's weight and spread colour serve the
+         * two pixels it covers. */
+        int32_t k = 0, tx = u >> 16;
+
+        if ((u & 0x8000) && n > 0) {
+            uint32_t w = kt[alphaRow[tx]];
+
+            if (w == 32) dst[0] = srcRow[tx];
+            else if (w) dst[0] = swBlendFastK(srcRow[tx], dst[0], w);
+            k = 1;
+            tx++;
+        }
+        {
+            uint16_t* dp = dst + k;
+            uint16_t* de = dp + ((n - k) & ~1);
+            const uint8_t* ap = alphaRow + tx;
+            const uint16_t* sp = srcRow + tx;
+
+            for (; dp < de; dp += 2) {
+                uint32_t w = kt[*ap++];
+                uint32_t sc = *sp++, d0, d1;
+
+                if (w == 0) continue;
+                if (w == 32) {
+                    dp[0] = (uint16_t) sc;
+                    dp[1] = (uint16_t) sc;
+                    continue;
+                }
+                sc = (sc | (sc << 16)) & 0x07E0F81Fu;
+                d0 = ((uint32_t) dp[0] | ((uint32_t) dp[0] << 16)) &
+                     0x07E0F81Fu;
+                d1 = ((uint32_t) dp[1] | ((uint32_t) dp[1] << 16)) &
+                     0x07E0F81Fu;
+                d0 = (d0 + (((sc - d0) * w) >> 5)) & 0x07E0F81Fu;
+                d1 = (d1 + (((sc - d1) * w) >> 5)) & 0x07E0F81Fu;
+                dp[0] = (uint16_t) (d0 | (d0 >> 16));
+                dp[1] = (uint16_t) (d1 | (d1 >> 16));
+            }
+            tx += (int32_t) (ap - (alphaRow + tx));
+            k = (int32_t) (dp - dst);
+        }
+        if (k < n) {
+            uint32_t w = kt[alphaRow[tx]];
+
+            if (w == 32) dst[k] = srcRow[tx];
+            else if (w) dst[k] = swBlendFastK(srcRow[tx], dst[k], w);
+        }
+        return;
+    }
     for (int32_t k = 0; k < n; k++, u += uStep) {
         int32_t tx = u >> 16;
         uint32_t w = kt[alphaRow[tx]];
