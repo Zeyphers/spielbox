@@ -3276,6 +3276,36 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
         const uint32_t drawA = cs->alpha;
         uint16_t* dstRgb = t->rgb;
 
+        /* A masked texture, as Asriel's wings are: every shown texel
+         * blends at the one alpha, and the texture kind is not asked per
+         * pixel. */
+        if (srcA == NULL && srcMask != NULL) {
+            const uint32_t a = swDiv255(255u * drawA), ia = 255u - a;
+
+            if (a == 0) return;
+            for (int32_t y = iy0; y < iy1; y++, v += vStep) {
+                int32_t ty = v >> 16;
+                if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+                int32_t srcBase = ty * texW;
+                int32_t u = uStart;
+                uint16_t* dst = dstRgb + y * dstW + ix0;
+                uint16_t* end = dst + (ix1 - ix0);
+
+                for (; dst < end; u += uStep, dst++) {
+                    int32_t idx = srcBase + (u >> 16);
+                    uint32_t s, d;
+
+                    if (!((srcMask[idx >> 3] >> (idx & 7)) & 1)) continue;
+                    s = srcRgb[idx];
+                    d = *dst;
+                    *dst = swPack(
+                        (int32_t) swDiv255(tr[(s >> 11) & 31] * a + ((d >> 11) & 31) * ia),
+                        (int32_t) swDiv255(tg[(s >> 5) & 63] * a + ((d >> 5) & 63) * ia),
+                        (int32_t) swDiv255(tb[s & 31] * a + (d & 31) * ia));
+                }
+            }
+            return;
+        }
         for (int32_t y = iy0; y < iy1; y++, v += vStep) {
             int32_t ty = v >> 16;
             if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
