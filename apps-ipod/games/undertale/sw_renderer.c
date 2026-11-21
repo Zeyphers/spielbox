@@ -2531,7 +2531,44 @@ static __attribute__((noinline)) void swConstBlendRowMask(
         if (mask[bit >> 3] & (1u << (bit & 7))) SW_CB_MEMO(0);
 #undef SW_CB_MEMO
 }
-SW_CONST_BLEND_ROW(swConstBlendRowMaskSolid, mask, NULL, true)
+
+/* The masked one-colour case on its own: a darkness over a dark room
+ * repeats one colour beneath, so a pixel like the last takes its result. */
+static __attribute__((noinline)) void swConstBlendRowMaskSolid(
+    uint16_t* dst, uint8_t* dstA, const uint16_t* src, const uint8_t* mask,
+    uint32_t bit, int32_t n, const SWConstBlend* b, uint32_t sk) {
+    const uint32_t nk = 0u - ((b->a + 4u) >> 3);
+    uint16_t* const end = dst + n;
+    const uint8_t* mp;
+    uint32_t pd = 0x10000u, pr = 0;
+
+    (void) dstA; (void) src;
+#define SW_CBS_MEMO(j)                                                      \
+    do {                                                                    \
+        uint32_t d_ = dst[j];                                               \
+        if (d_ != pd) {                                                     \
+            pd = d_;                                                        \
+            pr = swBlendSolid((uint16_t) d_, sk, nk);                       \
+        }                                                                   \
+        dst[j] = (uint16_t) pr;                                             \
+    } while (0)
+    for (; dst < end && (bit & 7); dst++, bit++)
+        if (mask[bit >> 3] & (1u << (bit & 7))) SW_CBS_MEMO(0);
+    for (mp = mask + (bit >> 3); end - dst >= 8; dst += 8) {
+        uint32_t m = *mp++;
+
+        if (m == 0xFF) {
+            SW_CBS_MEMO(0); SW_CBS_MEMO(1); SW_CBS_MEMO(2); SW_CBS_MEMO(3);
+            SW_CBS_MEMO(4); SW_CBS_MEMO(5); SW_CBS_MEMO(6); SW_CBS_MEMO(7);
+        } else if (m) {
+            for (int32_t j = 0; j < 8; j++)
+                if (m & (1u << j)) SW_CBS_MEMO(j);
+        }
+    }
+    for (bit = (uint32_t) (mp - mask) << 3; dst < end; dst++, bit++)
+        if (mask[bit >> 3] & (1u << (bit & 7))) SW_CBS_MEMO(0);
+#undef SW_CBS_MEMO
+}
 SW_CONST_BLEND_ROW(swConstBlendRowAlphaOnly, NULL, dstA, false)
 SW_CONST_BLEND_ROW(swConstBlendRowMaskAlpha, mask, dstA, false)
 
@@ -4639,24 +4676,16 @@ static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner
             if (xe > ix1) xe = ix1;
             while (xe < ix1 && SW_TRI_IN(xe)) xe++;
             while (xe > xs + 1 && !SW_TRI_IN(xe - 1)) xe--;
-            {
-                uint16_t* dp = t->rgb + (size_t) y * (size_t) t->w;
-                int32_t idx = y * t->w + xs;
+            if (r->fanRec) {
+                /* The writes a fan keeps, and the count past them. */
+                int32_t idx = y * t->w + xs, left = xe - xs;
 
-                for (int32_t x = xs; x < xe; x++, idx++) {
-                    uint32_t d = dp[x];
-
-                    if (r->fanRec) {
-                        if (r->fanRecN < SW_FAN_MAX_PIX)
-                            r->fanRec[r->fanRecN] = (uint32_t) idx;
-                        r->fanRecN++;
-                    }
-                    dp[x] = (uint16_t) ((uint32_t) k.tab[d >> 11] << 11 |
-                                        (uint32_t) k.tab[32 + ((d >> 5) & 63)]
-                                            << 5 |
-                                        k.tab[96 + (d & 31)]);
-                }
+                for (; left > 0 && r->fanRecN < SW_FAN_MAX_PIX; left--)
+                    r->fanRec[r->fanRecN++] = (uint32_t) idx++;
+                r->fanRecN += left;
             }
+            swApplyFillByteRow(t->rgb + (size_t) y * (size_t) t->w + xs,
+                               xe - xs, k.tab);
             s0 = xs;
             e0 = xe;
         }
