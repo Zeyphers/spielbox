@@ -70,4 +70,12 @@ bool SWRenderer_drawSpritePartRow(Renderer* renderer, int32_t spriteIndex,
                                   int32_t subimg, int32_t top, int32_t width,
                                   int32_t height, float x, float y, int32_t n);
 
+/* count such rows, each step below the last, as count calls of the above
+ * at y, y + step, ... draw them. False, having drawn nothing, when the
+ * first would be. */
+bool SWRenderer_drawSpritePartRows(Renderer* renderer, int32_t spriteIndex,
+                                   int32_t subimg, int32_t top, int32_t width,
+                                   int32_t height, float x, float y, int32_t n,
+                                   int32_t count, float step);
+
 #endif /* _BS_SW_RENDERER_H_ */

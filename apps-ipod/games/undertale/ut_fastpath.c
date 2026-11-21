@@ -2804,19 +2804,10 @@ static bool lava_native(VMContext *ctx, RValue *result)
          * one draw; they do not overlap, so their order does not matter. */
         yy = y + i;
         if (isw == 100 && iimg >= 0 &&
-            SWRenderer_drawSpritePartRow(ctx->runner->renderer, ispr, iimg,
-                                         (int32_t) i, isw, 2, (float) xx,
-                                         (float) yy, 4))
-        {
-            for (f = 1; fp_cmp(f, 8) < 0; f = f + (GMLReal) 1)
-            {
-                yy = yy + (GMLReal) 40;
-                SWRenderer_drawSpritePartRow(ctx->runner->renderer, ispr,
-                                             iimg, (int32_t) i, isw, 2,
-                                             (float) xx, (float) yy, 4);
-            }
+            SWRenderer_drawSpritePartRows(ctx->runner->renderer, ispr, iimg,
+                                          (int32_t) i, isw, 2, (float) xx,
+                                          (float) yy, 4, 8, 40.0f))
             continue;
-        }
         for (g = 0; fp_cmp(g, 4) < 0; g = g + (GMLReal) 1)
         {
             yy = y + i;

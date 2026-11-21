@@ -3634,6 +3634,14 @@ static inline int32_t swFixedCeil(int32_t v)
     return (v + 65535) >> 16;
 }
 
+/* The rectangle the last axis-aligned blit wrote, and whether it drew its
+ * texels unchanged, for SWRenderer_drawSpritePartRows. */
+static struct {
+    SWTarget* t;
+    int32_t ix0, ix1, iy0, iy1;
+    bool plain;
+} s_lastBlit;
+
 static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
                                            const SWTexture* tex,
                                            int32_t ix0, int32_t ix1,
@@ -3647,6 +3655,13 @@ static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
                  r->colorWriteR && r->colorWriteG &&
                  r->colorWriteB && r->colorWriteA &&
                  color == 0xFFFFFFu;
+
+    s_lastBlit.t = t;
+    s_lastBlit.ix0 = ix0;
+    s_lastBlit.ix1 = ix1;
+    s_lastBlit.iy0 = iy0;
+    s_lastBlit.iy1 = iy1;
+    s_lastBlit.plain = white && alpha == 255;
 
     {
         uint32_t px = (uint32_t)(ix1 - ix0) * (uint32_t)(iy1 - iy0);
@@ -8836,6 +8851,106 @@ bool SWRenderer_drawSpritePartRow(Renderer* renderer, int32_t spriteIndex,
                       x, y, x1, y, x1, y1, x, y1,
                       0xFFFFFFu, 0xFFFFFFu, 0xFFFFFFu, 0xFFFFFFu,
                       swAlphaByte(renderer->drawAlpha), false);
+    return true;
+}
+
+/* Whether a sprite's rows top..top+height, width wide, are all opaque, so
+ * a plain draw of them leaves no trace of what was under it. */
+static bool swSpriteRowsOpaque(Renderer* renderer, int32_t spriteIndex,
+                               int32_t subimg, int32_t top, int32_t width,
+                               int32_t height) {
+    SWRenderer* r = swRenderer(renderer);
+    DataWin* dw = renderer->dataWin;
+    int32_t tpagIndex = Renderer_resolveTPAGIndex(dw, spriteIndex, subimg);
+    TexturePageItem* tpag;
+    SWTexture* tex;
+
+    if (0 > tpagIndex) return false;
+    tpag = &dw->tpag.items[tpagIndex];
+    if (tpag->targetY > top) {
+        height -= tpag->targetY - top;
+        top = 0;
+    } else {
+        top -= tpag->targetY;
+    }
+    if (height > tpag->sourceHeight - top) height = tpag->sourceHeight - top;
+    if (0 >= height || width > tpag->sourceWidth) return false;
+    if (!swResolveTexture(r, tpagIndex, &tpag, &tex) || tex->mask) return false;
+    if (!tex->alpha) return true;
+    for (int32_t y = 0; y < height; y++) {
+        int32_t ty = tpag->sourceY + top + y - tex->cropY;
+        int32_t tx = tpag->sourceX - tex->cropX;
+        const uint8_t* a;
+
+        if (ty < 0 || ty >= tex->h || tx < 0 || tx + width > tex->w)
+            return false;
+        a = tex->alpha + (size_t) ty * (size_t) tex->w + (size_t) tx;
+        {
+            int32_t x = 0;
+
+            for (; x < width && ((uintptr_t) (a + x) & 3); x++)
+                if (a[x] != 255) return false;
+            for (; x + 4 <= width; x += 4)
+                if (*(const SWWord*) (const void*) (a + x) != 0xffffffffu)
+                    return false;
+            for (; x < width; x++)
+                if (a[x] != 255) return false;
+        }
+    }
+    return true;
+}
+
+bool SWRenderer_drawSpritePartRows(Renderer* renderer, int32_t spriteIndex,
+                                   int32_t subimg, int32_t top, int32_t width,
+                                   int32_t height, float x, float y, int32_t n,
+                                   int32_t count, float step) {
+    SWRenderer* r = swRenderer(renderer);
+    const float* m = r->drawTransform.m;
+    int32_t dy, shift, ref = -1;
+    bool copy;
+    float yy = y;
+
+    /* A copy is the one before it moved down a whole number of pixels when
+     * the transform is a shift by whole pixels and the step and rows are
+     * whole: then once one copy lands whole on the target, the rest are its
+     * rows, clipped as a draw would clip them. */
+    copy = m[1] == 0.0f && m[4] == 0.0f && m[5] == 1.0f &&
+           swFloatIsInt(m[13], &shift) && swFloatIsInt(step, &dy) && dy > 0 &&
+           dy >= height &&
+           swSpriteRowsOpaque(renderer, spriteIndex, subimg, top, width,
+                              height);
+    for (int32_t f = 0; f < count; f++) {
+        int32_t k;
+
+        if (f > 0) yy = yy + step;
+        if (ref >= 0) {
+            SWTarget* t = s_lastBlit.t;
+            int32_t w = s_lastBlit.ix1 - s_lastBlit.ix0;
+
+            for (int32_t row = s_lastBlit.iy0; row < s_lastBlit.iy1; row++) {
+                int32_t to = row + (f - ref) * dy;
+
+                if (to < r->clipY0 || to >= r->clipY1 || to >= t->h) continue;
+                memcpy(t->rgb + (size_t) to * (size_t) t->w + s_lastBlit.ix0,
+                       t->rgb + (size_t) row * (size_t) t->w + s_lastBlit.ix0,
+                       (size_t) w * sizeof(uint16_t));
+                if (t->alpha)
+                    memset(t->alpha + (size_t) to * (size_t) t->w +
+                           s_lastBlit.ix0, 255, (size_t) w);
+            }
+            continue;
+        }
+        s_lastBlit.t = NULL;
+        if (!SWRenderer_drawSpritePartRow(renderer, spriteIndex, subimg, top,
+                                          width, height, x, yy, n)) {
+            if (f == 0) return false;
+            continue;
+        }
+        if (copy && s_lastBlit.t == swCurrentTarget(r) && s_lastBlit.plain &&
+            s_lastBlit.iy1 - s_lastBlit.iy0 == height &&
+            s_lastBlit.ix1 > s_lastBlit.ix0 && swFloatIsInt(yy, &k))
+            ref = f;
+    }
     return true;
 }
 
