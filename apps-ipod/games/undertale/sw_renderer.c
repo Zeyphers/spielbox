@@ -616,57 +616,81 @@ static void swHostWrite(SWRenderer* r) {
     swHostSettle(r);
 }
 
+/* One row of a fill through its channel tables as bytes, tab's red at
+ * 0, green at 32 and blue at 96: the ARM926 cannot scale a halfword load's
+ * index, so a 16-bit table costs an extra add a lookup. Its own function,
+ * and the masks and table bases hidden from the compiler, so that all of
+ * it stays in registers. */
+static __attribute__((noinline)) void swApplyFillByteRow(uint16_t* dst,
+                                                         int32_t n,
+                                                         const uint8_t* tab)
+{
+    const uint8_t* r8 = tab;
+    const uint8_t* g8 = tab + 32;
+    const uint8_t* b8 = tab + 96;
+    uint32_t m63 = 63u, m31 = 31u;
+    SWWord* w;
+    SWWord* e;
+
+    __asm__("" : "+r"(m63), "+r"(m31), "+r"(r8), "+r"(g8), "+r"(b8));
+#define SW_TAB_PX(d)                                                        \
+    ((uint32_t) r8[((d) >> 11) & m31] << 11 |                               \
+     (uint32_t) g8[((d) >> 5) & m63] << 5 | b8[(d) & m31])
+    if (((uintptr_t) dst & 2u) != 0 && n > 0) {
+        uint32_t d = *dst;
+
+        *dst++ = (uint16_t) SW_TAB_PX(d);
+        n--;
+    }
+    w = (SWWord*) dst;
+    for (e = w + (n >> 1); w < e; w++) {
+        uint32_t two = *w;
+
+        *w = (uint32_t) b8[two & m31] |
+             (uint32_t) g8[(two >> 5) & m63] << 5 |
+             (uint32_t) r8[(two >> 11) & m31] << 11 |
+             (uint32_t) b8[(two >> 16) & m31] << 16 |
+             (uint32_t) g8[(two >> 21) & m63] << 21 |
+             (uint32_t) r8[two >> 27] << 27;
+    }
+    if (n & 1) {
+        uint16_t* p = (uint16_t*) w;
+        uint32_t d = *p;
+
+        *p = (uint16_t) SW_TAB_PX(d);
+    }
+#undef SW_TAB_PX
+}
+
 /* Applies one solid fill's channel tables to a rectangle of a target. */
 static void swApplyFillTables(SWTarget* t, int32_t x0, int32_t y0,
                               int32_t x1, int32_t y1,
                               const SWBlendTables* bt) {
+    if (!t->alpha) {
+        uint8_t tab[128];
+
+        for (int32_t d = 0; d < 32; d++) {
+            tab[d] = (uint8_t) (bt->lr[d] >> 11);
+            tab[96 + d] = (uint8_t) bt->lb[d];
+        }
+        for (int32_t d = 0; d < 64; d++)
+            tab[32 + d] = (uint8_t) (bt->lg[d] >> 5);
+        for (int32_t y = y0; y < y1; y++)
+            swApplyFillByteRow(t->rgb + (size_t) y * (size_t) t->w +
+                                   (size_t) x0,
+                               x1 - x0, tab);
+        return;
+    }
     for (int32_t y = y0; y < y1; y++) {
         uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
-        int32_t x = x0;
+        uint8_t* da = t->alpha + (size_t) y * (size_t) t->w + (size_t) x0;
 
-        if (t->alpha) {
-            uint8_t* da = t->alpha + (size_t) y * (size_t) t->w + (size_t) x0;
-
-            for (; x < x1; x++, dst++, da++) {
-                uint16_t d = *dst;
-
-                *dst = bt->lr[(d >> 11) & 31] | bt->lg[(d >> 5) & 63] |
-                       bt->lb[d & 31];
-                *da = bt->la[*da];
-            }
-            continue;
-        }
-        /* Two pixels a store while the row allows it: the curves' RGB565
-         * halves go out as one 32-bit write, half the memory traffic of two.
-         * The pair is word aligned here; a memcpy would be a library call,
-         * since the compiler cannot see that. */
-        if (((((size_t) y * (size_t) t->w) + (size_t) x0) & 1u) != 0 &&
-            x < x1) {
-            uint16_t d = *dst;
-
-            *dst++ = bt->lr[(d >> 11) & 31] | bt->lg[(d >> 5) & 63] |
-                     bt->lb[d & 31];
-            x++;
-        }
-        for (; x + 1 < x1; x += 2, dst += 2) {
-            uint32_t two, out;
-            uint16_t d0, d1;
-
-            two = *(const SWWord*) (const void*) dst;
-            d0 = (uint16_t) two;
-            d1 = (uint16_t) (two >> 16);
-            out = (uint32_t) (bt->lr[(d0 >> 11) & 31] |
-                              bt->lg[(d0 >> 5) & 63] | bt->lb[d0 & 31]) |
-                  ((uint32_t) (bt->lr[(d1 >> 11) & 31] |
-                               bt->lg[(d1 >> 5) & 63] | bt->lb[d1 & 31])
-                   << 16);
-            *(SWWord*) (void*) dst = out;
-        }
-        if (x < x1) {
+        for (int32_t x = x0; x < x1; x++, dst++, da++) {
             uint16_t d = *dst;
 
             *dst = bt->lr[(d >> 11) & 31] | bt->lg[(d >> 5) & 63] |
                    bt->lb[d & 31];
+            *da = bt->la[*da];
         }
     }
 }
