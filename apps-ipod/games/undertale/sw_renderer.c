@@ -7582,6 +7582,27 @@ static void swDrawTextColor(Renderer* renderer, const char* text, float x, float
 
 // ===[ Tiling ]===
 
+static struct {
+    SWTexture w;
+    const SWTexture* src;
+    const uint16_t* srcRgb;
+    int32_t srcX0, srcW, n;
+} s_wide[2];
+static int s_wideNext;
+
+/* Empties the wide textures: freed with the renderer that made them, and
+ * only forgotten by a new one, whose heap is not the one they came from. */
+static void swWideReset(bool release) {
+    for (int32_t i = 0; release && i < 2; i++) {
+        free(s_wide[i].w.rgb);
+        free(s_wide[i].w.alpha);
+        free(s_wide[i].w.spans);
+        free(s_wide[i].w.spanRow);
+    }
+    memset(s_wide, 0, sizeof s_wide);
+    s_wideNext = 0;
+}
+
 /* t's columns with the n tiles of a row laid side by side: the texels
  * before the tile's source, starting at page column srcX0 and srcW wide,
  * then the source n times, then the texels after it. A row of tiles drawn
@@ -7590,13 +7611,6 @@ static void swDrawTextColor(Renderer* renderer, const char* text, float x, float
  * texture or no memory. */
 static SWTexture* swWideTexture(const SWTexture* t, int32_t srcX0,
                                 int32_t srcW, int32_t n) {
-    static struct {
-        SWTexture w;
-        const SWTexture* src;
-        const uint16_t* srcRgb;
-        int32_t srcX0, srcW, n;
-    } cache[2];
-    static int next;
     int32_t lead = srcX0 - t->cropX;
     int32_t tail = t->w - lead - srcW;
     int32_t w = lead + n * srcW + tail;
@@ -7604,18 +7618,18 @@ static SWTexture* swWideTexture(const SWTexture* t, int32_t srcX0,
 
     if (t->mask || lead < 0 || tail < 0 || srcW <= 0) return NULL;
     for (int32_t i = 0; i < 2; i++) {
-        if (cache[i].src == t && cache[i].srcRgb == t->rgb &&
-            cache[i].srcX0 == srcX0 && cache[i].srcW == srcW &&
-            cache[i].n >= n && cache[i].w.cropX == t->cropX &&
-            cache[i].w.cropY == t->cropY && cache[i].w.h == t->h)
-            return &cache[i].w;
+        if (s_wide[i].src == t && s_wide[i].srcRgb == t->rgb &&
+            s_wide[i].srcX0 == srcX0 && s_wide[i].srcW == srcW &&
+            s_wide[i].n >= n && s_wide[i].w.cropX == t->cropX &&
+            s_wide[i].w.cropY == t->cropY && s_wide[i].w.h == t->h)
+            return &s_wide[i].w;
     }
-    wt = &cache[next++ & 1].w;
+    wt = &s_wide[s_wideNext++ & 1].w;
     free(wt->rgb);
     free(wt->alpha);
     free(wt->spans);
     free(wt->spanRow);
-    memset(&cache[(next - 1) & 1], 0, sizeof cache[0]);
+    memset(&s_wide[(s_wideNext - 1) & 1], 0, sizeof s_wide[0]);
     wt->rgb = (uint16_t*) swCacheMalloc((size_t) w * (size_t) t->h * 2u);
     wt->alpha = t->alpha ? (uint8_t*) swCacheMalloc((size_t) w * (size_t) t->h)
                          : NULL;
@@ -7648,11 +7662,11 @@ static SWTexture* swWideTexture(const SWTexture* t, int32_t srcX0,
     wt->cropX = t->cropX;
     wt->cropY = t->cropY;
     wt->loaded = true;
-    cache[(next - 1) & 1].src = t;
-    cache[(next - 1) & 1].srcRgb = t->rgb;
-    cache[(next - 1) & 1].srcX0 = srcX0;
-    cache[(next - 1) & 1].srcW = srcW;
-    cache[(next - 1) & 1].n = n;
+    s_wide[(s_wideNext - 1) & 1].src = t;
+    s_wide[(s_wideNext - 1) & 1].srcRgb = t->rgb;
+    s_wide[(s_wideNext - 1) & 1].srcX0 = srcX0;
+    s_wide[(s_wideNext - 1) & 1].srcW = srcW;
+    s_wide[(s_wideNext - 1) & 1].n = n;
     return wt;
 }
 
@@ -8670,6 +8684,7 @@ static void swDestroy(Renderer* renderer) {
         free(r->surfaces);
     }
     swTileCacheReset(&r->tileCache);
+    swWideReset(true);
     free(r->fanCache);
     free(r->host.rgb);
     free(r->host.alpha);
@@ -8684,6 +8699,8 @@ static RendererVtable swVtable;
 Renderer* SWRenderer_create(void) {
     SWRenderer* r = (SWRenderer*) calloc(1, sizeof(SWRenderer));
     if (!r) return nullptr;
+
+    swWideReset(false);
 
     r->base.vtable = &swVtable;
     swVtable.init = swInit;

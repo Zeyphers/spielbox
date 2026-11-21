@@ -1979,6 +1979,10 @@ AudioSystem *ut_audio_create(void)
     struct ut_audio *a;
 
     ut_audio_mem_reset();
+    /* A cache left by an engine that did not shut down is in a heap since
+     * discarded: forgotten, not freed. */
+    memset(s_sound_cache, 0, sizeof(s_sound_cache));
+    s_sound_cache_bytes = 0;
     a = ut_audio_mem_calloc(1, sizeof(*a));
     if (!a)
         return NULL;
