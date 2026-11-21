@@ -105,44 +105,6 @@ static const char *data_path(char *path, size_t len)
     return NULL;
 }
 
-#if CONFIG_CPU == S5L8702 && !defined(SIMULATOR)
-/* The engine's hot code, linked to run from the codecs' IRAM (apps.make,
- * app.lds). No codec runs once playback is hard-stopped, so on launch the
- * region is saved and the code copied in; on exit the region is put back. */
-extern char _ut_iramstart[], _ut_iramend[], _ut_iramcopy[];
-static int s_iram_save = -1;
-
-static void iram_take(void)
-{
-    size_t size = (size_t)(_ut_iramend - _ut_iramstart);
-
-    if (size == 0)
-        return;
-    s_iram_save = core_alloc(size);
-    if (s_iram_save > 0)
-        memcpy(core_get_data(s_iram_save), _ut_iramstart, size);
-    memcpy(_ut_iramstart, _ut_iramcopy, size);
-    commit_discard_idcache();
-    ut_log("UNDERTALE: %u KB of engine code in IRAM%s\n",
-           (unsigned)(size >> 10), s_iram_save > 0 ? "" : " (region not saved)");
-}
-
-static void iram_give(void)
-{
-    size_t size = (size_t)(_ut_iramend - _ut_iramstart);
-
-    if (s_iram_save <= 0)
-        return;
-    memcpy(_ut_iramstart, core_get_data(s_iram_save), size);
-    commit_discard_idcache();
-    core_free(s_iram_save);
-    s_iram_save = -1;
-}
-#else
-static void iram_take(void) {}
-static void iram_give(void) {}
-#endif
-
 static bool pool_take(void)
 {
     size_t avail = core_allocatable();
@@ -155,11 +117,10 @@ static bool pool_take(void)
      * handed back, and a paused track keeps it exactly the same -- stopping
      * playback is not enough. */
     audio_hard_stop();
-    iram_take();
     avail = core_allocatable();
 
     if (avail <= UT_RESERVE)
-        goto fail;
+        return false;
     want = avail - UT_RESERVE;
     if (want > UT_HEAP_MAX)
         want = UT_HEAP_MAX;
@@ -177,17 +138,17 @@ static bool pool_take(void)
     }
 #endif
     if (want < UT_HEAP_MIN)
-        goto fail;
+        return false;
 
     s_pool_handle = core_alloc(want);
     if (s_pool_handle <= 0)
     {
         if (want == UT_HEAP_MIN)
-            goto fail;
+            return false;
         want = UT_HEAP_MIN;
         s_pool_handle = core_alloc(want);
         if (s_pool_handle <= 0)
-            goto fail;
+            return false;
     }
 
     s_pool_data = core_get_data_pinned(s_pool_handle);
@@ -195,15 +156,10 @@ static bool pool_take(void)
     ut_log("UNDERTALE: pool %u MB of %u MB free\n",
            (unsigned)(want >> 20), (unsigned)(core_allocatable() >> 20));
     return true;
-
-fail:
-    iram_give();
-    return false;
 }
 
 static void pool_give(void)
 {
-    iram_give();
     if (s_pool_handle <= 0)
         return;
     core_put_data_pinned(s_pool_data);

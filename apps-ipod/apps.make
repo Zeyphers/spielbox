@@ -101,8 +101,6 @@ UT_DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
     -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H
 ifneq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
 UT_DEFS += -DNO_ISNAN -DNO_ISINF
-# A section per function, so the hot ones can be moved to IRAM (below).
-UT_SECTIONS := -ffunction-sections
 else
 UT_DEFS += -DENABLE_VM_GML_PROFILER
 endif
@@ -111,7 +109,7 @@ UT_INCLUDES := -I$(UT_DIR) -I$(UT_DIR)/include -I$(UT_SRC) \
     -I$(UT_CIN)/vendor/stb/ds -I$(UT_CIN)/vendor/bzip2 \
     -I$(UT_CIN)/vendor/base64 -I$(UT_CIN)/vendor/md5 \
     -I$(UT_CIN)/vendor/sha1
-UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) $(UT_SECTIONS) -MMD -MP \
+UT_COMMON_FLAGS := $(UT_INCLUDES) $(UT_DEFS) $(CFLAGS) -MMD -MP \
     -include $(UT_DIR)/ut_cinnamon_compat.h
 
 # The interpreter, runner and renderer are the game's hot paths, built for
@@ -152,33 +150,6 @@ endif
 UT_KEEP := ut_engine_run ut_heap_init ut_heap_deinit ut_heap_stats ut_heap_oom \
     ut_cover_render ut_cover_jpeg ut_audio_set_capture
 UT_KEEP_FLAGS := $(foreach s,$(UT_KEEP),--keep-global-symbol=$(UT_SYM_PREFIX)$(s))
-
-# The interpreter, runner, collision and sprite set-up run from IRAM on the
-# iPod Classic, where an interpreted op otherwise waits on SDRAM for its
-# code. They are renamed into .ut_icode, which the S5L8702 linker script
-# places in the codecs' IRAM and undertale.c copies there on launch; any
-# other target links them as ordinary code. Only code that runs while the
-# game plays may be named here: the codecs own that IRAM the rest of the
-# time, and the Games-menu cover runs the data parser and the heap.
-ifneq ($(findstring sdl-sim,$(APP_TYPE)),sdl-sim)
-UT_IRAM_FUNCS := executeLoop handleCall handleCallV handlePush handlePop \
-    handleCmp popArrayAccess resolveVariableRead resolveVariableWrite \
-    VM_executeCode VM_callCodeIndex VM_realToInt32 \
-    GMLReal_bankersRound VM_arraySetWithCoW VM_callNative RValue_free \
-    IntRValueHashMap_findSlot IntRValueHashMap_getOrInsertUndefined \
-    Instance_setSelfVar Instance_computeComponentsFromSpeed \
-    Runner_executeEventForAll Runner_executeResolvedEvent Runner_executeEvent \
-    Runner_cleanupDestroyedInstances removeDestroyedFromList \
-    dispatchCollisionEvents Collision_computeBBox Collision_computeBBox.isra.0 \
-    Collision_pointInsideInstanceBox \
-    sortInstancesByObjectIndexThenInstanceIdAscending checkIfAnyKey \
-    swDrawSprite swDrawTextureQuadAxisFastBlit swDrawTextureQuadAxisFastInt \
-    swSpriteOutOfView swResolveTexture swEnsureTextureRect swApplyProjection \
-    Renderer_drawSpriteExt Renderer_drawSprite builtin_draw_sprite \
-    builtin_draw_sprite_ext vap_call vap_get
-UT_IRAM_FLAGS := $(foreach f,$(UT_IRAM_FUNCS),\
-    --rename-section .text.$(f)=.ut_icode.$(f))
-endif
 
 $(UT_OBJ_DIR)/cin/%.o: $(UT_CIN)/%.c
 	$(SILENT)mkdir -p $(dir $@)
@@ -221,7 +192,7 @@ $(UT_OBJ_DIR)/tremor/mdct_lookup.o: $(UT_CODECLIB_DIR)/mdct_lookup.c
 $(UT_OBJ_DIR)/undertale_engine.o: $(UT_ALL_OBJS)
 	$(SILENT)echo "  LD  $(subst $(BUILDDIR)/,,$@)"
 	$(SILENT)$(CC) -nostdlib -r -o $@.raw $(UT_ALL_OBJS)
-	$(SILENT)$(UT_OBJCOPY) $(UT_KEEP_FLAGS) $(UT_IRAM_FLAGS) $@.raw $@
+	$(SILENT)$(UT_OBJCOPY) $(UT_KEEP_FLAGS) $@.raw $@
 	$(SILENT)rm -f $@.raw
 
 $(UT_ARCHIVE): $(UT_OBJ_DIR)/undertale_engine.o

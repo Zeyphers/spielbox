@@ -20,9 +20,6 @@ STARTUP(target/arm/s5l8702/crt0.o)
 #define DRAMSIZE (DRAM_SIZE - PLUGINSIZE - CODECSIZE - TTB_SIZE)
 #define CODECORIG (ENDAUDIOADDR)
 #define IRAMSIZE (48*1024)  /* 256KB total - 48KB for core, 200KB for codecs */
-/* The codecs' IRAM: the 80KB after the core's, as plugin.lds gives it. */
-#define CODEC_IRAMORIG (IRAMORIG + IRAMSIZE)
-#define CODEC_IRAMSIZE (80*1024)
 
 /* Where the codec buffer ends, and the plugin buffer starts */
 #define ENDADDR (ENDAUDIOADDR + CODECSIZE)
@@ -30,7 +27,6 @@ STARTUP(target/arm/s5l8702/crt0.o)
 MEMORY
 {
     IRAM : ORIGIN = IRAMORIG, LENGTH = IRAMSIZE
-    CODECIRAM : ORIGIN = CODEC_IRAMORIG, LENGTH = CODEC_IRAMSIZE
     DRAM : ORIGIN = DRAMORIG, LENGTH = DRAMSIZE
 }
 
@@ -83,18 +79,6 @@ SECTIONS
         _iramend = .;
     } > IRAM AT> DRAM
     _iramcopy = LOADADDR(.iram) ;
-
-    /* Undertale's hot engine code, run from the codecs' IRAM: no codec runs
-     * while the game plays. The game copies it in on launch and puts the
-     * region back on exit; nothing copies it at boot. */
-    .ut_iram :
-    {
-        _ut_iramstart = .;
-        *(.ut_icode*)
-        . = ALIGN(0x4);
-        _ut_iramend = .;
-    } > CODECIRAM AT> DRAM
-    _ut_iramcopy = LOADADDR(.ut_iram) ;
 
     .ibss (NOLOAD) :
     {
