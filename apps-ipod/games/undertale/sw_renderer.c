@@ -4571,6 +4571,44 @@ static void swFillCorner(float px, float py, SWFillCorner* c) {
 
 static inline int32_t swIAbs(int32_t v) { return v < 0 ? -v : v; }
 
+/* swBlendRGB565's plain blend of src at alpha as a table per channel, for
+ * swApplyFillByteRow: red at 0, green at 32, blue at 96. The last one is
+ * kept, since a shape's pixels share their colour and alpha. */
+static const uint8_t* swSolidBlendTab(uint16_t src, uint8_t alpha) {
+    static struct {
+        bool valid;
+        uint16_t src;
+        uint8_t a;
+        uint8_t tab[128];
+    } k;
+
+    if (!k.valid || k.src != src || k.a != alpha) {
+        uint32_t invA = 255u - alpha;
+
+        for (uint32_t d = 0; d < 32; d++) {
+            k.tab[d] = (uint8_t) swDiv255(((src >> 11) & 31u) * alpha +
+                                          d * invA);
+            k.tab[96 + d] = (uint8_t) swDiv255((src & 31u) * alpha +
+                                               d * invA);
+        }
+        for (uint32_t d = 0; d < 64; d++)
+            k.tab[32 + d] = (uint8_t) swDiv255(((src >> 5) & 63u) * alpha +
+                                               d * invA);
+        k.valid = true;
+        k.src = src;
+        k.a = alpha;
+    }
+    return k.tab;
+}
+
+/* Whether a blend of one colour at alpha onto t is swBlendRGB565's plain
+ * per-channel blend, which swSolidBlendTab tabulates. */
+static inline bool swSolidBlendPlain(const SWRenderer* r, const SWTarget* t,
+                                     uint8_t alpha) {
+    return r->blendEnabled && r->blendMode == bm_normal && !t->alpha &&
+           alpha != 0 && r->colorWriteR && r->colorWriteG && r->colorWriteB;
+}
+
 /* Whether pixel column x of the row at py (28.4, its centre) lies in a
  * triangle by the edge tests swFillTriangleSolidAt makes. */
 static inline __attribute__((always_inline)) bool swTriInside(
@@ -4617,35 +4655,13 @@ static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner
      * its ends, and each channel's result is a table's. The same pixels in
      * the same order, with the same values. Corners this far apart could
      * overflow the edge products; they go the long way. */
-    if (r->blendEnabled && r->blendMode == bm_normal && !t->alpha &&
-        alpha != 0 && r->colorWriteR && r->colorWriteG && r->colorWriteB &&
+    if (swSolidBlendPlain(r, t, alpha) &&
         swIAbs(x1 - x0) < 16384 && swIAbs(x2 - x0) < 16384 &&
         swIAbs(x2 - x1) < 16384 && swIAbs(y1 - y0) < 16384 &&
         swIAbs(y2 - y0) < 16384 && swIAbs(y2 - y1) < 16384) {
-        static struct {
-            bool valid;
-            uint16_t src;
-            uint8_t a;
-            uint8_t tab[128];   /* red at 0, green at 32, blue at 96 */
-        } k;
+        const uint8_t* tab = swSolidBlendTab(src, alpha);
         int32_t s0 = -1, e0 = -1;
 
-        if (!k.valid || k.src != src || k.a != alpha) {
-            uint32_t invA = 255u - alpha;
-
-            for (uint32_t d = 0; d < 32; d++) {
-                k.tab[d] = (uint8_t) swDiv255(((src >> 11) & 31u) * alpha +
-                                              d * invA);
-                k.tab[96 + d] = (uint8_t) swDiv255((src & 31u) * alpha +
-                                                   d * invA);
-            }
-            for (uint32_t d = 0; d < 64; d++)
-                k.tab[32 + d] = (uint8_t) swDiv255(((src >> 5) & 63u) * alpha +
-                                                   d * invA);
-            k.valid = true;
-            k.src = src;
-            k.a = alpha;
-        }
 #define SW_TRI_IN(x)                                                        \
         swTriInside(x0, y0, x1, y1, x2, y2, (x), py, positive)
         for (int32_t y = iy0; y < iy1; y++) {
@@ -4685,7 +4701,7 @@ static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner
                 r->fanRecN += left;
             }
             swApplyFillByteRow(t->rgb + (size_t) y * (size_t) t->w + xs,
-                               xe - xs, k.tab);
+                               xe - xs, tab);
             s0 = xs;
             e0 = xe;
         }
@@ -5012,6 +5028,21 @@ static void swFillFan(Renderer* renderer, float cx, float cy, float rx, float ry
                         : memcmp(f->pixKey, pixKey, sizeof(pixKey)) == 0)) {
             uint16_t src = swRGB565FromBGR(color);
             if (r->fogEnabled) src = r->fogRGB;
+            if (swSolidBlendPlain(r, t, a)) {
+                const uint8_t* tab = swSolidBlendTab(src, a);
+                uint16_t* rgb = t->rgb;
+
+                for (int32_t i = 0; i < f->pixCount; i++) {
+                    uint16_t* p = rgb + f->pix[i];
+                    uint32_t d = *p;
+
+                    *p = (uint16_t) ((uint32_t) tab[d >> 11] << 11 |
+                                     (uint32_t) tab[32 + ((d >> 5) & 63)]
+                                         << 5 |
+                                     tab[96 + (d & 31)]);
+                }
+                return;
+            }
             for (int32_t i = 0; i < f->pixCount; i++)
                 swBlendRGB565(r, t, (int32_t) f->pix[i], src, a, r->blendMode);
             return;
