@@ -156,6 +156,7 @@ no VBUS.
 
 | File | What changed | Why |
 | --- | --- | --- |
+| `target/arm/s5l8702/app.lds` | A `CODECIRAM` region (the 80 KB after the core's IRAM, as `plugin.lds` gives the codecs) and a `.ut_iram` section in it, loaded from DRAM, for Undertale's `.ut_icode` code and `.ut_irodata` tables | The game copies its Vorbis decoder's hot code and tables there on launch, as a codec's are, and puts the region back on exit; no codec runs while it plays. Nothing copies it at boot. |
 | `target/arm/s5l8702/ipod6g/storage_ata-6g.c` | SSD storage mode, ~150 lines: clock-gate instead of `STANDBY IMMEDIATE`, deep sleep after 10 s more with the backlight off, eager wake on `ata_spin()` and `Q_STORAGE_PRE_WAKE`, no HDD power/noise features, ranged cache maintenance, auto-detection in `ata_init()` | Flash mods are common on this player, and upstream treats every device as a spinning disk. |
 | `target/arm/s5l8702/ipod6g/power-6g.c` | Charger classification, ~100 lines: with the backlight off, charging is disabled unless a charger is confirmed or 500 mA is committed; a 10 ms watch on the charge-status line with the backlight on; an asymmetric 8-sample debounce | Upstream calls any USB insertion a charger, and a source that cannot supply device + charge current oscillates. A configured computer, **USB Charging = Force** and the DAC host all commit 500 mA. |
 | `target/arm/s5l8702/system-s5l8702.c`, `system-target.h` | A 108 MHz level between boost and unboost, selected by `set_ahb_boost(bool)` | For AHB-bound work. Nothing calls it yet. |
