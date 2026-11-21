@@ -58,7 +58,8 @@ enum ut_source
 {
     UT_SRC_NONE = 0,
     UT_SRC_WAV,
-    UT_SRC_OGG
+    UT_SRC_OGG,
+    UT_SRC_PCM          /* a decoded copy in memory (struct ut_pcm) */
 };
 
 /* A byte range in a FILE, the datasource libtremor and the WAV reader share. */
@@ -100,6 +101,10 @@ struct ut_voice
     OggVorbis_File vf;
     bool ogg_open;
     int32_t wav_bits;
+
+    struct ut_pcm *pcm;         /* the copy it plays from, or records */
+    bool pcm_record;
+    int64_t pcm_pos;            /* frames decoded or read since the start */
 
     uint32_t step;              /* 16.16 source frames per output frame */
     uint32_t frac;
@@ -386,6 +391,124 @@ static bool io_open(struct ut_io *io, const char *path, long start, long size)
 }
 
 /* -------------------------------------------------------------------------
+ * Decoded streams
+ *
+ * A short Ogg stream is kept as it is first decoded straight through from
+ * its start, and plays from memory once whole: a looping ambience (rain,
+ * water) then costs no decoding after its first pass, nor when it next
+ * plays. Up to 2 MB a stream and 4 MB in all, the least recently played
+ * unused one making way.
+ */
+#define UT_PCM_SLOTS 8
+#define UT_PCM_ONE (2 * 1024 * 1024)
+#define UT_PCM_BYTES (4 * 1024 * 1024)
+
+struct ut_pcm
+{
+    char path[160];
+    long offset;
+    long size;
+    int16_t *data;
+    int32_t rate;
+    int32_t channels;
+    int64_t total;              /* ov_pcm_total, as the voice reports it */
+    int64_t frames;             /* room in data */
+    int64_t filled;             /* decoded so far */
+    bool complete;
+    bool recording;
+    int refs;
+    uint32_t used;
+};
+
+static struct ut_pcm s_pcm[UT_PCM_SLOTS];
+static long s_pcm_bytes;
+static uint32_t s_pcm_clock;
+
+static void pcm_drop(struct ut_pcm *c)
+{
+    ut_audio_mem_free(c->data);
+    s_pcm_bytes -= (long)(c->frames * c->channels * 2);
+    memset(c, 0, sizeof(*c));
+}
+
+static void pcm_clear(void)
+{
+    for (int i = 0; i < UT_PCM_SLOTS; i++)
+        if (s_pcm[i].data)
+            pcm_drop(&s_pcm[i]);
+}
+
+static struct ut_pcm *pcm_find(const char *path, long offset, long size)
+{
+    for (int i = 0; i < UT_PCM_SLOTS; i++)
+        if (s_pcm[i].data && s_pcm[i].offset == offset &&
+            s_pcm[i].size == size && !strcmp(s_pcm[i].path, path))
+            return &s_pcm[i];
+    return NULL;
+}
+
+/* A new copy to record a stream into, or NULL. */
+static struct ut_pcm *pcm_start(const char *path, long offset, long size,
+                                int32_t rate, int32_t channels, int64_t total)
+{
+    long bytes = (long)(total * channels * 2);
+    struct ut_pcm *c = NULL;
+
+    if (total <= 0 || bytes > UT_PCM_ONE || strlen(path) >= sizeof(c->path) ||
+        pcm_find(path, offset, size))
+        return NULL;
+    for (;;)
+    {
+        struct ut_pcm *old = NULL;
+
+        c = NULL;
+        for (int i = 0; i < UT_PCM_SLOTS; i++)
+        {
+            struct ut_pcm *e = &s_pcm[i];
+
+            if (!e->data)
+                c = e;
+            else if (e->refs == 0 && !e->recording &&
+                     (!old || e->used < old->used))
+                old = e;
+        }
+        if (c && s_pcm_bytes + bytes <= UT_PCM_BYTES)
+            break;
+        if (!old)
+            return NULL;
+        pcm_drop(old);
+    }
+    c->data = ut_audio_mem_alloc((size_t)bytes);
+    if (!c->data)
+        return NULL;
+    strcpy(c->path, path);
+    c->offset = offset;
+    c->size = size;
+    c->rate = rate;
+    c->channels = channels;
+    c->total = total;
+    c->frames = total;
+    c->recording = true;
+    c->used = ++s_pcm_clock;
+    s_pcm_bytes += bytes;
+    return c;
+}
+
+/* The voice stops recording: an unfinished copy is no use. */
+static void pcm_abandon(struct ut_voice *v)
+{
+    if (v->pcm && v->pcm_record)
+    {
+        if (v->pcm->complete)
+            v->pcm->recording = false;
+        else
+            pcm_drop(v->pcm);
+        v->pcm = NULL;
+    }
+    v->pcm_record = false;
+}
+
+/* -------------------------------------------------------------------------
  * Voice setup
  */
 
@@ -564,7 +687,20 @@ static bool voice_open_region(struct ut_voice *v, const char *path,
                               long offset, long size)
 {
     uint8_t magic[4];
+    struct ut_pcm *c = pcm_find(path, offset, size);
 
+    if (c && c->complete)
+    {
+        v->source = UT_SRC_PCM;
+        v->src_rate = c->rate;
+        v->src_channels = c->channels;
+        v->src_total_frames = c->total;
+        v->pcm = c;
+        v->pcm_pos = 0;
+        c->refs++;
+        c->used = ++s_pcm_clock;
+        return true;
+    }
     if (!io_open(&v->io, path, offset, size))
         return false;
     if (io_read_at(&v->io, 0, magic, 4) != 4)
@@ -582,7 +718,13 @@ static bool voice_open_region(struct ut_voice *v, const char *path,
     else if (!memcmp(magic, "OggS", 4))
     {
         if (ogg_open(v))
+        {
+            v->pcm = pcm_start(path, offset, size, v->src_rate,
+                               v->src_channels, v->src_total_frames);
+            v->pcm_record = v->pcm != NULL;
+            v->pcm_pos = 0;
             return true;
+        }
     }
 
     io_close_cb(&v->io);
@@ -636,6 +778,10 @@ static void voice_stop(struct ut_voice *v)
 {
     if (!v)
         return;
+    if (v->pcm_record)
+        pcm_abandon(v);
+    else if (v->pcm)
+        v->pcm->refs--;
     if (v->ogg_open)
     {
         ov_clear(&v->vf);
@@ -658,10 +804,16 @@ static void voice_seek(struct ut_voice *v, int64_t frame)
     {
         if (ov_pcm_seek(&v->vf, frame) != 0)
             return;
+        pcm_abandon(v);
+        v->pcm_pos = frame;
     }
     else if (v->source == UT_SRC_WAV)
     {
         v->io.pos = frame * v->frame_bytes;
+    }
+    else if (v->source == UT_SRC_PCM)
+    {
+        v->pcm_pos = frame < v->pcm->filled ? frame : v->pcm->filled;
     }
     v->src_frames = frame;
     v->fifo_start = 0;
@@ -674,6 +826,36 @@ static void voice_seek(struct ut_voice *v, int64_t frame)
  * Incremental decode
  */
 
+/* Frames from a whole decoded copy: what decoding would give, from memory. */
+static int voice_fill_pcm(struct ut_voice *v, int room)
+{
+    struct ut_pcm *c = v->pcm;
+    int stride = v->src_channels;
+    int attempt;
+
+    for (attempt = 0; attempt < 2; attempt++)
+    {
+        int64_t left = c->filled - v->pcm_pos;
+
+        if (left > 0)
+        {
+            int n = left < room ? (int)left : room;
+
+            memcpy(v->fifo + (size_t)(v->fifo_start + v->fifo_count) * stride,
+                   c->data + (size_t)v->pcm_pos * stride,
+                   (size_t)n * stride * sizeof(int16_t));
+            v->pcm_pos += n;
+            v->fifo_count += n;
+            return n;
+        }
+        if (!v->loop || v->src_total_frames <= 0)
+            break;
+        v->pcm_pos = 0;
+    }
+    v->ended = true;
+    return 0;
+}
+
 static int voice_fill_ogg(struct ut_voice *v, int room)
 {
     ogg_int32_t **pcm;
@@ -682,6 +864,7 @@ static int voice_fill_ogg(struct ut_voice *v, int room)
     long n = 0;
     int i;
     int stride = v->src_channels;
+    const int16_t *rec;
 
     for (attempt = 0; attempt < 2; attempt++)
     {
@@ -691,10 +874,33 @@ static int voice_fill_ogg(struct ut_voice *v, int room)
             s_decoded_frames += (uint64_t)n;
             break;
         }
+        /* The end of a stream recorded whole: the copy is complete, and a
+         * loop goes on from it instead of decoding again. */
+        if (n == 0 && v->pcm_record && v->pcm_pos == v->pcm->filled &&
+            v->pcm->filled > 0)
+        {
+            v->pcm->complete = true;
+            v->pcm->recording = false;
+            v->pcm->refs++;
+            v->pcm_record = false;
+            if (v->loop && v->src_total_frames > 0)
+            {
+                ov_clear(&v->vf);
+                v->ogg_open = false;
+                v->io.fp = NULL;
+                v->source = UT_SRC_PCM;
+                v->pcm_pos = 0;
+                return voice_fill_pcm(v, room);
+            }
+        }
         if (n == 0 && v->loop && v->src_total_frames > 0)
         {
             if (ov_pcm_seek(&v->vf, 0) == 0)
+            {
+                pcm_abandon(v);
+                v->pcm_pos = 0;
                 continue;
+            }
         }
         v->ended = true;
         return 0;
@@ -709,6 +915,8 @@ static int voice_fill_ogg(struct ut_voice *v, int room)
         const ogg_int32_t *l = pcm[0];
         int16_t *dst = v->fifo + (size_t)(v->fifo_start + v->fifo_count) *
                                  stride;
+
+        rec = dst;
 
         if (stride > 1)
         {
@@ -726,6 +934,22 @@ static int voice_fill_ogg(struct ut_voice *v, int room)
                 dst[i] = ut_clip16(l[i] >> UT_OGG_SHIFT);
         }
     }
+    if (v->pcm_record)
+    {
+        struct ut_pcm *c = v->pcm;
+
+        if (v->pcm_pos == c->filled && c->filled + n <= c->frames)
+        {
+            memcpy(c->data + (size_t)c->filled * stride, rec,
+                   (size_t)n * stride * sizeof(int16_t));
+            c->filled += n;
+        }
+        else
+        {
+            pcm_abandon(v);
+        }
+    }
+    v->pcm_pos += n;
     v->fifo_count += (int)n;
     return (int)n;
 }
@@ -804,6 +1028,8 @@ static void voice_fill(struct ut_voice *v)
         voice_fill_ogg(v, room);
     else if (v->source == UT_SRC_WAV)
         voice_fill_wav(v, room);
+    else if (v->source == UT_SRC_PCM)
+        voice_fill_pcm(v, room);
     s_decode_us += ut_now_us() - t0;
 }
 
@@ -1415,6 +1641,7 @@ static void ut_audio_destroy(AudioSystem *base)
     for (i = 0; i < UT_VOICES; i++)
         voice_stop(&s_voices[i]);
     io_cache_clear();
+    pcm_clear();
     output_stop();
     if (s_output_open)
     {
@@ -1983,6 +2210,8 @@ AudioSystem *ut_audio_create(void)
      * discarded: forgotten, not freed. */
     memset(s_sound_cache, 0, sizeof(s_sound_cache));
     s_sound_cache_bytes = 0;
+    memset(s_pcm, 0, sizeof(s_pcm));
+    s_pcm_bytes = 0;
     a = ut_audio_mem_calloc(1, sizeof(*a));
     if (!a)
         return NULL;
