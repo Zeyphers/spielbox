@@ -17,6 +17,8 @@
  *                                 (a late frame is not shown, so a dump is of
  *                                 the first frame shown from the one named)
  *   out toriel-fight              output directory (/Undertale/tests/out/X)
+ *   log_flush 1                   write the log out after every stats line,
+ *                                 so a freeze still leaves it on disk
  *
  * Everything after '#' on a line is a comment. A file with no directives is
  * a quick render check of the opening room.
@@ -70,6 +72,7 @@ static char s_stats[16];
 static char s_allow_rooms[8];
 static char s_room_at[128];
 static char s_out[UT_TEST_NAME];
+static char s_log_flush[8];
 
 struct ut_test_key
 {
@@ -231,6 +234,7 @@ static void ut_test_defaults(void)
     s_allow_rooms[0] = '\0';
     s_room_at[0] = '\0';
     s_out[0] = '\0';
+    s_log_flush[0] = '\0';
     s_key_count = 0;
     s_shot_count = 0;
     s_shot_every = 0;
@@ -270,6 +274,8 @@ static void ut_test_parse(void)
                 ut_test_copy(s_room_at, sizeof(s_room_at), value);
             else if (!strcmp(line, "out"))
                 ut_test_copy(s_out, sizeof(s_out), value);
+            else if (!strcmp(line, "log_flush"))
+                ut_test_copy(s_log_flush, sizeof(s_log_flush), value);
             else if (!strcmp(line, "frames"))
                 s_frames = atoi(value);
             else if (!strcmp(line, "shot_every"))
@@ -411,6 +417,8 @@ const char *ut_devtest_setting(const char *name)
         return s_allow_rooms[0] ? s_allow_rooms : NULL;
     if (!strcmp(name, "UNDERTALE_ROOM_AT"))
         return s_room_at[0] ? s_room_at : NULL;
+    if (!strcmp(name, "UNDERTALE_LOG_FLUSH"))
+        return s_log_flush[0] ? s_log_flush : NULL;
     return NULL;
 }
 

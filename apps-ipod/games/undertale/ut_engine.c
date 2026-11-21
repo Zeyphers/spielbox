@@ -406,6 +406,8 @@ static unsigned sw_model_ms10(const SWDrawStats *st)
 #define UT_STATS_LOG 0
 #endif
 static int s_stats_every = UT_STATS_EVERY;
+/* A test's log written out after every stats block, so a freeze leaves it. */
+static bool s_log_each_stats;
 
 static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
 {
@@ -615,6 +617,8 @@ static void ut_frame_stats(uint64_t frame_us, bool drawn, Renderer *renderer)
         total_us = 0;
         worst_us = 0;
         drawn_count = 0;
+        if (s_log_each_stats)
+            ut_log_flush();
     }
 }
 
@@ -1348,6 +1352,7 @@ int ut_engine_run(const char *dir)
         int every = stats ? atoi(stats) : 0;
 
         s_stats_every = every > 0 ? every : UT_STATS_EVERY;
+        s_log_each_stats = getenv("UNDERTALE_LOG_FLUSH") != NULL;
     }
 #ifdef SIMULATOR
     {
