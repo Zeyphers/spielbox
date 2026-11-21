@@ -70,6 +70,12 @@ bool SWRenderer_drawSpritePartRow(Renderer* renderer, int32_t spriteIndex,
                                   int32_t subimg, int32_t top, int32_t width,
                                   int32_t height, float x, float y, int32_t n);
 
+/* Whether sprites drawn at room x plus whole numbers land on the same
+ * pixel columns and texels as at x shifted by them: true when the view's
+ * scale is 1 and x on screen is not within 1/256 of a pixel boundary, more
+ * than float rounding of either position can move it. */
+bool SWRenderer_columnsSettled(Renderer* renderer, float x);
+
 /* count such rows, each step below the last, as count calls of the above
  * at y, y + step, ... draw them. False, having drawn nothing, when the
  * first would be. */

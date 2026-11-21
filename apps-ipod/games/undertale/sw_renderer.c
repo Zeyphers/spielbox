@@ -8895,6 +8895,19 @@ bool SWRenderer_drawSpritePartRow(Renderer* renderer, int32_t spriteIndex,
     return true;
 }
 
+bool SWRenderer_columnsSettled(Renderer* renderer, float x) {
+    SWRenderer* r = swRenderer(renderer);
+    const float* m = r->drawTransform.m;
+    float px, f;
+
+    if (!r->axisAligned || m[0] != 1.0f || !(x > -8192.0f && x < 8192.0f))
+        return false;
+    px = x + m[12] - 0.5f;
+    if (!(px > -4096.0f && px < 4096.0f)) return false;
+    f = px - floorf(px);
+    return f > 1.0f / 256.0f && f < 1.0f - 1.0f / 256.0f;
+}
+
 /* Whether a sprite's rows top..top+height, width wide, are all opaque, so
  * a plain draw of them leaves no trace of what was under it. */
 static bool swSpriteRowsOpaque(Renderer* renderer, int32_t spriteIndex,

@@ -3211,8 +3211,55 @@ static bool plava_native(VMContext *ctx, RValue *result)
         GMLReal xx = RValue_toReal(*slot[k]) + speed[k];
         GMLReal y = rh - (GMLReal) lift[k];
 
+        GMLReal first = 0;
+        int32_t shown = 0;
+        bool row = cull && spr->width == 20 && spr->originX == 0 &&
+                   spr->originY == 0, ended = false;
+
         RValue_free(slot[k]);
         *slot[k] = RValue_makeReal(xx);
+        /* The copies a row shows, when they are one unbroken run: they meet
+         * edge to edge, so the run is one wide draw, the same pixels when
+         * every copy rounds to the columns the first one does. */
+        for (i = -1; row && fp_cmp(i, maximum + (GMLReal) 1) < 0;
+             i = i + (GMLReal) 1)
+        {
+            GMLReal x = i * (GMLReal) 20 + xx;
+
+            lastx = x;
+            if (x + spr->width < vx - 2 || x > vx + vw + 2 ||
+                y + spr->height < vy - 2 || y > vy + vh + 2)
+            {
+                ended = shown > 0;
+                continue;
+            }
+            if (ended) row = false;
+            if (shown++ == 0) first = x;
+        }
+        if (row && shown >= 2 &&
+            SWRenderer_columnsSettled(ctx->runner->renderer, (float) first))
+        {
+            Renderer *rd = ctx->runner->renderer;
+            float alpha = rd->drawAlpha;
+            bool drew;
+
+            if (k >= 3)
+                rd->drawAlpha = (float) (k == 4 ? (GMLReal) 0.5
+                                                : (GMLReal) 0.75);
+            drew = SWRenderer_drawSpritePartRow(rd, UT_PLAVA_SPRITE, 0, 0, 20,
+                                                20, (float) first, (float) y,
+                                                shown);
+            rd->drawAlpha = alpha;
+            if (drew)
+            {
+                if (fp_cmp(xx, 20) >= 0)
+                {
+                    RValue_free(slot[k]);
+                    *slot[k] = RValue_makeReal(xx - (GMLReal) 20);
+                }
+                continue;
+            }
+        }
         for (i = -1; fp_cmp(i, maximum + (GMLReal) 1) < 0; i = i + (GMLReal) 1)
         {
             GMLReal x = i * (GMLReal) 20 + xx;
