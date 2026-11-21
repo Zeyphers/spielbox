@@ -175,8 +175,8 @@ static void voice_stop(struct ut_voice *v);
  * milliseconds a letter. A small sound is read once and kept, the least
  * recently played unused one making way when the cache is full. */
 #define UT_SOUND_CACHE_SLOTS 96
-#define UT_SOUND_CACHE_ONE (128 * 1024)
-#define UT_SOUND_CACHE_BYTES (1536 * 1024)
+#define UT_SOUND_CACHE_ONE (512 * 1024)
+#define UT_SOUND_CACHE_BYTES (3072 * 1024)
 
 struct ut_sound_cache
 {
