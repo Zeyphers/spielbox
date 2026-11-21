@@ -4117,12 +4117,18 @@ enum { STEP_PH_PRE, STEP_PH_BEGIN, STEP_PH_ALARM, STEP_PH_NORMAL,
 static uint32_t s_stepPhaseUs[STEP_PH_COUNT];
 static uint32_t s_lastStepPhaseUs[STEP_PH_COUNT];
 static uint32_t s_stepPhaseMark;
+/* The part of each phase spent in scripts, the rest being the runner's. */
+extern uint32_t ut_vm_top_us;
+static uint32_t s_stepPhaseVmUs[STEP_PH_COUNT];
+static uint32_t s_stepVmMark;
 
 #define STEP_PHASE(ph) do { uint32_t now_ = ut_usec(); \
     uint32_t delta_ = now_ - s_stepPhaseMark; \
     s_stepPhaseUs[ph] += delta_; \
     s_lastStepPhaseUs[ph] = delta_; \
-    s_stepPhaseMark = now_; } while (0)
+    s_stepPhaseMark = now_; \
+    s_stepPhaseVmUs[ph] += ut_vm_top_us - s_stepVmMark; \
+    s_stepVmMark = ut_vm_top_us; } while (0)
 
 void Runner_logStepPhases(uint32_t frames) {
     if (frames == 0) return;
@@ -4138,7 +4144,21 @@ void Runner_logStepPhases(uint32_t frames) {
            (unsigned) (s_stepPhaseUs[STEP_PH_END] / frames),
            (unsigned) (s_stepPhaseUs[STEP_PH_VIEW] / frames),
            (unsigned) (s_stepPhaseUs[STEP_PH_CLEANUP] / frames));
+    ut_log("UNDERTALE: step scripts us/frame: pre %u, begin %u, alarm %u, "
+           "normal %u, motion %u, async %u, collide %u, end %u, view %u, "
+           "cleanup %u\n",
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_PRE] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_BEGIN] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_ALARM] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_NORMAL] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_MOTION] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_ASYNC] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_COLLIDE] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_END] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_VIEW] / frames),
+           (unsigned) (s_stepPhaseVmUs[STEP_PH_CLEANUP] / frames));
     memset(s_stepPhaseUs, 0, sizeof(s_stepPhaseUs));
+    memset(s_stepPhaseVmUs, 0, sizeof(s_stepPhaseVmUs));
 }
 
 void Runner_logLastStepPhases(void) {
@@ -4159,6 +4179,7 @@ void Runner_logLastStepPhases(void) {
 
 void Runner_step(Runner* runner) {
     s_stepPhaseMark = ut_usec();
+    s_stepVmMark = ut_vm_top_us;
     // The snapshot arena is stack-like and every push must be matched with a pop within the same frame. Assert that invariant at the top of each step: a non-zero length here means some site below pushed without popping, and we want a loud failure with the offending length so we can find it instead of silently leaking until the next frame.
     requireMessageFormatted(__FILE__, __LINE__, arrlen(runner->instanceSnapshots) == 0, "instanceSnapshots arena was not fully popped at end of previous frame (length=%td)", arrlen(runner->instanceSnapshots));
 

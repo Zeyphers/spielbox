@@ -32,6 +32,8 @@
 
 #include "stb_ds.h"
 
+extern uint32_t ut_vm_top_us;
+
 // ===[ Stack Operations ]===
 
 #ifdef ENABLE_VM_TRACING
@@ -4094,8 +4096,11 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex) {
 
     ctx->execDepth--;
     if (profileEvent) {
-        ctx->eventUs[codeIndex] += ut_usec() - profileStart;
+        uint32_t spent = ut_usec() - profileStart;
+
+        ctx->eventUs[codeIndex] += spent;
         ctx->eventCalls[codeIndex]++;
+        ut_vm_top_us += spent;
     }
 
     return result;
@@ -4188,8 +4193,11 @@ bool VM_callNative(VMContext* ctx, VMNativeRun* run, Instance* instance) {
 
     ctx->execDepth--;
     if (profileEvent) {
-        ctx->eventUs[codeIndex] += ut_usec() - profileStart;
+        uint32_t spent = ut_usec() - profileStart;
+
+        ctx->eventUs[codeIndex] += spent;
         ctx->eventCalls[codeIndex]++;
+        ut_vm_top_us += spent;
     }
     RValue_free(&result);
     return true;
@@ -4253,6 +4261,9 @@ static void logTopProfile(VMContext* ctx, const char* label, uint32_t* us,
 
 /* Logs the costliest events and builtins since the last call, then resets
  * the counts. */
+/* Time spent in top-level scripts, for the step phases' share of it. */
+uint32_t ut_vm_top_us;
+
 void VM_logEventProfile(VMContext* ctx, uint32_t frames) {
     if (ctx == nullptr || frames == 0) return;
     if (ctx->eventUs != nullptr)
