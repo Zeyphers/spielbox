@@ -4532,6 +4532,22 @@ static void swFillCorner(float px, float py, SWFillCorner* c) {
     c->cy = (int32_t) ceilf(py - 0.5f);
 }
 
+static inline int32_t swIAbs(int32_t v) { return v < 0 ? -v : v; }
+
+/* Whether pixel column x of the row at py (28.4, its centre) lies in a
+ * triangle by the edge tests swFillTriangleSolidAt makes. */
+static inline __attribute__((always_inline)) bool swTriInside(
+    int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+    int32_t x, int32_t py, bool positive) {
+    int32_t px = (x << 4) + 8;
+    int32_t w0 = (x1 - x2) * (py - y2) - (y1 - y2) * (px - x2);
+    int32_t w1 = (x2 - x0) * (py - y0) - (y2 - y0) * (px - x0);
+    int32_t w2 = (x0 - x1) * (py - y1) - (y0 - y1) * (px - x1);
+
+    return positive ? (w0 <= 0 && w1 <= 0 && w2 <= 0)
+                    : (w0 >= 0 && w1 >= 0 && w2 >= 0);
+}
+
 static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner* c0,
                                   const SWFillCorner* c1, const SWFillCorner* c2,
                                   uint32_t color, uint8_t alpha) {
@@ -4559,6 +4575,95 @@ static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner
     if (r->fogEnabled) src = r->fogRGB;
     bool positive = area > 0;
 
+    /* A plain blend of one colour onto a target with no alpha: each row's
+     * inside pixels are one run, found from the last row's by testing near
+     * its ends, and each channel's result is a table's. The same pixels in
+     * the same order, with the same values. Corners this far apart could
+     * overflow the edge products; they go the long way. */
+    if (r->blendEnabled && r->blendMode == bm_normal && !t->alpha &&
+        alpha != 0 && r->colorWriteR && r->colorWriteG && r->colorWriteB &&
+        swIAbs(x1 - x0) < 16384 && swIAbs(x2 - x0) < 16384 &&
+        swIAbs(x2 - x1) < 16384 && swIAbs(y1 - y0) < 16384 &&
+        swIAbs(y2 - y0) < 16384 && swIAbs(y2 - y1) < 16384) {
+        static struct {
+            bool valid;
+            uint16_t src;
+            uint8_t a;
+            uint8_t tab[128];   /* red at 0, green at 32, blue at 96 */
+        } k;
+        int32_t s0 = -1, e0 = -1;
+
+        if (!k.valid || k.src != src || k.a != alpha) {
+            uint32_t invA = 255u - alpha;
+
+            for (uint32_t d = 0; d < 32; d++) {
+                k.tab[d] = (uint8_t) swDiv255(((src >> 11) & 31u) * alpha +
+                                              d * invA);
+                k.tab[96 + d] = (uint8_t) swDiv255((src & 31u) * alpha +
+                                                   d * invA);
+            }
+            for (uint32_t d = 0; d < 64; d++)
+                k.tab[32 + d] = (uint8_t) swDiv255(((src >> 5) & 63u) * alpha +
+                                                   d * invA);
+            k.valid = true;
+            k.src = src;
+            k.a = alpha;
+        }
+#define SW_TRI_IN(x)                                                        \
+        swTriInside(x0, y0, x1, y1, x2, y2, (x), py, positive)
+        for (int32_t y = iy0; y < iy1; y++) {
+            int32_t py = (y << 4) + 8;
+            int32_t xs, xe;
+
+            /* The run's first pixel, from the last row's start: back while
+             * the one before is inside; else forward to the first inside
+             * and, failing that, back to the run's last and then its first. */
+            xs = s0 < 0 ? ix0 : s0;
+            if (s0 >= 0 && SW_TRI_IN(xs)) {
+                while (xs > ix0 && SW_TRI_IN(xs - 1)) xs--;
+            } else {
+                while (xs < ix1 && !SW_TRI_IN(xs)) xs++;
+                if (xs >= ix1 && s0 > ix0) {
+                    for (xs = s0 - 1; xs >= ix0 && !SW_TRI_IN(xs); xs--) {}
+                    if (xs < ix0)
+                        xs = ix1;
+                    else
+                        while (xs > ix0 && SW_TRI_IN(xs - 1)) xs--;
+                }
+            }
+            if (xs >= ix1) {
+                s0 = -1;
+                continue;
+            }
+            xe = e0 > xs ? e0 : xs + 1;
+            if (xe > ix1) xe = ix1;
+            while (xe < ix1 && SW_TRI_IN(xe)) xe++;
+            while (xe > xs + 1 && !SW_TRI_IN(xe - 1)) xe--;
+            {
+                uint16_t* dp = t->rgb + (size_t) y * (size_t) t->w;
+                int32_t idx = y * t->w + xs;
+
+                for (int32_t x = xs; x < xe; x++, idx++) {
+                    uint32_t d = dp[x];
+
+                    if (r->fanRec) {
+                        if (r->fanRecN < SW_FAN_MAX_PIX)
+                            r->fanRec[r->fanRecN] = (uint32_t) idx;
+                        r->fanRecN++;
+                    }
+                    dp[x] = (uint16_t) ((uint32_t) k.tab[d >> 11] << 11 |
+                                        (uint32_t) k.tab[32 + ((d >> 5) & 63)]
+                                            << 5 |
+                                        k.tab[96 + (d & 31)]);
+                }
+            }
+            s0 = xs;
+            e0 = xe;
+        }
+#undef SW_TRI_IN
+        return;
+    }
+
     for (int32_t y = iy0; y < iy1; y++) {
         int32_t py = (y << 4) + 8;
         int32_t idx = y * t->w + ix0;
@@ -4567,7 +4672,7 @@ static void swFillTriangleSolidAt(SWRenderer* r, SWTarget* t, const SWFillCorner
             int32_t w0 = (x1 - x2) * (py - y2) - (y1 - y2) * (px - x2);
             int32_t w1 = (x2 - x0) * (py - y0) - (y2 - y0) * (px - x0);
             int32_t w2 = (x0 - x1) * (py - y1) - (y0 - y1) * (px - x1);
-            bool inside = positive ? (w0 >= 0 && w1 >= 0 && w2 >= 0) : (w0 <= 0 && w1 <= 0 && w2 <= 0);
+            bool inside = positive ? (w0 <= 0 && w1 <= 0 && w2 <= 0) : (w0 >= 0 && w1 >= 0 && w2 >= 0);
             if (inside) {
                 if (r->fanRec) {
                     if (r->fanRecN < SW_FAN_MAX_PIX) r->fanRec[r->fanRecN] = (uint32_t) idx;
