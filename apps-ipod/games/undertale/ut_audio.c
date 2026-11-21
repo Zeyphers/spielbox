@@ -62,9 +62,14 @@ enum ut_source
 };
 
 /* A byte range in a FILE, the datasource libtremor and the WAV reader share. */
+struct ut_sound_cache;
+
+/* A source: a file region, or a cached copy of one in memory. */
 struct ut_io
 {
     FILE *fp;
+    const uint8_t *mem;
+    struct ut_sound_cache *cached;
     long start;
     long size;
     long pos;
@@ -165,12 +170,125 @@ static void voice_stop(struct ut_voice *v);
  * Tracked source I/O
  */
 
+/* Sound effects live deep inside data.win, and on the player each open
+ * and seek there walks the file's cluster chain: a typing blip cost
+ * milliseconds a letter. A small sound is read once and kept, the least
+ * recently played unused one making way when the cache is full. */
+#define UT_SOUND_CACHE_SLOTS 96
+#define UT_SOUND_CACHE_ONE (128 * 1024)
+#define UT_SOUND_CACHE_BYTES (1536 * 1024)
+
+struct ut_sound_cache
+{
+    uint8_t *data;
+    long offset;
+    long size;
+    uint32_t used;
+    int refs;
+};
+
+static struct ut_sound_cache s_sound_cache[UT_SOUND_CACHE_SLOTS];
+static long s_sound_cache_bytes;
+static uint32_t s_sound_cache_clock;
+
+static void io_cache_release(struct ut_sound_cache *c)
+{
+    if (c->refs > 0)
+        c->refs--;
+}
+
+static void io_cache_drop(struct ut_sound_cache *c)
+{
+    ut_audio_mem_free(c->data);
+    s_sound_cache_bytes -= c->size;
+    memset(c, 0, sizeof(*c));
+}
+
+static void io_cache_clear(void)
+{
+    for (int i = 0; i < UT_SOUND_CACHE_SLOTS; i++)
+        if (s_sound_cache[i].data)
+            io_cache_drop(&s_sound_cache[i]);
+}
+
+/* The cached copy of the region at offset in the game file, read now if
+ * it is not held; NULL leaves the caller to read the file. */
+static struct ut_sound_cache *io_cache_get(const char *path, long offset,
+                                           long size)
+{
+    struct ut_sound_cache *c = NULL;
+    FILE *fp;
+
+    if (size <= 0 || size > UT_SOUND_CACHE_ONE)
+        return NULL;
+    for (int i = 0; i < UT_SOUND_CACHE_SLOTS; i++)
+        if (s_sound_cache[i].data && s_sound_cache[i].offset == offset &&
+            s_sound_cache[i].size == size)
+        {
+            c = &s_sound_cache[i];
+            c->used = ++s_sound_cache_clock;
+            c->refs++;
+            return c;
+        }
+    for (;;)
+    {
+        struct ut_sound_cache *old = NULL;
+        bool slot = false;
+
+        for (int i = 0; i < UT_SOUND_CACHE_SLOTS; i++)
+        {
+            struct ut_sound_cache *e = &s_sound_cache[i];
+
+            if (!e->data)
+            {
+                slot = true;
+                continue;
+            }
+            if (e->refs == 0 && (!old || e->used < old->used))
+                old = e;
+        }
+        if (slot && s_sound_cache_bytes + size <= UT_SOUND_CACHE_BYTES)
+            break;
+        if (!old)
+            return NULL;
+        io_cache_drop(old);
+    }
+    for (int i = 0; i < UT_SOUND_CACHE_SLOTS && !c; i++)
+        if (!s_sound_cache[i].data)
+            c = &s_sound_cache[i];
+    c->data = ut_audio_mem_alloc((size_t)size);
+    if (!c->data)
+        return NULL;
+    fp = fopen(path, "rb");
+    if (!fp || fseek(fp, offset, SEEK_SET) != 0 ||
+        fread(c->data, 1, (size_t)size, fp) != (size_t)size)
+    {
+        if (fp)
+            fclose(fp);
+        ut_audio_mem_free(c->data);
+        c->data = NULL;
+        return NULL;
+    }
+    fclose(fp);
+    c->offset = offset;
+    c->size = size;
+    c->used = ++s_sound_cache_clock;
+    c->refs = 1;
+    s_sound_cache_bytes += size;
+    return c;
+}
+
 static size_t io_read_at(struct ut_io *io, long offset, void *buf, size_t n)
 {
-    if (!io->fp || offset < 0 || offset >= io->size)
+    if ((!io->fp && !io->mem) || offset < 0 || offset >= io->size)
         return 0;
     if ((long)n > io->size - offset)
         n = (size_t)(io->size - offset);
+    if (io->mem)
+    {
+        memcpy(buf, io->mem + io->start + offset, n);
+        return n;
+    }
     if (fseek(io->fp, io->start + offset, SEEK_SET) != 0)
         return 0;
     return fread(buf, 1, n, io->fp);
@@ -227,6 +345,10 @@ static int io_close_cb(void *ds)
         fclose(io->fp);
         io->fp = NULL;
     }
+    if (io->cached)
+        io_cache_release(io->cached);
+    io->cached = NULL;
+    io->mem = NULL;
     return 0;
 }
 
@@ -235,6 +357,13 @@ static bool io_open(struct ut_io *io, const char *path, long start, long size)
     long end;
 
     memset(io, 0, sizeof(*io));
+    io->cached = io_cache_get(path, start, size);
+    if (io->cached)
+    {
+        io->mem = io->cached->data;
+        io->size = size;
+        return true;
+    }
     io->fp = fopen(path, "rb");
     if (!io->fp)
         return false;
@@ -513,7 +642,7 @@ static void voice_stop(struct ut_voice *v)
         v->ogg_open = false;
         v->io.fp = NULL;
     }
-    if (v->io.fp)
+    if (v->io.fp || v->io.cached)
         io_close_cb(&v->io);
     memset(v, 0, sizeof(*v));
 }
@@ -1285,6 +1414,7 @@ static void ut_audio_destroy(AudioSystem *base)
 
     for (i = 0; i < UT_VOICES; i++)
         voice_stop(&s_voices[i]);
+    io_cache_clear();
     output_stop();
     if (s_output_open)
     {
