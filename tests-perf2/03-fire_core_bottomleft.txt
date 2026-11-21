@@ -1,5 +1,6 @@
-# Speed check: room_fire_core_bottomleft for ten seconds with the room sweep's walk.
+# Speed check: room_fire_core_bottomleft for ten seconds, standing still:
+# any walk reaches a door by frame 39, and a held room change then adds
+# a screen fade every frame.
 room room_fire_core_bottomleft
 globals plot=200
 frames 300
-keys 10:RIGHT:25,40:PLAY:25,70:LEFT:25,100:MENU:25,30:SELECT:2,90:SELECT:2,130:RIGHT:25,160:PLAY:25,190:LEFT:25,220:MENU:25,150:SELECT:2,210:SELECT:2,250:RIGHT:25,280:PLAY:25,310:LEFT:25,340:MENU:25,270:SELECT:2,330:SELECT:2
