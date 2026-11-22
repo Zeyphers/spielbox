@@ -20,14 +20,14 @@
 *
 ****************************************************************************/
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 
 #if (MEMORYSIZE > 8) /* Lowmem doesn't have playback in chessbox */
 #define HAVE_PLAYBACK_CONTROL
 #endif
 /*#define CHESSBOX_SAVE_FILE_DBG  PLUGIN_GAMES_DATA_DIR "/chessbox_dbg.save"*/
 #ifdef HAVE_PLAYBACK_CONTROL
-#include "lib/playback_control.h"
+#include "games/rockbox/lib/playback_control.h"
 #endif
 
 #include "gnuchess.h"
@@ -50,7 +50,7 @@ extern const fb_data chessbox_pieces[];
 
 
 /* Tile size defined by the assigned bitmap */
-#include "pluginbitmaps/chessbox_pieces.h"
+#include "bitmaps/chessbox_pieces.h"
 #define TILE_WIDTH BMPWIDTH_chessbox_pieces
 #define TILE_HEIGHT (BMPHEIGHT_chessbox_pieces/26)
 
@@ -123,7 +123,7 @@ static void cb_drawboard (void) {
     short l , piece , p_color ;
     int b_color=1;
 
-    rb->lcd_clear_display();
+    lcd_clear_display();
 
     for (r = 0; r < 8; r++) {
         for (c = 0; c < 8; c++) {
@@ -132,7 +132,7 @@ static void cb_drawboard (void) {
             p_color = color[l] ;
             cr2xy ( c , r , &x , &y );
             if ( piece == no_piece ) {
-                rb->lcd_bitmap_part ( chessbox_pieces , 0 ,
+                lcd_bitmap_part ( chessbox_pieces , 0 ,
                                       TILE_HEIGHT * b_color ,
                                       STRIDE(   SCREEN_MAIN,
                                                 BMPWIDTH_chessbox_pieces,
@@ -142,7 +142,7 @@ static void cb_drawboard (void) {
                                       TILE_WIDTH ,
                                       TILE_HEIGHT );
             } else {
-                rb->lcd_bitmap_part ( chessbox_pieces ,
+                lcd_bitmap_part ( chessbox_pieces ,
                                       0 ,
                                       2 * TILE_HEIGHT +
                                           4 * TILE_HEIGHT * ( piece - 1 ) +
@@ -163,16 +163,16 @@ static void cb_drawboard (void) {
 
     /* draw board limits */
 #if (LCD_WIDTH > TILE_WIDTH*8) && (LCD_HEIGHT > TILE_HEIGHT*8)
-    rb->lcd_drawrect(XOFS - 1, YOFS - 1, TILE_WIDTH*8 + 2, TILE_HEIGHT*8 + 2);
+    lcd_drawrect(XOFS - 1, YOFS - 1, TILE_WIDTH*8 + 2, TILE_HEIGHT*8 + 2);
 #elif LCD_WIDTH > TILE_WIDTH*8
-    rb->lcd_vline(XOFS - 1, 0, LCD_HEIGHT - 1);
-    rb->lcd_vline(XOFS + 8*TILE_WIDTH, 0, LCD_HEIGHT - 1);
+    lcd_vline(XOFS - 1, 0, LCD_HEIGHT - 1);
+    lcd_vline(XOFS + 8*TILE_WIDTH, 0, LCD_HEIGHT - 1);
 #elif LCD_HEIGHT > TILE_HEIGHT*8
-    rb->lcd_hline(0, LCD_WIDTH - 1, YOFS - 1);
-    rb->lcd_hline(0, LCD_WIDTH - 1, YOFS + TILE_HEIGHT*8);
+    lcd_hline(0, LCD_WIDTH - 1, YOFS - 1);
+    lcd_hline(0, LCD_WIDTH - 1, YOFS + TILE_HEIGHT*8);
 #endif
 
-    rb->lcd_update();
+    lcd_update();
 }
 
 static short oldx, oldy = 0;
@@ -182,19 +182,19 @@ void cb_talk(short x, short y)
         short c, r;
         short l, piece, p_color;
 
-        rb->talk_shutup();
+        talk_shutup();
         cr2xy(x, y, &c, &r);
         l = locn[r][c];
         piece = board[l];
         p_color = color[l];
         if (piece != no_piece) {
-            rb->talk_id (VOICE_WHITE + p_color, true);
+            talk_id (VOICE_WHITE + p_color, true);
             if (piece >= pawn && piece <= king) {
-                rb->talk_id (VOICE_PAWN + piece - 1, true);
+                talk_id (VOICE_PAWN + piece - 1, true);
             }
         }
-        rb->talk_id (VOICE_CHAR_A + c, true);
-        rb->talk_id (VOICE_ONE + r, true);
+        talk_id (VOICE_CHAR_A + c, true);
+        talk_id (VOICE_ONE + r, true);
         oldx = x;
         oldy = y;
     }
@@ -202,14 +202,14 @@ void cb_talk(short x, short y)
 
 /* ---- Switch mark on board ---- */
 static void cb_switch ( short x , short y ) {
-    if (rb->global_settings->talk_menu)
+    if (global_settings.talk_menu)
         cb_talk(x, y);
-    rb->lcd_set_drawmode ( DRMODE_COMPLEMENT );
-    rb->lcd_drawrect ( XOFS + x*TILE_WIDTH + 1 ,
+    lcd_set_drawmode ( DRMODE_COMPLEMENT );
+    lcd_drawrect ( XOFS + x*TILE_WIDTH + 1 ,
                        YOFS + ( 7 - y )*TILE_HEIGHT +1 ,
                        TILE_WIDTH-2 , TILE_HEIGHT-2 );
-    rb->lcd_update();
-    rb->lcd_set_drawmode ( DRMODE_SOLID );
+    lcd_update();
+    lcd_set_drawmode ( DRMODE_SOLID );
 }
 
 /* ---- callback for capturing interaction while thinking ---- */
@@ -217,7 +217,7 @@ static void cb_wt_callback ( void ) {
     int button = BUTTON_NONE;
 
     wt_command = COMMAND_NOP;
-    button = rb->button_get(false);
+    button = button_get(false);
     switch (button) {
         case SYS_POWEROFF:
         case SYS_REBOOT:
@@ -282,7 +282,7 @@ static void cb_levelup ( void ) {
         cb_setlevel ( 1 );
     else
         cb_setlevel ( Level+1 );
-    rb->splash ( HZ/2 , level_string[Level-1] );
+    splash ( HZ/2 , level_string[Level-1] );
 };
 
 #ifdef CHESSBOX_SAVE_FILE_DBG
@@ -295,95 +295,95 @@ static void cb_saveposition_dbg ( void )
     char buf[32]="\0";
     int ch_ct = 0;
 
-    rb->splash ( 0 , "Saving debug" );
-    fd = rb->open(CHESSBOX_SAVE_FILE_DBG, O_WRONLY|O_CREAT, 0666);
-    ch_ct = rb->snprintf(buf,31,"computer = %d, %d bytes\n",computer+1,
+    splash ( 0 , "Saving debug" );
+    fd = open(CHESSBOX_SAVE_FILE_DBG, O_WRONLY|O_CREAT, 0666);
+    ch_ct = snprintf(buf,31,"computer = %d, %d bytes\n",computer+1,
                                                         sizeof(computer));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"opponent = %d, %d bytes\n",opponent+1,
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"opponent = %d, %d bytes\n",opponent+1,
                                                         sizeof(opponent));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"Game50 = %d, %d bytes\n",Game50,
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"Game50 = %d, %d bytes\n",Game50,
                                                       sizeof(Game50));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"CastldWht = %d, %d bytes\n",castld[white],
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"CastldWht = %d, %d bytes\n",castld[white],
                                                       sizeof(castld[white]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"CastldBlk = %d, %d bytes\n",castld[black],
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"CastldBlk = %d, %d bytes\n",castld[black],
                                                       sizeof(castld[black]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"KngMovedWht = %d, %d bytes\n",kingmoved[white],
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"KngMovedWht = %d, %d bytes\n",kingmoved[white],
                                                       sizeof(kingmoved[white]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"KngMovedBlk = %d, %d bytes\n",kingmoved[black],
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"KngMovedBlk = %d, %d bytes\n",kingmoved[black],
                                                       sizeof(kingmoved[black]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"WithBook = %d, %d bytes\n",withbook,
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"WithBook = %d, %d bytes\n",withbook,
                                                       sizeof(withbook));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"Lvl = %ld, %d bytes\n",Level,
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"Lvl = %ld, %d bytes\n",Level,
                                                       sizeof(Level));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"TCflag = %d, %d bytes\n",TCflag,
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"TCflag = %d, %d bytes\n",TCflag,
                                                       sizeof(TCflag));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"OpTime = %d, %d bytes\n",OperatorTime,
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"OpTime = %d, %d bytes\n",OperatorTime,
                                                       sizeof(OperatorTime));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"TmCtlClkWht = %ld, %d bytes\n",
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"TmCtlClkWht = %ld, %d bytes\n",
                     TimeControl.clock[white], sizeof(TimeControl.clock[white]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"TmCtlClkBlk = %ld, %d bytes\n",
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"TmCtlClkBlk = %ld, %d bytes\n",
                     TimeControl.clock[black],  sizeof(TimeControl.clock[black]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"TmCtlMovesWht = %d, %d bytes\n",
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"TmCtlMovesWht = %d, %d bytes\n",
                    TimeControl.moves[white],  sizeof(TimeControl.moves[white]));
-    rb->write(fd, buf, ch_ct);
-    ch_ct = rb->snprintf(buf,31,"TmCtlMovesBlk = %d, %d bytes\n",
+    write(fd, buf, ch_ct);
+    ch_ct = snprintf(buf,31,"TmCtlMovesBlk = %d, %d bytes\n",
                    TimeControl.moves[black],  sizeof(TimeControl.moves[black]));
-    rb->write(fd, buf, ch_ct);
+    write(fd, buf, ch_ct);
     for (sq = 0; sq < 64; sq++) {
         if (color[sq] == neutral) c = 0; else c = color[sq]+1;
         temp = 256*board[sq] + c ;
-        ch_ct = rb->snprintf(buf,31,"sq %02d = %d, %d bytes\n",sq, temp,
+        ch_ct = snprintf(buf,31,"sq %02d = %d, %d bytes\n",sq, temp,
                                                       sizeof(temp));
-        rb->write(fd, buf, ch_ct);
+        write(fd, buf, ch_ct);
     }
     for (i = 0; i < ((GameCnt + 1) & 0xFF); i++) {
-        ch_ct = rb->snprintf(buf,31,"GameCt %d, %d bytes\n",i,
+        ch_ct = snprintf(buf,31,"GameCt %d, %d bytes\n",i,
                                                       sizeof(GameCnt));
-        rb->write(fd, buf, ch_ct);
+        write(fd, buf, ch_ct);
         if (GameList[i].color == neutral)
         {
             c = 0;
-            ch_ct = rb->snprintf(buf,31,"color = %d, %d bytes\n",c,
+            ch_ct = snprintf(buf,31,"color = %d, %d bytes\n",c,
                                                             sizeof(c));
-            rb->write(fd, buf, ch_ct);
+            write(fd, buf, ch_ct);
         }
         else
             c = GameList[i].color + 1;
-        ch_ct = rb->snprintf(buf,31,"gmove = %d, %d bytes\n",GameList[i].gmove,
+        ch_ct = snprintf(buf,31,"gmove = %d, %d bytes\n",GameList[i].gmove,
                                                       sizeof(GameList[i].gmove));
-        rb->write(fd, buf, ch_ct);
-        ch_ct = rb->snprintf(buf,31,"score = %d, %d bytes\n",GameList[i].score,
+        write(fd, buf, ch_ct);
+        ch_ct = snprintf(buf,31,"score = %d, %d bytes\n",GameList[i].score,
                                                       sizeof(GameList[i].score));
-        rb->write(fd, buf, ch_ct);
-        ch_ct = rb->snprintf(buf,31,"depth = %d, %d bytes\n",GameList[i].depth,
+        write(fd, buf, ch_ct);
+        ch_ct = snprintf(buf,31,"depth = %d, %d bytes\n",GameList[i].depth,
                                                       sizeof(GameList[i].depth));
-        rb->write(fd, buf, ch_ct);
-        ch_ct = rb->snprintf(buf,31,"nodes = %ld, %d bytes\n",GameList[i].nodes,
+        write(fd, buf, ch_ct);
+        ch_ct = snprintf(buf,31,"nodes = %ld, %d bytes\n",GameList[i].nodes,
                                                       sizeof(GameList[i].nodes));
-        rb->write(fd, buf, ch_ct);
-        ch_ct = rb->snprintf(buf,31,"time = %d, %d bytes\n",GameList[i].time,
+        write(fd, buf, ch_ct);
+        ch_ct = snprintf(buf,31,"time = %d, %d bytes\n",GameList[i].time,
                                                       sizeof(GameList[i].time));
-        rb->write(fd, buf, ch_ct);
-        ch_ct = rb->snprintf(buf,31,"piece = %d, %d bytes\n",GameList[i].piece,
+        write(fd, buf, ch_ct);
+        ch_ct = snprintf(buf,31,"piece = %d, %d bytes\n",GameList[i].piece,
                                                      sizeof(GameList[i].piece));
-        rb->write(fd, buf, ch_ct);
-        ch_ct = rb->snprintf(buf,31,"color = %d, %d bytes\n",c,sizeof(c));
-        rb->write(fd, buf, ch_ct);
+        write(fd, buf, ch_ct);
+        ch_ct = snprintf(buf,31,"color = %d, %d bytes\n",c,sizeof(c));
+        write(fd, buf, ch_ct);
     }
-    rb->close(fd);
+    close(fd);
 
 }
 #endif
@@ -400,60 +400,60 @@ static void cb_saveposition ( struct pgn_game_node* game ) {
     cb_saveposition_dbg();
 #endif
 
-    rb->splash ( 0 , ID2P(LANG_CHESSBOX_SAVING_POSITION) );
+    splash ( 0 , ID2P(LANG_CHESSBOX_SAVING_POSITION) );
 
-    fd = rb->open(SAVE_FILE, O_WRONLY|O_CREAT|O_TRUNC, 0666);
+    fd = open(SAVE_FILE, O_WRONLY|O_CREAT|O_TRUNC, 0666);
 
-    computer++; rb->write(fd, &(computer), sizeof(computer)); computer--;
-    opponent++; rb->write(fd, &(opponent), sizeof(opponent)); opponent--;
-    rb->write(fd, &(Game50), sizeof(Game50));
+    computer++; write(fd, &(computer), sizeof(computer)); computer--;
+    opponent++; write(fd, &(opponent), sizeof(opponent)); opponent--;
+    write(fd, &(Game50), sizeof(Game50));
 
-    rb->write(fd, &(castld[white]), sizeof(castld[white]));
-    rb->write(fd, &(castld[black]), sizeof(castld[black]));
-    rb->write(fd, &(kingmoved[white]), sizeof(kingmoved[white]));
-    rb->write(fd, &(kingmoved[black]), sizeof(kingmoved[black]));
+    write(fd, &(castld[white]), sizeof(castld[white]));
+    write(fd, &(castld[black]), sizeof(castld[black]));
+    write(fd, &(kingmoved[white]), sizeof(kingmoved[white]));
+    write(fd, &(kingmoved[black]), sizeof(kingmoved[black]));
 
-    rb->write(fd, &(withbook), sizeof(withbook));
-    rb->write(fd, &(Level), sizeof(Level));
-    rb->write(fd, &(TCflag), sizeof(TCflag));
-    rb->write(fd, &(OperatorTime), sizeof(OperatorTime));
+    write(fd, &(withbook), sizeof(withbook));
+    write(fd, &(Level), sizeof(Level));
+    write(fd, &(TCflag), sizeof(TCflag));
+    write(fd, &(OperatorTime), sizeof(OperatorTime));
 
-    rb->write(fd, &(TimeControl.clock[white]),
+    write(fd, &(TimeControl.clock[white]),
               sizeof(TimeControl.clock[white]) );
-    rb->write(fd, &(TimeControl.clock[black]),
+    write(fd, &(TimeControl.clock[black]),
               sizeof(TimeControl.clock[black]) );
-    rb->write(fd, &(TimeControl.moves[white]),
+    write(fd, &(TimeControl.moves[white]),
               sizeof(TimeControl.moves[white]) );
-    rb->write(fd, &(TimeControl.moves[black]),
+    write(fd, &(TimeControl.moves[black]),
               sizeof(TimeControl.moves[black]) );
     for (sq = 0; sq < 64; sq++) {
         if (color[sq] == neutral) c = 0; else c = color[sq]+1;
         temp = 256*board[sq] + c ;
-        rb->write(fd, &(temp), sizeof(temp));
+        write(fd, &(temp), sizeof(temp));
     }
     c = GameCnt;
-    rb->write(fd, &(c), sizeof(c));
+    write(fd, &(c), sizeof(c));
     for (i = 0; i < ((GameCnt + 1) & 0xFF); i++) {
         if (GameList[i].color == neutral)
             c = 0;
         else
             c = GameList[i].color + 1;
-        rb->write(fd, &(GameList[i].gmove), sizeof(GameList[i].gmove));
-        rb->write(fd, &(GameList[i].score), sizeof(GameList[i].score));
-        rb->write(fd, &(GameList[i].depth), sizeof(GameList[i].depth));
-        rb->write(fd, &(GameList[i].nodes), sizeof(GameList[i].nodes));
-        rb->write(fd, &(GameList[i].time), sizeof(GameList[i].time));
-        rb->write(fd, &(GameList[i].piece), sizeof(GameList[i].piece));
-        rb->write(fd, &(c), sizeof(c));
+        write(fd, &(GameList[i].gmove), sizeof(GameList[i].gmove));
+        write(fd, &(GameList[i].score), sizeof(GameList[i].score));
+        write(fd, &(GameList[i].depth), sizeof(GameList[i].depth));
+        write(fd, &(GameList[i].nodes), sizeof(GameList[i].nodes));
+        write(fd, &(GameList[i].time), sizeof(GameList[i].time));
+        write(fd, &(GameList[i].piece), sizeof(GameList[i].piece));
+        write(fd, &(c), sizeof(c));
     }
     for (ply=game->first_ply; ply!=NULL; ply=ply->next_node) {
         buf[0] = ply->column_from + 'a';
         buf[1] = ply->row_from + '1';
         buf[2] = ply->column_to + 'a';
         buf[3] = ply->row_to + '1';
-        rb->write(fd, buf, 4);
+        write(fd, buf, 4);
     }
-    rb->close(fd);
+    close(fd);
 }
 
 /* ---- Restore saved position and game history ---- */
@@ -465,55 +465,55 @@ static struct pgn_game_node* cb_restoreposition ( void ) {
     char buf[4];
     struct pgn_game_node* game = pgn_init_game();
 
-    if ( (fd = rb->open(SAVE_FILE, O_RDONLY)) >= 0 ) {
-        rb->splash ( 0 , ID2P(LANG_CHESSBOX_LOADING_POSITION) );
-        rb->read(fd, &(computer), sizeof(computer));
-        rb->read(fd, &(opponent), sizeof(opponent));
-        rb->read(fd, &(Game50), sizeof(Game50));
+    if ( (fd = open(SAVE_FILE, O_RDONLY)) >= 0 ) {
+        splash ( 0 , ID2P(LANG_CHESSBOX_LOADING_POSITION) );
+        read(fd, &(computer), sizeof(computer));
+        read(fd, &(opponent), sizeof(opponent));
+        read(fd, &(Game50), sizeof(Game50));
 
-        rb->read(fd, &(castld[white]), sizeof(castld[white]));
-        rb->read(fd, &(castld[black]), sizeof(castld[black]));
-        rb->read(fd, &(kingmoved[white]), sizeof(kingmoved[white]));
-        rb->read(fd, &(kingmoved[black]), sizeof(kingmoved[black]));
+        read(fd, &(castld[white]), sizeof(castld[white]));
+        read(fd, &(castld[black]), sizeof(castld[black]));
+        read(fd, &(kingmoved[white]), sizeof(kingmoved[white]));
+        read(fd, &(kingmoved[black]), sizeof(kingmoved[black]));
 
-        rb->read(fd, &(withbook), sizeof(withbook));
-        rb->read(fd, &(Level), sizeof(Level));
-        rb->read(fd, &(TCflag), sizeof(TCflag));
-        rb->read(fd, &(OperatorTime), sizeof(OperatorTime));
+        read(fd, &(withbook), sizeof(withbook));
+        read(fd, &(Level), sizeof(Level));
+        read(fd, &(TCflag), sizeof(TCflag));
+        read(fd, &(OperatorTime), sizeof(OperatorTime));
 
-        rb->read(fd, &(TimeControl.clock[white]),
+        read(fd, &(TimeControl.clock[white]),
                  sizeof(TimeControl.clock[white]));
-        rb->read(fd, &(TimeControl.clock[black]),
+        read(fd, &(TimeControl.clock[black]),
                  sizeof(TimeControl.clock[black]));
-        rb->read(fd, &(TimeControl.moves[white]),
+        read(fd, &(TimeControl.moves[white]),
                  sizeof(TimeControl.moves[white]));
-        rb->read(fd, &(TimeControl.moves[black]),
+        read(fd, &(TimeControl.moves[black]),
                  sizeof(TimeControl.moves[black]));
         for (sq = 0; sq < 64; sq++) {
-            rb->read(fd, &(m), sizeof(m));
+            read(fd, &(m), sizeof(m));
             board[sq] = (m >> 8); color[sq] = (m & 0xFF);
             if (color[sq] == 0)
                 color[sq] = neutral;
             else
                 --color[sq];
         }
-        rb->read(fd, &(n), sizeof(n));
+        read(fd, &(n), sizeof(n));
         n++;
         n &= 0xFF;
         for (GameCnt = 0; GameCnt < n; GameCnt++) {
-            rb->read(fd, &(GameList[GameCnt].gmove),
+            read(fd, &(GameList[GameCnt].gmove),
                      sizeof(GameList[GameCnt].gmove));
-            rb->read(fd, &(GameList[GameCnt].score),
+            read(fd, &(GameList[GameCnt].score),
                      sizeof(GameList[GameCnt].score));
-            rb->read(fd, &(GameList[GameCnt].depth),
+            read(fd, &(GameList[GameCnt].depth),
                      sizeof(GameList[GameCnt].depth));
-            rb->read(fd, &(GameList[GameCnt].nodes),
+            read(fd, &(GameList[GameCnt].nodes),
                      sizeof(GameList[GameCnt].nodes));
-            rb->read(fd, &(GameList[GameCnt].time),
+            read(fd, &(GameList[GameCnt].time),
                      sizeof(GameList[GameCnt].time));
-            rb->read(fd, &(GameList[GameCnt].piece),
+            read(fd, &(GameList[GameCnt].piece),
                      sizeof(GameList[GameCnt].piece));
-            rb->read(fd, &(GameList[GameCnt].color),
+            read(fd, &(GameList[GameCnt].color),
                      sizeof(GameList[GameCnt].color));
             if (GameList[GameCnt].color == 0)
                 GameList[GameCnt].color = neutral;
@@ -525,9 +525,9 @@ static struct pgn_game_node* cb_restoreposition ( void ) {
             TCflag = true;
         computer--; opponent--;
         n = 0;
-        while (rb->read(fd, buf, 4) > 0)
+        while (read(fd, buf, 4) > 0)
             pgn_append_ply(game, ((n++) & 1) ? black : white, buf, false);
-        rb->close(fd);
+        close(fd);
     }
     cb_setlevel(Level);
     InitializeStats();
@@ -548,7 +548,7 @@ static int cb_menu_viewer(void)
                         ID2P(LANG_RETURN),
                         ID2P(LANG_MENU_QUIT));
 
-    switch(rb->do_menu(&menu, &selection, NULL, false))
+    switch(do_menu(&menu, &selection, NULL, false))
     {
         case 0:
             return COMMAND_RESTART;
@@ -569,7 +569,7 @@ static struct cb_command cb_get_viewer_command (void) {
 
     /* main loop */
     while ( true ) {
-        button = rb->button_get(true);
+        button = button_get(true);
         switch (button) {
             case SYS_POWEROFF:
             case SYS_REBOOT:
@@ -609,7 +609,7 @@ static bool cb_start_viewer(const char* filename){
 
     first_game = pgn_list_games(filename);
     if (first_game == NULL){
-        rb->splash ( HZ*2 , ID2P(LANG_CHESSBOX_NO_GAMES) );
+        splash ( HZ*2 , ID2P(LANG_CHESSBOX_NO_GAMES) );
         return exit_app;
     }
 
@@ -639,7 +639,7 @@ static bool cb_start_viewer(const char* filename){
                         if (curr_ply->prev_node != NULL){
                             curr_ply = curr_ply->prev_node;
                         } else {
-                            rb->splash ( HZ*2 , ID2P(LANG_CHESSBOX_GAME_BEGINNING) );
+                            splash ( HZ*2 , ID2P(LANG_CHESSBOX_GAME_BEGINNING) );
                             break;
                         }
                         board[locn[curr_ply->row_from][curr_ply->column_from]]
@@ -685,37 +685,37 @@ static bool cb_start_viewer(const char* filename){
                     case COMMAND_NEXT:
                         /* apply the current move */
                         if (curr_ply->player == neutral){
-                            rb->splash ( HZ*2 , ID2P(LANG_CHESSBOX_GAME_END) );
+                            splash ( HZ*2 , ID2P(LANG_CHESSBOX_GAME_END) );
                             break;
                         }
-                        if (rb->global_settings->talk_menu) {
-                            rb->talk_id (VOICE_WHITE + curr_ply->player, false);
+                        if (global_settings.talk_menu) {
+                            talk_id (VOICE_WHITE + curr_ply->player, false);
                             if (curr_ply->castle){
-                                rb->talk_id (VOICE_CHESSBOX_CASTLE, true);
+                                talk_id (VOICE_CHESSBOX_CASTLE, true);
                                 if (curr_ply->column_to == 6){
-                                    rb->talk_id (VOICE_CHESSBOX_KINGSIDE, true);
+                                    talk_id (VOICE_CHESSBOX_KINGSIDE, true);
                                 } else {
-                                    rb->talk_id (VOICE_CHESSBOX_QUEENSIDE, true);
+                                    talk_id (VOICE_CHESSBOX_QUEENSIDE, true);
                                 }
                             } else {
-                                rb->talk_id (VOICE_PAWN +
+                                talk_id (VOICE_PAWN +
                                              board[locn[curr_ply->row_from]
                                                    [curr_ply->column_from]]
                                              - 1, true);
-                                rb->talk_id (VOICE_CHAR_A + curr_ply->column_from,
+                                talk_id (VOICE_CHAR_A + curr_ply->column_from,
                                              true);
-                                rb->talk_id (VOICE_ONE + curr_ply->row_from, true);
+                                talk_id (VOICE_ONE + curr_ply->row_from, true);
                                 if (board[locn[curr_ply->row_to]
                                           [curr_ply->column_to]] != no_piece) {
-                                    rb->talk_id (VOICE_CHESSBOX_CAPTURES, true);
-                                    rb->talk_id (VOICE_PAWN +
+                                    talk_id (VOICE_CHESSBOX_CAPTURES, true);
+                                    talk_id (VOICE_PAWN +
                                                  board[locn[curr_ply->row_to]
                                                        [curr_ply->column_to]]
                                                  - 1, true);
                                 }
-                                rb->talk_id (VOICE_CHAR_A + curr_ply->column_to,
+                                talk_id (VOICE_CHAR_A + curr_ply->column_to,
                                              true);
-                                rb->talk_id (VOICE_ONE + curr_ply->row_to, true);
+                                talk_id (VOICE_ONE + curr_ply->row_to, true);
                             }
                         }
                         board[locn[curr_ply->row_to][curr_ply->column_to]]
@@ -744,8 +744,8 @@ static bool cb_start_viewer(const char* filename){
                             color[locn[curr_ply->row_from][curr_ply->column_to]] = neutral;
                         }
                         if (curr_ply->promotion){
-                            if (rb->global_settings->talk_menu)
-                                rb->talk_id (VOICE_PAWN +
+                            if (global_settings.talk_menu)
+                                talk_id (VOICE_PAWN +
                                              curr_ply->promotion_piece - 1,
                                              true);
                             board[locn[curr_ply->row_to][curr_ply->column_to]]
@@ -775,7 +775,7 @@ static bool cb_start_viewer(const char* filename){
                 }
             } while (!exit_game && !exit_viewer);
         } else {
-            rb->splash ( HZ*2 , ID2P(LANG_CHESSBOX_PGN_PARSE_ERROR));
+            splash ( HZ*2 , ID2P(LANG_CHESSBOX_PGN_PARSE_ERROR));
         }
     } while (!exit_viewer);
     return exit_app;
@@ -797,7 +797,7 @@ static int cb_menu(void)
 #endif
                         ID2P(LANG_MENU_QUIT));
 
-    switch(rb->do_menu(&menu, &selection, NULL, false))
+    switch(do_menu(&menu, &selection, NULL, false))
     {
         case 0:
             return COMMAND_RESTART;
@@ -833,7 +833,7 @@ static struct cb_command cb_getcommand (void) {
     cb_switch ( x , y );
     /* main loop */
     while ( true ) {
-        button = rb->button_get(true);
+        button = button_get(true);
         switch (button) {
             case SYS_POWEROFF:
             case SYS_REBOOT:
@@ -878,9 +878,9 @@ static struct cb_command cb_getcommand (void) {
                 }
                 if ( marked && ( marked_x == x ) && ( marked_y == y ) ) {
                     from_marked = true ;
-                    if (rb->global_settings->talk_menu) {
+                    if (global_settings.talk_menu) {
                         cb_talk(x, y);
-                        rb->talk_id(VOICE_MARKED, true);
+                        talk_id(VOICE_MARKED, true);
                     }
                 } else {
                     from_marked = false ;
@@ -900,9 +900,9 @@ static struct cb_command cb_getcommand (void) {
                 }
                 if ( marked && ( marked_x == x ) && ( marked_y == y ) ) {
                     from_marked = true ;
-                    if (rb->global_settings->talk_menu) {
+                    if (global_settings.talk_menu) {
                         cb_talk(x, y);
-                        rb->talk_id(VOICE_MARKED, true);
+                        talk_id(VOICE_MARKED, true);
                     }
                 } else {
                     from_marked = false ;
@@ -922,9 +922,9 @@ static struct cb_command cb_getcommand (void) {
                 }
                 if ( marked && ( marked_x == x ) && ( marked_y == y ) ) {
                     from_marked = true ;
-                    if (rb->global_settings->talk_menu) {
+                    if (global_settings.talk_menu) {
                         cb_talk(x, y);
-                        rb->talk_id(VOICE_MARKED, true);
+                        talk_id(VOICE_MARKED, true);
                     }
                 } else {
                     from_marked = false ;
@@ -944,9 +944,9 @@ static struct cb_command cb_getcommand (void) {
                 }
                 if ( marked && ( marked_x == x ) && ( marked_y == y ) ) {
                     from_marked = true ;
-                    if (rb->global_settings->talk_menu) {
+                    if (global_settings.talk_menu) {
                         cb_talk(x, y);
-                        rb->talk_id(VOICE_MARKED, true);
+                        talk_id(VOICE_MARKED, true);
                     }
                 } else {
                     from_marked = false ;
@@ -966,15 +966,15 @@ static struct cb_command cb_getcommand (void) {
                         from_marked = true ;
                         marked_x = x;
                         marked_y = y;
-                        if (rb->global_settings->talk_menu)
-                            rb->talk_id(VOICE_MARKED, false);
+                        if (global_settings.talk_menu)
+                            talk_id(VOICE_MARKED, false);
                     }
                 } else {
                     if ( ( marked_x == x ) && ( marked_y == y ) ) {
                         marked = false;
                         from_marked = false;
-                        if (rb->global_settings->talk_menu)
-                            rb->talk_id(VOICE_UNMARKED, false);
+                        if (global_settings.talk_menu)
+                            talk_id(VOICE_UNMARKED, false);
                     } else {
                         xy2cr ( marked_x , marked_y , &c , &r );
                         result.mv_s[0] = 'a' + c;
@@ -1000,16 +1000,16 @@ static struct cb_command cb_getcommand (void) {
 /* Talk a move */
 static void talk_move(char *move_buffer)
 {
-    if (rb->global_settings->talk_menu) {
-        rb->talk_id (VOICE_PAWN +
+    if (global_settings.talk_menu) {
+        talk_id (VOICE_PAWN +
                      board[locn[move_buffer[3]-'1'][move_buffer[2]-'a']] - 1,
                      false);
-        rb->talk_id(VOICE_CHAR_A + move_buffer[0] - 'a', true);
-        rb->talk_id(VOICE_ONE + move_buffer[1] - '1', true);
-        rb->talk_id(VOICE_CHAR_A + move_buffer[2] - 'a', true);
-        rb->talk_id(VOICE_ONE + move_buffer[3] - '1', true);
+        talk_id(VOICE_CHAR_A + move_buffer[0] - 'a', true);
+        talk_id(VOICE_ONE + move_buffer[1] - '1', true);
+        talk_id(VOICE_CHAR_A + move_buffer[2] - 'a', true);
+        talk_id(VOICE_ONE + move_buffer[3] - '1', true);
         if (move_buffer[4] == '+' && !mate) {
-            rb->talk_id(VOICE_CHESSBOX_CHECK, true);
+            talk_id(VOICE_CHESSBOX_CHECK, true);
         }
     }
 }
@@ -1037,9 +1037,9 @@ static void cb_play_game(void) {
 
     while (!exit) {
         if ( mate ) {
-            rb->talk_force_enqueue_next();
-            rb->splash ( HZ*3 , ID2P(LANG_CHESSBOX_CHECKMATE) );
-            rb->button_get(true);
+            talk_force_enqueue_next();
+            splash ( HZ*3 , ID2P(LANG_CHESSBOX_CHECKMATE) );
+            button_get(true);
             pgn_store_game(game);
             GNUChess_Initialize();
             game = pgn_init_game();
@@ -1049,7 +1049,7 @@ static void cb_play_game(void) {
         switch (command.type) {
             case COMMAND_MOVE:
                 if ( ! VerifyMove (opponent, command.mv_s , 0 , &command.mv, move_buffer ) ) {
-                    rb->splash ( HZ/2 , ID2P(LANG_CHESSBOX_ILLEGAL_MOVE) );
+                    splash ( HZ/2 , ID2P(LANG_CHESSBOX_ILLEGAL_MOVE) );
                     cb_drawboard();
                 } else {
                     cb_drawboard();
@@ -1058,13 +1058,13 @@ static void cb_play_game(void) {
                     pgn_append_ply(game, opponent, move_buffer, mate);
 
                     talk_move(move_buffer);
-                    rb->splash ( 0 , ID2P(LANG_CHESSBOX_THINKING) );
+                    splash ( 0 , ID2P(LANG_CHESSBOX_THINKING) );
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-                    rb->cpu_boost ( true );
+                    cpu_boost ( true );
 #endif
                     SelectMove ( computer , 0 , cb_wt_callback, move_buffer);
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-                    rb->cpu_boost ( false );
+                    cpu_boost ( false );
 #endif
                     /* Add the ply to the PGN history (in algebraic notation) and check
                      * for the result of the game which is only calculated in SelectMove
@@ -1107,14 +1107,14 @@ static void cb_play_game(void) {
                 cb_drawboard();
                 break;
             case COMMAND_VIEW:
-                if (rb->file_exists(pgn_file)) {
+                if (file_exists(pgn_file)) {
                     cb_saveposition(game);
                     if (cb_start_viewer(pgn_file))
                         return;
                     GNUChess_Initialize();
                     game = cb_restoreposition();
                 }else{
-                    rb->splash ( HZ*2 , ID2P(LANG_CHESSBOX_NO_GAMES) );
+                    splash ( HZ*2 , ID2P(LANG_CHESSBOX_NO_GAMES) );
                 }
                 cb_drawboard();
                 break;
@@ -1126,14 +1126,14 @@ static void cb_play_game(void) {
                     opponent = white;
                     computer = black;
                 }
-                rb->splash ( 0 , ID2P(LANG_CHESSBOX_THINKING) );
+                splash ( 0 , ID2P(LANG_CHESSBOX_THINKING) );
                 ElapsedTime(1);
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-                rb->cpu_boost ( true );
+                cpu_boost ( true );
 #endif
                 SelectMove ( computer , 0 , cb_wt_callback , move_buffer );
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-                rb->cpu_boost ( false );
+                cpu_boost ( false );
 #endif
 
                 /* Add the ply to the PGN history (in algebraic notation) and check
@@ -1169,12 +1169,12 @@ static void cb_play_game(void) {
 /*****************************************************************************
 * plugin entry point.
 ******************************************************************************/
-enum plugin_status plugin_start(const void* parameter) {
+enum plugin_status chessbox_plugin_start(const void* parameter) {
 
     /* plugin init */
 
 #if LCD_DEPTH > 1
-    rb->lcd_set_backdrop(NULL);
+    lcd_set_backdrop(NULL);
 #endif
     cb_sysevent = 0;
 
@@ -1189,10 +1189,10 @@ enum plugin_status plugin_start(const void* parameter) {
         cb_play_game();
     }
 
-    rb->lcd_setfont(FONT_UI);
+    lcd_setfont(FONT_UI);
 
     if (cb_sysevent)
-        rb->default_event_handler(cb_sysevent);
+        default_event_handler(cb_sysevent);
 
     return PLUGIN_OK;
 }

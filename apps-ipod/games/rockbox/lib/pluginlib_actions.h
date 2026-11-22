@@ -23,7 +23,7 @@
 #define __PLUGINLIB_ACTIONS_H__
 
 #include "config.h"
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "action.h"
 
 /* PLA stands for Plugin Lib Action :P */

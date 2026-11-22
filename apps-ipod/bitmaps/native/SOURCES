@@ -20,4 +20,27 @@ podcraftbox.bmp
 /* Wikipedia's cover in the Games menu */
 wikipediabox.bmp
 
+/* The Rockbox games' own bitmaps, the sizes upstream picks for 320x240 */
+_2048_tiles.48x48x24.bmp
+_2048_background.224x224x24.bmp
+brickmania_gameover.112x54x16.bmp
+brickmania_ball.5x5x16.bmp
+brickmania_bricks.320x240x16.bmp
+brickmania_pads.320x240x16.bmp
+brickmania_short_pads.320x240x16.bmp
+brickmania_long_pads.320x240x16.bmp
+brickmania_break.320x240x16.bmp
+brickmania_powerups.320x240x16.bmp
+chessbox_pieces.240x240x16.bmp
+jewels.320x240x16.bmp
+minesweeper_tiles.16x16x24.bmp
+rockblox_background.320x240x16.bmp
+card_back.37x49x16.bmp
+card_deck.481x196x16.bmp
+solitaire_suitsi.37x196x16.bmp
+sudoku_start.320x240x16.bmp
+sudoku_normal.320x240x16.bmp
+sudoku_inverse.320x240x16.bmp
+superdom_boarditems.320x240x16.bmp
+
 #endif /* BOOTLOADER */

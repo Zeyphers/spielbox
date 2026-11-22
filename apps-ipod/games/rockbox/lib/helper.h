@@ -20,7 +20,7 @@
 #ifndef _LIB_HELPER_H_
 #define _LIB_HELPER_H_
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 
 #ifndef MAX_BRIGHTNESS_SETTING
 #define MAX_BRIGHTNESS_SETTING 0

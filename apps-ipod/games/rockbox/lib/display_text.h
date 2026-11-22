@@ -21,7 +21,7 @@
 #ifndef _DISPLAY_TEXT_H
 #define _DISPLAY_TEXT_H
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 
 /*
  * basic usage:

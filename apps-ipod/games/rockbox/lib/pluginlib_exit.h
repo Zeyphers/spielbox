@@ -32,9 +32,12 @@
  * implementation a prefix */
 #define atexit rb_atexit
 extern int rb_atexit(void (*func)(void));
-extern void exit(int status) NORETURN_ATTR;
+/* exit() leaves the game, not the firmware: see rbport.c */
+#define exit rbport_exit
+#define _exit rbport__exit
+extern void rbport_exit(int status) NORETURN_ATTR;
 /* these don't call the exit handlers */
-extern void _exit(int status) NORETURN_ATTR;
+extern void rbport__exit(int status) NORETURN_ATTR;
 /* C99 version */
 #define _Exit _exit
 

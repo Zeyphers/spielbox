@@ -18,7 +18,7 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "display_text.h"
 
 #define MARGIN 5
@@ -27,8 +27,8 @@ static bool wait_key_press(void)
 {
     int button;
     do {
-        button = rb->button_get(true);
-        if ( rb->default_event_handler( button ) == SYS_USB_CONNECTED )
+        button = button_get(true);
+        if ( default_event_handler( button ) == SYS_USB_CONNECTED )
             return true;
     } while(IS_SYSEVENT(button) || ( button == BUTTON_NONE )
             || ( button & (BUTTON_REL|BUTTON_REPEAT) ) );
@@ -52,21 +52,21 @@ bool display_text(unsigned short words, char** text, struct style_text* style,
         vp_width = vp_text->width;
         vp_height = vp_text->height;
     }
-    struct viewport *last_vp = rb->screens[SCREEN_MAIN]->set_viewport(vp_text);
-    prev_drawmode = rb->lcd_get_drawmode();
-    rb->lcd_set_drawmode(DRMODE_SOLID);
+    struct viewport *last_vp = (&screens[SCREEN_MAIN])->set_viewport(vp_text);
+    prev_drawmode = lcd_get_drawmode();
+    lcd_set_drawmode(DRMODE_SOLID);
 #ifdef HAVE_LCD_COLOR
-    standard_fgcolor = rb->lcd_get_foreground();
+    standard_fgcolor = lcd_get_foreground();
 #endif
-    rb->screens[SCREEN_MAIN]->clear_viewport();
+    (&screens[SCREEN_MAIN])->clear_viewport();
     x = MARGIN;
     y = MARGIN;
-    rb->button_clear_queue();
-    rb->lcd_getstringsize(" ", &space_w, &height);
+    button_clear_queue();
+    lcd_getstringsize(" ", &space_w, &height);
     for (i = 0; i < words; i++) {
-        rb->lcd_getstringsize(text[i], &width, NULL);
+        lcd_getstringsize(text[i], &width, NULL);
         /* skip to next line if the word is an empty string */
-        if (rb->strcmp(text[i], "")==0) {
+        if (strcmp(text[i], "")==0) {
             x = MARGIN;
             y = y + height;
             continue;
@@ -78,17 +78,17 @@ bool display_text(unsigned short words, char** text, struct style_text* style,
         /* display the remaining text by button click or exit */
         if (y + height > vp_height - MARGIN) {
             y = MARGIN;
-            rb->screens[SCREEN_MAIN]->update_viewport();
+            (&screens[SCREEN_MAIN])->update_viewport();
             if (wait_key_press())
             {
                 ret = true;
                 goto cleanup;
             }
-            rb->screens[SCREEN_MAIN]->clear_viewport();
+            (&screens[SCREEN_MAIN])->clear_viewport();
         }
         /* no text formatting available */
         if (style==NULL || style[style_index].index != i) {
-            rb->lcd_putsxy(x, y, text[i]);
+            lcd_putsxy(x, y, text[i]);
         } else {
             /* set align */
             if (style[style_index].flags&TEXT_CENTER) {
@@ -98,40 +98,40 @@ bool display_text(unsigned short words, char** text, struct style_text* style,
 #ifdef HAVE_LCD_COLOR
             switch (style[style_index].flags&TEXT_COLOR_MASK) {
                 case C_RED:
-                    rb->lcd_set_foreground(LCD_RGBPACK(255,0,0));
+                    lcd_set_foreground(LCD_RGBPACK(255,0,0));
                     break;
                 case C_YELLOW:
-                    rb->lcd_set_foreground(LCD_RGBPACK(255,255,0));
+                    lcd_set_foreground(LCD_RGBPACK(255,255,0));
                     break;
                 case C_GREEN:
-                    rb->lcd_set_foreground(LCD_RGBPACK(0,192,0));
+                    lcd_set_foreground(LCD_RGBPACK(0,192,0));
                     break;
                 case C_BLUE:
-                    rb->lcd_set_foreground(LCD_RGBPACK(0,0,255));
+                    lcd_set_foreground(LCD_RGBPACK(0,0,255));
                     break;
                 case C_ORANGE:
-                    rb->lcd_set_foreground(LCD_RGBPACK(255,192,0));
+                    lcd_set_foreground(LCD_RGBPACK(255,192,0));
                     break;
                 case STANDARD:
                 default:
-                    rb->lcd_set_foreground(standard_fgcolor);
+                    lcd_set_foreground(standard_fgcolor);
                     break;
             }
 #endif
-            rb->lcd_putsxy(x, y, text[i]);
+            lcd_putsxy(x, y, text[i]);
             /* underline the word */
             if (style[style_index].flags&TEXT_UNDERLINE) {
-                rb->lcd_hline(x, x+width, y+height-1);
+                lcd_hline(x, x+width, y+height-1);
             }
 #ifdef HAVE_LCD_COLOR
-            rb->lcd_set_foreground(standard_fgcolor);
+            lcd_set_foreground(standard_fgcolor);
 #endif
             style_index++;
         }
         x += width + space_w;
     }
-    rb->screens[SCREEN_MAIN]->update_viewport();
-    rb->lcd_set_drawmode(prev_drawmode);
+    (&screens[SCREEN_MAIN])->update_viewport();
+    lcd_set_drawmode(prev_drawmode);
     if (wait_key)
     {
         if (wait_key_press())
@@ -139,6 +139,6 @@ bool display_text(unsigned short words, char** text, struct style_text* style,
     }
 
 cleanup:
-    rb->screens[SCREEN_MAIN]->set_viewport(last_vp);
+    (&screens[SCREEN_MAIN])->set_viewport(last_vp);
     return ret;
 }

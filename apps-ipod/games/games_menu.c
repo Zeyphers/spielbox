@@ -47,6 +47,7 @@
 #include "games/craft/craft.h"
 #include "games/doom/doom_podbox.h"
 #include "games/undertale/undertale.h"
+#include "games/rockbox/rockbox_games.h"
 #include "bitmaps/podcraftbox.h"
 #include "bitmaps/wikipediabox.h"
 
@@ -155,6 +156,16 @@ static const struct native_game native_games[] = {
     { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw, NULL },
     { "Undertale", "undertale", NULL, 0, 0, undertale_screen,
       undertale_cover_draw, opts_undertale },
+    { "Rockblox", "rockblox", NULL, 0, 0, rockblox_screen, NULL, NULL },
+    { "Brickmania", "brickmania", NULL, 0, 0, brickmania_screen, NULL, NULL },
+    { "Jewels", "jewels", NULL, 0, 0, jewels_screen, NULL, NULL },
+    { "Solitaire", "solitaire", NULL, 0, 0, solitaire_screen, NULL, NULL },
+    { "Sudoku", "sudoku", NULL, 0, 0, sudoku_screen, NULL, NULL },
+    { "Minesweeper", "minesweeper", NULL, 0, 0, minesweeper_screen, NULL, NULL },
+    { "2048", "2048", NULL, 0, 0, game2048_screen, NULL, NULL },
+    { "Chessbox", "chessbox", NULL, 0, 0, chessbox_screen, NULL, NULL },
+    { "Space Rocks", "spacerocks", NULL, 0, 0, spacerocks_screen, NULL, NULL },
+    { "SuperDom", "superdom", NULL, 0, 0, superdom_screen, NULL, NULL },
 };
 
 struct game

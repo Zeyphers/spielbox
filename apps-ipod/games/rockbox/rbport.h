@@ -1,0 +1,83 @@
+/* What a Rockbox plugin game expects of plugin.h, for one linked into the
+ * core. The games' rb->foo calls are plain calls to the core's foo, and
+ * plugin_start is renamed per game and run by rbport_run(). */
+#ifndef RBPORT_H
+#define RBPORT_H
+
+#include <stdbool.h>
+#include <inttypes.h>
+#include <sys/types.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include "string-extra.h"
+#include "gcc_extensions.h"
+#include "config.h"
+#include "system.h"
+#include "file.h"
+#include "dir.h"
+#include "general.h"
+#include "kernel.h"
+#include "thread.h"
+#include "button.h"
+#include "usb.h"
+#include "font.h"
+#include "lcd.h"
+#include "backlight.h"
+#include "sound.h"
+#include "audio.h"
+#include "pcm_mixer.h"
+#include "rbpaths.h"
+#include "core_alloc.h"
+#include "timefuncs.h"
+#include "rbunicode.h"
+#include "lang.h"
+#include "root_menu.h"
+#include "input/action.h"
+#include "speech/talk.h"
+#include "api/misc.h"
+#include "api/screens.h"
+#include "settings/settings.h"
+#include "draw/screen_access.h"
+#include "draw/viewport.h"
+#include "draw/scrollbar.h"
+#include "draw/bmp.h"
+#include "widgets/menu.h"
+#include "widgets/list.h"
+#include "widgets/splash.h"
+#include "widgets/yesno.h"
+#include "widgets/keyboard.h"
+#include "widgets/option_select.h"
+#include "system/activity.h"
+#include "system/shutdown.h"
+#include "playlist/playlist.h"
+#include "screens/browse/browser.h"
+
+#define DEBUGF(...) do { } while (0)
+#define LDEBUGF(...) do { } while (0)
+#define LOGF(...) do { } while (0)
+
+#define INTERNAL_PLUGIN_RETVAL_START 0x100
+enum plugin_status {
+    PLUGIN_OK = 0,
+    PLUGIN_USB_CONNECTED = INTERNAL_PLUGIN_RETVAL_START,
+    PLUGIN_POWEROFF,
+    PLUGIN_GOTO_WPS,
+    PLUGIN_GOTO_PLUGIN,
+    PLUGIN_GOTO_ROOT,
+    PLUGIN_ERROR = -1,
+};
+#define PLUGIN_OTHER PLUGIN_OK
+
+/* The game's buffer: one core_alloc() per launch, freed by rbport_run(). */
+void *plugin_get_buffer(size_t *buffer_size);
+/* The path upstream's game had, which names its .cfg and .score files. */
+const char *plugin_get_current_filename(void);
+
+/* Run a game's plugin_start, by name (rockblox -> "rockblox"), with the
+ * theme off and the screen its own. Returns a GO_TO_* for the menu. */
+int rbport_run(enum plugin_status (*start)(const void *), const char *name);
+
+#endif

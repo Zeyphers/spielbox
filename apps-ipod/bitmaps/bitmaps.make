@@ -41,7 +41,28 @@ BMPHFILES = $(BMPINCDIR)/default_icons.h \
 	$(BMPINCDIR)/podbox_folder_leaf_on.h \
 	$(BMPINCDIR)/podboxnoart.h \
 	$(BMPINCDIR)/podcraftbox.h \
-	$(BMPINCDIR)/wikipediabox.h
+	$(BMPINCDIR)/wikipediabox.h \
+	$(BMPINCDIR)/_2048_background.h \
+	$(BMPINCDIR)/_2048_tiles.h \
+	$(BMPINCDIR)/brickmania_ball.h \
+	$(BMPINCDIR)/brickmania_break.h \
+	$(BMPINCDIR)/brickmania_bricks.h \
+	$(BMPINCDIR)/brickmania_gameover.h \
+	$(BMPINCDIR)/brickmania_long_pads.h \
+	$(BMPINCDIR)/brickmania_pads.h \
+	$(BMPINCDIR)/brickmania_powerups.h \
+	$(BMPINCDIR)/brickmania_short_pads.h \
+	$(BMPINCDIR)/card_back.h \
+	$(BMPINCDIR)/card_deck.h \
+	$(BMPINCDIR)/chessbox_pieces.h \
+	$(BMPINCDIR)/jewels.h \
+	$(BMPINCDIR)/minesweeper_tiles.h \
+	$(BMPINCDIR)/rockblox_background.h \
+	$(BMPINCDIR)/solitaire_suitsi.h \
+	$(BMPINCDIR)/sudoku_inverse.h \
+	$(BMPINCDIR)/sudoku_normal.h \
+	$(BMPINCDIR)/sudoku_start.h \
+	$(BMPINCDIR)/superdom_boarditems.h
 
 $(BMPHFILES): $(BMPOBJ)
 

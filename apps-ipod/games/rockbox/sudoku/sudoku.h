@@ -21,7 +21,7 @@
 #ifndef _SUDOKU_H
 #define _SUDOKU_H
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 
 #define GAME_FILE         PLUGIN_GAMES_DIR "/sudoku.ss"
 

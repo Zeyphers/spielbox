@@ -30,18 +30,18 @@
 
 /* includes */
 
-#include <plugin.h>
+#include "games/rockbox/rbport.h"
 
-#include "lib/display_text.h"
+#include "games/rockbox/lib/display_text.h"
 
-#include "lib/helper.h"
-#include "lib/highscore.h"
-#include "lib/playback_control.h"
-#include "lib/pluginlib_actions.h"
-#include "lib/pluginlib_exit.h"
+#include "games/rockbox/lib/helper.h"
+#include "games/rockbox/lib/highscore.h"
+#include "games/rockbox/lib/playback_control.h"
+#include "games/rockbox/lib/pluginlib_actions.h"
+#include "games/rockbox/lib/pluginlib_exit.h"
 
-#include "pluginbitmaps/_2048_background.h"
-#include "pluginbitmaps/_2048_tiles.h"
+#include "bitmaps/_2048_background.h"
+#include "bitmaps/_2048_tiles.h"
 
 /* some constants */
 
@@ -150,7 +150,7 @@ static struct highscore highscores[NUM_SCORES];
 
 static inline int rand_range(int min, int max)
 {
-    return rb->rand() % (max-min + 1) + min;
+    return rand() % (max-min + 1) + min;
 }
 
 /* prepares for exit */
@@ -163,7 +163,7 @@ static void cleanup(void)
 static inline int rand_2_or_4(void)
 {
     /* 1 in 10 chance of a four */
-    if(rb->rand() % 10 == 0)
+    if(rand() % 10 == 0)
         return 4;
     else
         return 2;
@@ -174,11 +174,11 @@ static bool do_help(void)
 {
 
 #ifdef HAVE_LCD_COLOR
-    rb->lcd_set_foreground(LCD_WHITE);
-    rb->lcd_set_background(LCD_BLACK);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_background(LCD_BLACK);
 #endif
 
-    rb->lcd_setfont(FONT_UI);
+    lcd_setfont(FONT_UI);
 
     static char* help_text[]= {"2048", "", "Aim",
                                "", "Join", "the", "numbers", "to", "get", "to", "the", "2048", "tile!", "", "",
@@ -330,14 +330,14 @@ static inline int ilog2(int n)
 static void draw(void)
 {
 #ifdef HAVE_LCD_COLOR
-    rb->lcd_set_background(BACKGROUND);
+    lcd_set_background(BACKGROUND);
 #endif
 
-    rb->lcd_clear_display();
+    lcd_clear_display();
 
     /* draw the background */
 
-    rb->lcd_bitmap(_2048_background,
+    lcd_bitmap(_2048_background,
                    BACKGROUND_X, BACKGROUND_Y,
                    BMPWIDTH__2048_background, BMPWIDTH__2048_background);
 
@@ -351,7 +351,7 @@ static void draw(void)
     {
         for(int x = 0; x < GRID_SIZE; ++x)
         {
-            rb->lcd_bitmap_part(_2048_tiles,                                                                                        /* source */
+            lcd_bitmap_part(_2048_tiles,                                                                                        /* source */
                                 BMPWIDTH__2048_tiles - BMPHEIGHT__2048_tiles * ilog2(ctx->grid[x][y]), 0,                           /* source upper left corner */
                                 STRIDE(SCREEN_MAIN, BMPWIDTH__2048_tiles, BMPHEIGHT__2048_tiles),                                   /* stride */
                                 (BMPHEIGHT__2048_tiles + MIN_SPACE) * x + BASE_X, (BMPHEIGHT__2048_tiles + MIN_SPACE) * y + BASE_Y, /* dest upper-left corner */
@@ -363,21 +363,21 @@ static void draw(void)
     char buf[32];
 
 #ifdef HAVE_LCD_COLOR
-    rb->lcd_set_foreground(TEXT_COLOR);
+    lcd_set_foreground(TEXT_COLOR);
 #endif
 
-    rb->snprintf(buf, sizeof(buf), "%d", WINNING_TILE);
+    snprintf(buf, sizeof(buf), "%d", WINNING_TILE);
 
     /* check if the title will overlap the grid */
     int w, h;
-    rb->lcd_setfont(FONT_UI);
-    rb->font_getstringsize(buf, &w, &h, FONT_UI);
+    lcd_setfont(FONT_UI);
+    font_getstringsize(buf, &w, &h, FONT_UI);
     bool draw_title = true;
     if(w + TITLE_X >= BACKGROUND_X && h + TITLE_Y >= BACKGROUND_Y)
     {
         /* if it goes into the grid, use the system font, which should be smaller */
-        rb->lcd_setfont(FONT_SYSFIXED);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
         if(w + TITLE_X >= BACKGROUND_X && h + TITLE_Y >= BACKGROUND_Y)
         {
             /* title can't fit, don't draw it */
@@ -387,57 +387,57 @@ static void draw(void)
     }
 
     if(draw_title)
-        rb->lcd_putsxy(TITLE_X, TITLE_Y, buf);
+        lcd_putsxy(TITLE_X, TITLE_Y, buf);
 
     int score_y = TITLE_Y + h + VERT_SPACING;
 
     /* draw the score */
-    rb->snprintf(buf, sizeof(buf), "Score: %d", ctx->score);
+    snprintf(buf, sizeof(buf), "Score: %d", ctx->score);
 
 #ifdef HAVE_LCD_COLOR
-    rb->lcd_set_foreground(LCD_WHITE);
-    rb->lcd_set_background(BOARD_BACKGROUND);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_background(BOARD_BACKGROUND);
 #endif
 
-    rb->lcd_setfont(FONT_UI);
-    rb->font_getstringsize(buf, &w, &h, FONT_UI);
+    lcd_setfont(FONT_UI);
+    font_getstringsize(buf, &w, &h, FONT_UI);
 
     /* try making the score fit */
     if(w + SCORE_X >= BACKGROUND_X && h + SCORE_Y >= BACKGROUND_Y)
     {
         /* score overflows */
         /* first see if it fits with Score: and FONT_SYSFIXED */
-        rb->lcd_setfont(FONT_SYSFIXED);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
         if(w + SCORE_X < BACKGROUND_X)
             /* it fits, go and draw it */
             goto draw_lbl;
 
         /* now try with S: and FONT_UI */
-        rb->snprintf(buf, sizeof(buf), "S: %d", ctx->score);
-        rb->font_getstringsize(buf, &w, &h, FONT_UI);
-        rb->lcd_setfont(FONT_UI);
+        snprintf(buf, sizeof(buf), "S: %d", ctx->score);
+        font_getstringsize(buf, &w, &h, FONT_UI);
+        lcd_setfont(FONT_UI);
         if(w + SCORE_X < BACKGROUND_X)
             goto draw_lbl;
 
         /* now try with S: and FONT_SYSFIXED */
-        rb->snprintf(buf, sizeof(buf), "S: %d", ctx->score);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
-        rb->lcd_setfont(FONT_SYSFIXED);
+        snprintf(buf, sizeof(buf), "S: %d", ctx->score);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
         if(w + SCORE_X < BACKGROUND_X)
             goto draw_lbl;
 
         /* then try without Score: and FONT_UI */
-        rb->snprintf(buf, sizeof(buf), "%d", ctx->score);
-        rb->font_getstringsize(buf, &w, &h, FONT_UI);
-        rb->lcd_setfont(FONT_UI);
+        snprintf(buf, sizeof(buf), "%d", ctx->score);
+        font_getstringsize(buf, &w, &h, FONT_UI);
+        lcd_setfont(FONT_UI);
         if(w + SCORE_X < BACKGROUND_X)
             goto draw_lbl;
 
         /* as a last resort, don't use Score: and use the system font */
-        rb->snprintf(buf, sizeof(buf), "%d", ctx->score);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
-        rb->lcd_setfont(FONT_SYSFIXED);
+        snprintf(buf, sizeof(buf), "%d", ctx->score);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
         if(w + SCORE_X < BACKGROUND_X)
             goto draw_lbl;
         else
@@ -445,68 +445,68 @@ static void draw(void)
     }
 
 draw_lbl:
-    rb->lcd_putsxy(SCORE_X, score_y, buf);
+    lcd_putsxy(SCORE_X, score_y, buf);
     score_y += h + VERT_SPACING;
 
     /* draw the best score */
 skip_draw_score:
-    rb->snprintf(buf, sizeof(buf), "Best: %d", best_score);
+    snprintf(buf, sizeof(buf), "Best: %d", best_score);
 
 #ifdef HAVE_LCD_COLOR
-    rb->lcd_set_foreground(LCD_WHITE);
-    rb->lcd_set_background(BOARD_BACKGROUND);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_background(BOARD_BACKGROUND);
 #endif
 
-    rb->lcd_setfont(FONT_UI);
-    rb->font_getstringsize(buf, &w, &h, FONT_UI);
+    lcd_setfont(FONT_UI);
+    font_getstringsize(buf, &w, &h, FONT_UI);
     if(w + BEST_SCORE_X >= BACKGROUND_X && h + BEST_SCORE_Y >= BACKGROUND_Y)
     {
         /* score overflows */
         /* first see if it fits with Score: and FONT_SYSFIXED */
-        rb->lcd_setfont(FONT_SYSFIXED);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
         if(w + BEST_SCORE_X < BACKGROUND_X)
             /* it fits, go and draw it */
             goto draw_best;
 
         /* now try with S: and FONT_UI */
-        rb->snprintf(buf, sizeof(buf), "B: %d", best_score);
-        rb->font_getstringsize(buf, &w, &h, FONT_UI);
-        rb->lcd_setfont(FONT_UI);
+        snprintf(buf, sizeof(buf), "B: %d", best_score);
+        font_getstringsize(buf, &w, &h, FONT_UI);
+        lcd_setfont(FONT_UI);
         if(w + BEST_SCORE_X < BACKGROUND_X)
             goto draw_best;
 
         /* now try with S: and FONT_SYSFIXED */
-        rb->snprintf(buf, sizeof(buf), "B: %d", best_score);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
-        rb->lcd_setfont(FONT_SYSFIXED);
+        snprintf(buf, sizeof(buf), "B: %d", best_score);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
         if(w + BEST_SCORE_X < BACKGROUND_X)
             goto draw_best;
 
         /* then try without Score: and FONT_UI */
-        rb->snprintf(buf, sizeof(buf), "%d", best_score);
-        rb->font_getstringsize(buf, &w, &h, FONT_UI);
-        rb->lcd_setfont(FONT_UI);
+        snprintf(buf, sizeof(buf), "%d", best_score);
+        font_getstringsize(buf, &w, &h, FONT_UI);
+        lcd_setfont(FONT_UI);
         if(w + BEST_SCORE_X < BACKGROUND_X)
             goto draw_best;
 
         /* as a last resort, don't use Score: and use the system font */
-        rb->snprintf(buf, sizeof(buf), "%d", best_score);
-        rb->font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
-        rb->lcd_setfont(FONT_SYSFIXED);
+        snprintf(buf, sizeof(buf), "%d", best_score);
+        font_getstringsize(buf, &w, &h, FONT_SYSFIXED);
+        lcd_setfont(FONT_SYSFIXED);
         if(w + BEST_SCORE_X < BACKGROUND_X)
             goto draw_best;
         else
             goto skip_draw_best;
     }
 draw_best:
-    rb->lcd_putsxy(BEST_SCORE_X, score_y, buf);
+    lcd_putsxy(BEST_SCORE_X, score_y, buf);
 
 skip_draw_best:
-    rb->lcd_update();
+    lcd_update();
 
     /* revert the font */
-    rb->lcd_setfont(WHAT_FONT);
+    lcd_setfont(WHAT_FONT);
 }
 
 #else /* LCD_DEPTH > 1 */
@@ -515,7 +515,7 @@ skip_draw_best:
 /* bitmaps are unreadable on these screens, so just resort to text-based drawing */
 static void draw(void)
 {
-    rb->lcd_clear_display();
+    lcd_clear_display();
 
     /* Draw the grid */
     /* find the biggest tile */
@@ -529,9 +529,9 @@ static void draw(void)
 
     char buf[32];
 
-    rb->snprintf(buf, 32, "%d", biggest_tile);
+    snprintf(buf, 32, "%d", biggest_tile);
 
-    int biggest_tile_width = rb->strlen(buf) * rb->font_get_width(rb->font_get(WHAT_FONT), '0') + MIN_SPACE;
+    int biggest_tile_width = strlen(buf) * font_get_width(font_get(WHAT_FONT), '0') + MIN_SPACE;
 
     for(int y = 0; y < GRID_SIZE; ++y)
     {
@@ -541,30 +541,30 @@ static void draw(void)
             {
                 if(ctx->grid[x][y] > biggest_tile)
                     biggest_tile = ctx->grid[x][y];
-                rb->snprintf(buf, 32, "%d", ctx->grid[x][y]);
-                rb->lcd_putsxy(biggest_tile_width * x, y * max_numeral_height + max_numeral_height, buf);
+                snprintf(buf, 32, "%d", ctx->grid[x][y]);
+                lcd_putsxy(biggest_tile_width * x, y * max_numeral_height + max_numeral_height, buf);
             }
         }
     }
 
     /* Now draw the score, and the game title */
-    rb->snprintf(buf, 32, "Score: %d", ctx->score);
+    snprintf(buf, 32, "Score: %d", ctx->score);
     int buf_width, buf_height;
-    rb->font_getstringsize(buf, &buf_width, &buf_height, WHAT_FONT);
+    font_getstringsize(buf, &buf_width, &buf_height, WHAT_FONT);
 
     int score_leftmost = LCD_WIDTH - buf_width - 1;
     /* Check if there is enough space to display "Score: ", otherwise, only display the score */
     if(score_leftmost >= 0)
-        rb->lcd_putsxy(score_leftmost, 0, buf);
+        lcd_putsxy(score_leftmost, 0, buf);
     else
-        rb->lcd_putsxy(score_leftmost, 0, buf + rb->strlen("Score: "));
+        lcd_putsxy(score_leftmost, 0, buf + strlen("Score: "));
 
-    rb->snprintf(buf, 32, "%d", WINNING_TILE);
-    rb->font_getstringsize(buf, &buf_width, &buf_height, WHAT_FONT);
+    snprintf(buf, 32, "%d", WINNING_TILE);
+    font_getstringsize(buf, &buf_width, &buf_height, WHAT_FONT);
     if(buf_width < score_leftmost)
-        rb->lcd_putsxy(0, 0, buf);
+        lcd_putsxy(0, 0, buf);
 
-    rb->lcd_update();
+    lcd_update();
 }
 
 #endif /* LCD_DEPTH > 1 */
@@ -643,7 +643,7 @@ static bool check_gameover(void)
     {
         /* no more legal moves */
         draw(); /* Shame the player */
-        rb->splash(HZ*2, "Game Over!");
+        splash(HZ*2, "Game Over!");
         return true;
     }
 
@@ -656,7 +656,7 @@ static bool check_gameover(void)
                 /* Let the user see the tile in its full glory... */
                 draw();
                 ctx->already_won = true;
-                rb->splash(HZ*2,"You win!");
+                splash(HZ*2,"You win!");
             }
         }
     }
@@ -667,7 +667,7 @@ static bool check_gameover(void)
 /* creates an empty structure if the file does not exist */
 static void load_hs(void)
 {
-    if(rb->file_exists(HISCORES_FILE))
+    if(file_exists(HISCORES_FILE))
         highscore_load(HISCORES_FILE, highscores, NUM_SCORES);
     else
         memset(highscores, 0, sizeof(struct highscore) * NUM_SCORES);
@@ -695,15 +695,15 @@ static void init_game(bool newgame)
     /* using the menu resets the font */
     /* set it again here */
 
-    rb->lcd_setfont(WHAT_FONT);
+    lcd_setfont(WHAT_FONT);
 
     /* Now calculate font sizes */
     /* Now get the height of the font */
-    rb->font_getstringsize("0123456789", NULL, &max_numeral_height, WHAT_FONT);
+    font_getstringsize("0123456789", NULL, &max_numeral_height, WHAT_FONT);
     max_numeral_height += VERT_SPACING;
 
 #if LCD_DEPTH <= 1
-    max_numeral_width = rb->font_get_width(rb->font_get(WHAT_FONT), '0');
+    max_numeral_width = font_get_width(font_get(WHAT_FONT), '0');
 #endif
 
     backlight_ignore_timeout();
@@ -714,8 +714,8 @@ static void init_game(bool newgame)
 /* save the current game state */
 static void save_game(void)
 {
-    rb->splash(0, "Saving...");
-    int fd = rb->open(RESUME_FILE, O_WRONLY|O_CREAT, 0666);
+    splash(0, "Saving...");
+    int fd = open(RESUME_FILE, O_WRONLY|O_CREAT, 0666);
     if(fd < 0)
     {
         return;
@@ -730,23 +730,23 @@ static void save_game(void)
 
     ctx->cksum ^= ctx->score;
 
-    rb->write(fd, ctx, sizeof(struct game_ctx_t));
-    rb->close(fd);
-    rb->lcd_update();
+    write(fd, ctx, sizeof(struct game_ctx_t));
+    close(fd);
+    lcd_update();
 }
 
 /* loads a saved game, returns true on success */
 static bool load_game(void)
 {
     int success = 0;
-    int fd = rb->open(RESUME_FILE, O_RDONLY);
+    int fd = open(RESUME_FILE, O_RDONLY);
     if(fd < 0)
     {
-        rb->remove(RESUME_FILE);
+        remove(RESUME_FILE);
         return false;
     }
 
-    int numread = rb->read(fd, ctx, sizeof(struct game_ctx_t));
+    int numread = read(fd, ctx, sizeof(struct game_ctx_t));
 
     /* verify checksum */
     unsigned int calc = 0;
@@ -759,8 +759,8 @@ static bool load_game(void)
     if(numread == sizeof(struct game_ctx_t) && calc == ctx->cksum)
         ++success;
 
-    rb->close(fd);
-    rb->remove(RESUME_FILE);
+    close(fd);
+    remove(RESUME_FILE);
 
     return (success > 0);
 }
@@ -785,8 +785,8 @@ static void hs_check_update(bool noshow)
         /* show the scores if there is a new high score */
         if(hs_idx >= 0)
         {
-            rb->splashf(HZ*2, "New High Score: %d", ctx->score);
-            rb->lcd_clear_display();
+            splashf(HZ*2, "New High Score: %d", ctx->score);
+            lcd_clear_display();
             highscore_show(hs_idx, highscores, NUM_SCORES, true);
         }
     }
@@ -797,7 +797,7 @@ static void hs_check_update(bool noshow)
 static bool confirm_quit(void)
 {
     const struct text_message prompt = { (const char*[]) {"Are you sure?", "This will clear your current game."}, 2};
-    enum yesno_res response = rb->gui_syncyesno_run(&prompt, NULL, NULL);
+    enum yesno_res response = gui_syncyesno_run(&prompt, NULL, NULL);
     if(response == YESNO_NO)
         return false;
     else
@@ -818,7 +818,7 @@ static int do_2048_pause_menu(void)
                         "Quit");
     while(1)
     {
-        switch(rb->do_menu(&menu, &sel, NULL, false))
+        switch(do_menu(&menu, &sel, NULL, false))
         {
         case 0:
             draw();
@@ -865,7 +865,7 @@ static void exit_handler(void)
     if(abnormal_exit)
         save_game();
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-    rb->cpu_boost(false); /* back to idle */
+    cpu_boost(false); /* back to idle */
 #endif
     return;
 }
@@ -881,7 +881,7 @@ static enum plugin_status do_game(bool newgame)
     while(1)
     {
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-        rb->cpu_boost(false); /* Save battery when idling */
+        cpu_boost(false); /* Save battery when idling */
 #endif
         /* Wait for a button press */
         int button = pluginlib_getaction(-1, plugin_contexts, ARRAYLEN(plugin_contexts));
@@ -893,7 +893,7 @@ static enum plugin_status do_game(bool newgame)
         unsigned int grid_before_anim_step[GRID_SIZE][GRID_SIZE];
 
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-        rb->cpu_boost(true); /* doing work now... */
+        cpu_boost(true); /* doing work now... */
 #endif
         switch(button)
         {
@@ -904,7 +904,7 @@ static enum plugin_status do_game(bool newgame)
                 up(true);
                 if(memcmp(grid_before_anim_step, ctx->grid, sizeof(ctx->grid)))
                 {
-                    rb->sleep(ANIM_SLEEPTIME);
+                    sleep(ANIM_SLEEPTIME);
                     draw();
                 }
             }
@@ -917,7 +917,7 @@ static enum plugin_status do_game(bool newgame)
                 down(true);
                 if(memcmp(grid_before_anim_step, ctx->grid, sizeof(ctx->grid)))
                 {
-                    rb->sleep(ANIM_SLEEPTIME);
+                    sleep(ANIM_SLEEPTIME);
                     draw();
                 }
             }
@@ -930,7 +930,7 @@ static enum plugin_status do_game(bool newgame)
                 left(true);
                 if(memcmp(grid_before_anim_step, ctx->grid, sizeof(ctx->grid)))
                 {
-                    rb->sleep(ANIM_SLEEPTIME);
+                    sleep(ANIM_SLEEPTIME);
                     draw();
                 }
             }
@@ -943,7 +943,7 @@ static enum plugin_status do_game(bool newgame)
                 right(true);
                 if(memcmp(grid_before_anim_step, ctx->grid, sizeof(ctx->grid)))
                 {
-                    rb->sleep(ANIM_SLEEPTIME);
+                    sleep(ANIM_SLEEPTIME);
                     draw();
                 }
             }
@@ -960,7 +960,7 @@ static enum plugin_status do_game(bool newgame)
                 continue;
             case 2: /* quit without saving */
                 check_hs = true;
-                rb->remove(RESUME_FILE);
+                remove(RESUME_FILE);
                 return PLUGIN_ERROR;
             case 3: /* save and quit */
                 check_hs = false;
@@ -988,9 +988,9 @@ static enum plugin_status do_game(bool newgame)
             draw();
         }
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-        rb->cpu_boost(false); /* back to idle */
+        cpu_boost(false); /* back to idle */
 #endif
-        rb->yield();
+        yield();
     }
 }
 
@@ -1024,7 +1024,7 @@ static enum plugin_status do_2048_menu(void)
                         "Quit");
     while(true)
     {
-        switch(rb->do_menu(&menu, &sel, NULL, false))
+        switch(do_menu(&menu, &sel, NULL, false))
         {
         case 0: /* Start new game or resume a game */
         case 1:
@@ -1040,7 +1040,7 @@ static enum plugin_status do_2048_menu(void)
             case PLUGIN_OK:
             {
                 loaded = false;
-                rb->remove(RESUME_FILE);
+                remove(RESUME_FILE);
                 hs_check_update(false);
                 break;
             }
@@ -1081,12 +1081,12 @@ static enum plugin_status do_2048_menu(void)
 }
 
 /* plugin entry point */
-enum plugin_status plugin_start(const void* param)
+enum plugin_status game2048_plugin_start(const void* param)
 {
     (void)param;
-    rb->srand(*rb->current_tick);
+    srand(current_tick);
     load_hs();
-    rb->lcd_setfont(WHAT_FONT);
+    lcd_setfont(WHAT_FONT);
 
     /* now start the game menu */
     enum plugin_status ret = do_2048_menu();

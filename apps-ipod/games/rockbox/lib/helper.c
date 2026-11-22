@@ -18,45 +18,45 @@
  *
  ****************************************************************************/
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "helper.h"
 
 int talk_val(long n, int unit, bool enqueue)
 {
     #define NODECIMALS 0
-    return rb->talk_value_decimal(n, unit, NODECIMALS, enqueue);
+    return talk_value_decimal(n, unit, NODECIMALS, enqueue);
 }
 
 #ifdef HAVE_BACKLIGHT
 /* Force the backlight on */
 void backlight_force_on(void)
 {
-    rb->backlight_set_timeout(0);
+    backlight_set_timeout(0);
 #if CONFIG_CHARGING
-    rb->backlight_set_timeout_plugged(0);
+    backlight_set_timeout_plugged(0);
 #endif /* CONFIG_CHARGING */
 }
 
 /* Turn off backlight timeout */
 void backlight_ignore_timeout(void)
 {
-    if (rb->global_settings->backlight_timeout > 0)
-        rb->backlight_set_timeout(0);
+    if (global_settings.backlight_timeout > 0)
+        backlight_set_timeout(0);
 #if CONFIG_CHARGING
-    if (rb->global_settings->backlight_timeout_plugged > 0)
-        rb->backlight_set_timeout_plugged(0);
+    if (global_settings.backlight_timeout_plugged > 0)
+        backlight_set_timeout_plugged(0);
 #endif /* CONFIG_CHARGING */
 }
 
 /*  Reset backlight operation to its settings */
 void backlight_use_settings(void)
 {
-    rb->backlight_set_timeout(rb->global_settings->backlight_timeout);
+    backlight_set_timeout(global_settings.backlight_timeout);
 #if CONFIG_CHARGING
-    rb->backlight_set_timeout_plugged(rb->global_settings->
+    backlight_set_timeout_plugged(global_settings.
                                       backlight_timeout_plugged);
 #endif /* CONFIG_CHARGING */
-    rb->backlight_set_on_button_hold(rb->global_settings->backlight_on_button_hold);
+    backlight_set_on_button_hold(global_settings.backlight_on_button_hold);
 }
 #else /* HAVE_BACKLIGHT */
 /* DUMMY FUNCTIONS */
@@ -70,13 +70,13 @@ static bool original_sw_poweroff_state = true;
 
 void sw_poweroff_disable(void)
 {
-    original_sw_poweroff_state = rb->button_get_sw_poweroff_state();
-    rb->button_set_sw_poweroff_state(false);
+    original_sw_poweroff_state = button_get_sw_poweroff_state();
+    button_set_sw_poweroff_state(false);
 }
 
 void sw_poweroff_restore(void)
 {
-    rb->button_set_sw_poweroff_state(original_sw_poweroff_state);
+    button_set_sw_poweroff_state(original_sw_poweroff_state);
 }
 #else /* HAVE_SW_POWEROFF */
 /* DUMMY FUNCTIONS */
@@ -88,34 +88,34 @@ void sw_poweroff_restore(void){}
 /*  Force the backlight on */
 void remote_backlight_force_on(void)
 {
-    rb->remote_backlight_set_timeout(0);
+    remote_backlight_set_timeout(0);
 #if CONFIG_CHARGING
-    rb->remote_backlight_set_timeout_plugged(0);
+    remote_backlight_set_timeout_plugged(0);
 #endif /* CONFIG_CHARGING */
 }
 
 /* Turn off backlight timeout */
 void remote_backlight_ignore_timeout(void)
 {
-    if (rb->global_settings->remote_backlight_timeout > 0)
-        rb->remote_backlight_set_timeout(0);
+    if (global_settings.remote_backlight_timeout > 0)
+        remote_backlight_set_timeout(0);
 #if CONFIG_CHARGING
-    if (rb->global_settings->remote_backlight_timeout_plugged > 0)
-        rb->remote_backlight_set_timeout_plugged(0);
+    if (global_settings.remote_backlight_timeout_plugged > 0)
+        remote_backlight_set_timeout_plugged(0);
 #endif /* CONFIG_CHARGING */
 }
 
 /*  Reset backlight operation to its settings */
 void remote_backlight_use_settings(void)
 {
-    rb->remote_backlight_set_timeout(rb->global_settings->
+    remote_backlight_set_timeout(global_settings.
                                      remote_backlight_timeout);
 #if CONFIG_CHARGING
-    rb->remote_backlight_set_timeout_plugged(rb->global_settings-> 
+    remote_backlight_set_timeout_plugged(global_settings. 
                                              remote_backlight_timeout_plugged);
 #endif /* CONFIG_CHARGING */
 #ifdef HAS_REMOTE_BUTTON_HOLD
-    rb->remote_backlight_set_on_button_hold(rb->global_settings->remote_backlight_on_button_hold);
+    remote_backlight_set_on_button_hold(global_settings.remote_backlight_on_button_hold);
 #endif
 }
 #else /* HAVE_REMOTE_LCD */
@@ -129,26 +129,26 @@ void remote_backlight_use_settings(void){}
 /*  Force the buttonlight on */
 void buttonlight_force_on(void)
 {
-    rb->buttonlight_set_timeout(0);
+    buttonlight_set_timeout(0);
 }
 
 /*  Force the buttonlight off */
 void buttonlight_force_off(void)
 {
-    rb->buttonlight_set_timeout(-1);
+    buttonlight_set_timeout(-1);
 }
 
 /* Turn off backlight timeout */
 void buttonlight_ignore_timeout(void)
 {
-    if (rb->global_settings->buttonlight_timeout > 0)
-        rb->buttonlight_set_timeout(0);
+    if (global_settings.buttonlight_timeout > 0)
+        buttonlight_set_timeout(0);
 }
 
 /*  Reset buttonlight operation to its settings */
 void buttonlight_use_settings(void)
 {
-    rb->buttonlight_set_timeout(rb->global_settings->buttonlight_timeout);
+    buttonlight_set_timeout(global_settings.buttonlight_timeout);
 }
 #else /* HAVE_BUTTON_LIGHT */
 /* DUMMY FUNCTIONS */
@@ -161,12 +161,12 @@ void buttonlight_use_settings(void){}
 #ifdef HAVE_BACKLIGHT_BRIGHTNESS
 void backlight_brightness_set(int brightness)
 {
-    rb->backlight_set_brightness(brightness);
+    backlight_set_brightness(brightness);
 }
 
 void backlight_brightness_use_setting(void)
 {
-    rb->backlight_set_brightness(rb->global_settings->brightness);
+    backlight_set_brightness(global_settings.brightness);
 }
 #else /* HAVE_BACKLIGHT_BRIGHTNESS */
 /* DUMMY FUNCTIONS */
@@ -181,12 +181,12 @@ void backlight_brightness_use_setting(void){}
 #ifdef HAVE_BUTTONLIGHT_BRIGHTNESS
 void buttonlight_brightness_set(int brightness)
 {
-    rb->buttonlight_set_brightness(brightness);
+    buttonlight_set_brightness(brightness);
 }
 
 void buttonlight_brightness_use_setting(void)
 {
-    rb->buttonlight_set_brightness(rb->global_settings->buttonlight_brightness);
+    buttonlight_set_brightness(global_settings.buttonlight_brightness);
 }
 #else /* HAVE_BUTTONLIGHT_BRIGHTNESS */
 /* DUMMY FUNCTIONS */
