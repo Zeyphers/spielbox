@@ -3337,6 +3337,28 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
     }
 }
 
+/* One row of a masked texture, tinted and see-through, step texels a
+ * pixel from texel idx: each shown texel's channels and the target's index
+ * a table per channel. Its own function, so it stays in registers. */
+static __attribute__((noinline)) void swMaskTintRow(
+    uint16_t* dst, int32_t n, const uint16_t* src, const uint8_t* mask,
+    int32_t idx, int32_t step, const uint8_t* tr, const uint8_t* tg,
+    const uint8_t* tb) {
+    uint16_t* const end = dst + n;
+
+    for (; dst < end; dst++, idx += step) {
+        uint32_t s, d;
+
+        if (!((mask[idx >> 3] >> (idx & 7)) & 1)) continue;
+        s = src[idx];
+        d = *dst;
+        *dst = (uint16_t) ((uint32_t) tr[(s >> 11) << 5 | (d >> 11)] << 11 |
+                           (uint32_t) tg[((s >> 5) & 63) << 6 |
+                                         ((d >> 5) & 63)] << 5 |
+                           tb[(s & 31) << 5 | (d & 31)]);
+    }
+}
+
 static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                                            const SWTexture* tex,
                                            int32_t ix0, int32_t ix1,
@@ -3430,8 +3452,36 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
          * pixel. */
         if (srcA == NULL && srcMask != NULL) {
             const uint32_t a = swDiv255(255u * drawA), ia = 255u - a;
+            /* Each channel's result from the texel's and the target's, a
+             * table per channel for this tint and alpha: 6 KB, built once
+             * for the draws that share them (Asriel's six wings a frame). */
+            static struct {
+                bool valid;
+                uint32_t a;
+                uint8_t tr[32], tg[64], tb[32];
+                uint8_t r[32 * 32], g[64 * 64], b[32 * 32];
+            } k;
 
             if (a == 0) return;
+            if (!k.valid || k.a != a || memcmp(k.tr, tr, 32) != 0 ||
+                memcmp(k.tg, tg, 64) != 0 || memcmp(k.tb, tb, 32) != 0) {
+                for (uint32_t sv = 0; sv < 32; sv++)
+                    for (uint32_t dv = 0; dv < 32; dv++) {
+                        k.r[sv << 5 | dv] =
+                            (uint8_t) swDiv255(tr[sv] * a + dv * ia);
+                        k.b[sv << 5 | dv] =
+                            (uint8_t) swDiv255(tb[sv] * a + dv * ia);
+                    }
+                for (uint32_t sv = 0; sv < 64; sv++)
+                    for (uint32_t dv = 0; dv < 64; dv++)
+                        k.g[sv << 6 | dv] =
+                            (uint8_t) swDiv255(tg[sv] * a + dv * ia);
+                memcpy(k.tr, tr, 32);
+                memcpy(k.tg, tg, 64);
+                memcpy(k.tb, tb, 32);
+                k.a = a;
+                k.valid = true;
+            }
             for (int32_t y = iy0; y < iy1; y++, v += vStep) {
                 int32_t ty = v >> 16;
                 if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -3440,6 +3490,14 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                 uint16_t* dst = dstRgb + y * dstW + ix0;
                 uint16_t* end = dst + (ix1 - ix0);
 
+                /* A whole number of texels a pixel, as the wings' two: the
+                 * texel and its mask bit step by it, no fraction to carry. */
+                if ((uStep & 0xFFFF) == 0 && (u & 0xFFFF) == 0) {
+                    swMaskTintRow(dst, (int32_t) (end - dst), srcRgb,
+                                  srcMask, srcBase + (u >> 16), uStep >> 16,
+                                  k.r, k.g, k.b);
+                    continue;
+                }
                 for (; dst < end; u += uStep, dst++) {
                     int32_t idx = srcBase + (u >> 16);
                     uint32_t s, d;
@@ -3447,10 +3505,11 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                     if (!((srcMask[idx >> 3] >> (idx & 7)) & 1)) continue;
                     s = srcRgb[idx];
                     d = *dst;
-                    *dst = swPack(
-                        (int32_t) swDiv255(tr[(s >> 11) & 31] * a + ((d >> 11) & 31) * ia),
-                        (int32_t) swDiv255(tg[(s >> 5) & 63] * a + ((d >> 5) & 63) * ia),
-                        (int32_t) swDiv255(tb[s & 31] * a + (d & 31) * ia));
+                    *dst = (uint16_t) ((uint32_t) k.r[(s >> 11) << 5 |
+                                                    (d >> 11)] << 11 |
+                                       (uint32_t) k.g[((s >> 5) & 63) << 6 |
+                                                    ((d >> 5) & 63)] << 5 |
+                                       k.b[(s & 31) << 5 | (d & 31)]);
                 }
             }
             return;
