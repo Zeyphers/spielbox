@@ -46,6 +46,9 @@ static int name_cmp(const void *a, const void *b)
 
 void roms_scan(void)
 {
+    /* Pac-Man has no ROM list, but its folder is made with the others so
+     * there is somewhere to put the six files. */
+    mkdir("/Games/PacMan");
     for (int s = 0; s < ROMS_COUNT; s++)
     {
         DIR *dir;
