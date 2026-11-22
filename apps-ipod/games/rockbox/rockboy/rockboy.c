@@ -597,6 +597,9 @@ static int gnuboy_main(const char *rom)
 /* this is the plugin entry point */
 enum plugin_status rockboy_plugin_start(const void* parameter)
 {
+    extern byte (*patpix)[8][8];
+
+    patpix = rbport_calloc(4096 * sizeof(*patpix));
     lcd_setfont(FONT_SYSFIXED);
 
     lcd_clear_display();

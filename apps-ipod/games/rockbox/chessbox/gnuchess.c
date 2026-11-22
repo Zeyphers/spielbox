@@ -87,7 +87,7 @@ struct hashentry
   };
 
 char mvstr1[5],mvstr2[5],mvstr3[6];
-struct leaf Tree[1500],*root;
+struct leaf *Tree,*root;        /* Tree[1500], from GNUChess_Alloc() */
 short TrPnt[maxdepth],board[64],color[64];
 short row[64],column[64],locn[8][8],Pindex[64],svalue[64];
 short PieceList[2][16],PieceCnt[2],atak[2][64],PawnCnt[2][8];
@@ -166,7 +166,7 @@ unsigned short PV,hint,Swag0,Swag1,Swag2,Swag3,Swag4;
 unsigned short hashkey;
 unsigned long hashbd;
 struct hashval hashcode[2][7][64];
-struct hashentry ttable[ttblsz];
+struct hashentry *ttable;       /* [ttblsz], from GNUChess_Alloc() */
 struct hashentry *ptbl;
 unsigned char history[8192];
 
@@ -2358,6 +2358,12 @@ void NewGame()  {
 }
 
 /* ---- Initialize variables and reset board ---- */
+void GNUChess_Alloc(void)
+{
+    Tree = rbport_calloc(1500 * sizeof(*Tree));
+    ttable = rbport_calloc(ttblsz * sizeof(*ttable));
+}
+
 void GNUChess_Initialize ( void ) {
   /*ttable = (struct hashentry *)malloc(ttblsz *
            (unsigned long)sizeof(struct hashentry));*/

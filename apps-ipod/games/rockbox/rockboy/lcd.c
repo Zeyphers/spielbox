@@ -44,11 +44,7 @@ struct scan scan IBSS_ATTR;
 #define WT (scan.wt)
 #define WV (scan.wv)
 
-byte patpix[4096][8][8]
-#if defined(CPU_COLDFIRE)
-     __attribute__ ((aligned(16))) /* to profit from burst mode */
-#endif
-     ;
+byte (*patpix)[8][8];       /* [4096], from rbport_calloc() at launch */
 byte patdirty[1024];
 byte anydirty;
 

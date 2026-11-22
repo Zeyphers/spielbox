@@ -26,14 +26,15 @@
 #ifndef _HARDWARE_H
 #define _HARDWARE_H
 
-extern unsigned char   ram_[20*1024];          // ROM (16K) and RAM (4K)
+#define RAM_SIZE (20*1024)
+extern unsigned char  *ram_;          /* [RAM_SIZE] */          // ROM (16K) and RAM (4K)
 extern unsigned char   charset_rom_[4*1024];   // Character set ROM (4K)
 extern unsigned char   spriteset_rom_[4*1024]; // Sprite set ROM (4K)
 extern unsigned char dirty_[1024];
 extern unsigned char video_mem_[1024];       // Video memory (1K)
 extern unsigned char color_mem_[1024];       // Color memory (1K)
-extern unsigned char charmap_[256*8*8];    /* Character data for 256 8x8 characters */
-extern unsigned char spritemap_[64*16*16]; /* Sprite data for 64 16x16 sprites */
+extern unsigned char *charmap_;            /* [256*8*8] */    /* Character data for 256 8x8 characters */
+extern unsigned char *spritemap_;          /* [64*16*16] */ /* Sprite data for 64 16x16 sprites */
 extern unsigned char output_devices_;  /* Output flip-flops set by the game program */
 extern unsigned char   interrupt_vector_;
 extern unsigned        coin_counter_;
@@ -79,7 +80,7 @@ static inline unsigned char readByte( unsigned addr )
 {
     addr &= 0xFFFF;
 
-    if (addr < sizeof(ram_))
+    if (addr < RAM_SIZE)
         return ram_[addr];
 
     // Address is not in RAM, check to see if it's a memory mapped register
@@ -126,7 +127,7 @@ static inline unsigned char readByte( unsigned addr )
 static inline unsigned readWord( unsigned addr ) {
     addr &= 0xFFFF;
 
-    if (addr < (sizeof(ram_)-1)) {
+    if (addr < (RAM_SIZE-1)) {
         return ram_[addr] | ((ram_[addr+1]) << 8);
     } else {
         return readByte(addr) | (((unsigned)readByte(addr+1)) << 8);

@@ -10,6 +10,8 @@ static jmp_buf exit_env;
 static void (*atexit_handler)(void);
 static int buf_handle;
 static int audio_handle;
+static int big_handles[8];
+static int big_count;
 static char cur_file[MAX_PATH];
 
 int rb_atexit(void (*fn)(void))
@@ -94,6 +96,21 @@ void plugin_release_audio_buffer(void)
     }
 }
 
+void *rbport_calloc(size_t size)
+{
+    int handle;
+
+    if (big_count == (int)ARRAYLEN(big_handles)
+        || (handle = core_alloc(size)) <= 0)
+    {
+        splash(HZ * 2, "Not enough memory for this game");
+        rbport__exit(PLUGIN_ERROR);
+    }
+    core_pin(handle);
+    big_handles[big_count++] = handle;
+    return memset(core_get_data(handle), 0, size);
+}
+
 const char *plugin_get_current_filename(void)
 {
     return cur_file;
@@ -151,6 +168,12 @@ int rbport_run(enum plugin_status (*start)(const void *), const char *name,
         buf_handle = core_free(buf_handle);
     }
     plugin_release_audio_buffer();
+    while (big_count > 0)
+    {
+        int handle = big_handles[--big_count];
+        core_unpin(handle);
+        core_free(handle);
+    }
     screen_take(false);
     pop_current_activity();
 

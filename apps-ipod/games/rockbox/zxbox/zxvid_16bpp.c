@@ -43,7 +43,7 @@ void init_spect_scr(void)
     for(i = 0; i < 16; i++) 
         sp_colors[i] = i + offset;
 
-    sp_image = (char *) &image_array;
+    sp_image = (char *) image_array;
     spscr_init_mask_color();
     spscr_init_line_pointers(HEIGHT);
 

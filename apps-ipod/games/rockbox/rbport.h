@@ -76,6 +76,10 @@ void *plugin_get_buffer(size_t *buffer_size);
 /* Everything the core can spare, with playback stopped; freed the same way. */
 void *plugin_get_audio_buffer(size_t *buffer_size);
 void plugin_release_audio_buffer(void);
+/* A game's big arrays, zeroed, for this launch only: taken when it starts
+ * rather than held in the firmware's RAM all the time. Leaves the game with
+ * a splash when the memory is not there. */
+void *rbport_calloc(size_t size);
 /* The path upstream's game had, which names its .cfg and .score files. */
 const char *plugin_get_current_filename(void);
 

@@ -167,7 +167,7 @@ static bool loadROMS( void )
 }
 
 /* A buffer to render Pacman's 244x288 screen into */
-static unsigned char video_buffer[ScreenWidth*ScreenHeight] __attribute__ ((aligned (16)));
+static unsigned char *video_buffer;     /* [ScreenWidth*ScreenHeight] */
 
 static long start_time;
 static long video_frames = 0;
@@ -740,6 +740,12 @@ static int gameProc( void )
 enum plugin_status pacbox_plugin_start(const void* parameter)
 {
     (void)parameter;
+
+    /* The big arrays are this launch's, not the firmware's. */
+    ram_ = rbport_calloc(RAM_SIZE);
+    charmap_ = rbport_calloc(256*8*8);
+    spritemap_ = rbport_calloc(64*16*16);
+    video_buffer = rbport_calloc(ScreenWidth*ScreenHeight);
 
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
     cpu_boost(true);

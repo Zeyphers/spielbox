@@ -29,14 +29,14 @@
 
 /* The main data for Pacman  */
 
-unsigned char ram_[20*1024] IBSS_ATTR;          // ROM (16K) and RAM (4K)
+unsigned char *ram_;          // ROM (16K) and RAM (4K)
 unsigned char charset_rom_[4*1024] IBSS_ATTR;   // Character set ROM (4K)
 unsigned char spriteset_rom_[4*1024] IBSS_ATTR; // Sprite set ROM (4K)
 unsigned char dirty_[1024] IBSS_ATTR;
 unsigned char video_mem_[1024] IBSS_ATTR;       // Video memory (1K)
 unsigned char color_mem_[1024] IBSS_ATTR;       // Color memory (1K)
-unsigned char charmap_[256*8*8] IBSS_ATTR;    /* Character data for 256 8x8 characters */
-unsigned char spritemap_[64*16*16]; /* Sprite data for 64 16x16 sprites */
+unsigned char *charmap_;    /* Character data for 256 8x8 characters */
+unsigned char *spritemap_; /* Sprite data for 64 16x16 sprites */
 unsigned char output_devices_ IBSS_ATTR;  /* Output flip-flops set by the game program */
 unsigned char interrupt_vector_ IBSS_ATTR;
 unsigned      coin_counter_ IBSS_ATTR;

@@ -1172,6 +1172,7 @@ static void cb_play_game(void) {
 enum plugin_status chessbox_plugin_start(const void* parameter) {
 
     /* plugin init */
+    GNUChess_Alloc();
 
 #if LCD_DEPTH > 1
     lcd_set_backdrop(NULL);

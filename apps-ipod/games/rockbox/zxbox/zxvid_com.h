@@ -28,6 +28,6 @@
 #define  Y_STEP  ((ZX_HEIGHT<<16) / LCD_HEIGHT)
 #endif
 
-extern unsigned char image_array [ HEIGHT * WIDTH ];
+extern unsigned char *image_array;     /* [HEIGHT * WIDTH] */
 
 #endif /* ZXVIDCOMMON_H */

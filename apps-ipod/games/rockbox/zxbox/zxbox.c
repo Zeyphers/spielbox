@@ -42,7 +42,7 @@ int vga_pause_bg;
 struct zxbox_settings zx_settings;
 
 /* doesn't fit into .ibss */
-unsigned char image_array [ HEIGHT * WIDTH ];
+unsigned char *image_array;     /* from rbport_calloc() at launch */
 
 static int previous_state;
 
@@ -60,6 +60,7 @@ enum plugin_status zxbox_plugin_start(const void* parameter)
     if (!parameter)
         return PLUGIN_ERROR;
     my_malloc_reset();
+    image_array = rbport_calloc(HEIGHT * WIDTH);
 
 #if LCD_DEPTH > 1
     lcd_set_backdrop(NULL);
