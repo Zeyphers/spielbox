@@ -1,0 +1,5 @@
+# Speed check: battle group 36 (group 36), Select every 25 frames as the battle sweep does.
+room room_battle
+globals battlegroup=36
+frames 450
+keys 20:SELECT:3,45:SELECT:3,70:SELECT:3,95:SELECT:3,120:SELECT:3,145:SELECT:3,170:SELECT:3,195:SELECT:3,220:SELECT:3,245:SELECT:3,270:SELECT:3,295:SELECT:3,320:SELECT:3,345:SELECT:3,370:SELECT:3,395:SELECT:3,420:SELECT:3,445:SELECT:3
