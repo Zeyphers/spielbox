@@ -1044,7 +1044,8 @@ static void swSetGuiProjectionInternal(SWRenderer* r, int32_t guiW, int32_t guiH
 
 // ===[ Texture cache ]===
 
-static uint8_t swTextureAlpha(const SWTexture* t, int32_t idx) {
+static inline __attribute__((always_inline)) uint8_t
+swTextureAlpha(const SWTexture* t, int32_t idx) {
     if (t->alpha) return t->alpha[idx];
     if (t->mask) return (t->mask[idx >> 3] >> (idx & 7)) & 1 ? 255 : 0;
     return 255;
@@ -2197,6 +2198,8 @@ static const uint32_t s_coverRecip[17] = {
     7282, 6554, 5958, 5462, 5042, 4682, 4370, 4097
 };
 
+static uint32_t s_coverInvKey[64], s_coverInvVal[64];
+
 static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                            int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
                            int32_t uStart, int32_t uStep, int32_t v,
@@ -2252,6 +2255,17 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                     for (int32_t i = 0; i < ncols; i++) any |= ar[cols[i]];
                 }
                 if (any == 0) continue;
+            } else if (tex->mask != NULL) {
+                uint32_t any = 0;
+
+                for (int32_t j = 0; j < nrows; j++) {
+                    for (int32_t i = 0; i < ncols; i++) {
+                        int32_t idx = rows[j] * texW + cols[i];
+
+                        any |= (uint32_t) tex->mask[idx >> 3] >> (idx & 7);
+                    }
+                }
+                if ((any & 1u) == 0) continue;
             }
             for (int32_t j = 0; j < nrows; j++) {
                 for (int32_t i = 0; i < ncols; i++) {
@@ -2268,10 +2282,16 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                 }
             }
             if (n == 0 || sumA == 0) continue;
-            /* One division per pixel: x / sumA is (x * inv) >> 32, exact for
-             * every x and sumA a 4x4 window reaches. */
+            /* x / sumA is (x * inv) >> 32, exact for every x and sumA a 4x4
+             * window reaches. Few sums recur, so the division is cached. */
             {
-                uint64_t inv = (uint64_t) (0xFFFFFFFFu / sumA) + 1u;
+                uint32_t slot = sumA & 63u;
+
+                if (s_coverInvKey[slot] != sumA) {
+                    s_coverInvKey[slot] = sumA;
+                    s_coverInvVal[slot] = 0xFFFFFFFFu / sumA;
+                }
+                uint64_t inv = (uint64_t) s_coverInvVal[slot] + 1u;
 
                 cover = (sumA + n / 2) * s_coverRecip[n] >> 16;
                 s = swPack((int32_t) (((sumR + sumA / 2) * inv) >> 32),
