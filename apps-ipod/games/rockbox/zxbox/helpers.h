@@ -5,6 +5,7 @@ extern int my_getc(int);
 extern int my_putc(char,int);
 extern off_t my_ftell(int);
 extern void *my_malloc(size_t size);
+extern void my_malloc_reset(void);
 
 
 #undef getc

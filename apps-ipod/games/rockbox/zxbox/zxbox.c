@@ -37,6 +37,7 @@ int vga_pause_bg;
 #include "zxvid_com.h"
 #include "spmain.h"
 #include "spperif.h"
+#include "helpers.h"
 
 struct zxbox_settings zx_settings;
 
@@ -58,6 +59,7 @@ enum plugin_status zxbox_plugin_start(const void* parameter)
 {
     if (!parameter)
         return PLUGIN_ERROR;
+    my_malloc_reset();
 
 #if LCD_DEPTH > 1
     lcd_set_backdrop(NULL);
