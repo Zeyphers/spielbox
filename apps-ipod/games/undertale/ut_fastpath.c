@@ -3031,6 +3031,120 @@ static void ofr_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath fill rectangle (native)\n");
 }
 
+/* ---- obj_ultimatrail Draw --------------------------------------------- */
+
+/* The final battle's trails, a dozen at a time: each moves its last 12
+ * positions along, stores its own, and joins four of them with lines of
+ * widths 2 to 8:
+ *     for (i = 12; i > 0; i -= 1) { xprev[i] = xprev[i - 1];
+ *                                   yprev[i] = yprev[i - 1]; }
+ *     xprev[0] = x; yprev[0] = y; draw_set_color(image_blend);
+ *     draw_line_width(xprev[10], yprev[10], xprev[12], yprev[12], 2); ...
+ *     draw_line_width(x, y, xprev[4], yprev[4], 8);
+ * The native Draw makes the same moves and calls, when both arrays are an
+ * instance's own (one reference, an owner, as a write would leave them)
+ * and already hold 13 numbers; anything else goes to the interpreter. */
+#define UT_TRAIL_SCRIPT "gml_Object_obj_ultimatrail_Draw_0"
+#define UT_TRAIL_LENGTH 560u
+
+static int32_t s_trail_code = -1, s_trail_x, s_trail_y;
+static int16_t s_trail_blend;
+static BuiltinFunc s_trail_line;
+
+/* The array of an instance variable, if the native may write it in place. */
+static GMLArray *trail_array(Instance *self, int32_t var)
+{
+    RValue v = Instance_getSelfVar(self, var);
+    GMLArray *arr;
+
+    if (v.type != RVALUE_ARRAY || v.array == NULL)
+        return NULL;
+    arr = v.array;
+    if (arr->refCount != 1 || arr->owner == NULL ||
+        GMLArray_slot(arr, 12) == NULL)
+        return NULL;
+    for (int32_t i = 0; i < 12; i++)
+        if (!fp_is_number(*GMLArray_slot(arr, i)))
+            return NULL;
+    return arr;
+}
+
+static void trail_line(VMContext *ctx, GMLArray *xa, GMLArray *ya, RValue x1,
+                       RValue y1, int32_t b, int32_t w)
+{
+    RValue args[5], r;
+
+    args[0] = x1;
+    args[1] = y1;
+    args[2] = *GMLArray_slot(xa, b);
+    args[3] = *GMLArray_slot(ya, b);
+    args[4] = RValue_makeInt32(w);
+    r = vap_call(ctx, s_trail_line, args, 5);
+    RValue_free(&r);
+}
+
+static bool trail_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    GMLArray *xa, *ya;
+    RValue x, y, blend, r;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL)
+        return false;
+    xa = trail_array(self, s_trail_x);
+    ya = trail_array(self, s_trail_y);
+    if (xa == NULL || ya == NULL || xa == ya)
+        return false;
+    x = VMBuiltins_getVariable(ctx, self, s_wf_x, "x", -1);
+    y = VMBuiltins_getVariable(ctx, self, s_wf_y, "y", -1);
+    if (!fp_is_number(x) || !fp_is_number(y))
+    {
+        RValue_free(&x);
+        RValue_free(&y);
+        return false;
+    }
+    for (int32_t i = 12; i > 0; i--)
+    {
+        RValue_free(GMLArray_slot(xa, i));
+        *GMLArray_slot(xa, i) = *GMLArray_slot(xa, i - 1);
+        RValue_free(GMLArray_slot(ya, i));
+        *GMLArray_slot(ya, i) = *GMLArray_slot(ya, i - 1);
+    }
+    *GMLArray_slot(xa, 0) = x;
+    *GMLArray_slot(ya, 0) = y;
+    blend = VMBuiltins_getVariable(ctx, self, s_trail_blend, "image_blend",
+                                   -1);
+    r = vap_call(ctx, s_anti_color, &blend, 1);
+    RValue_free(&r);
+    trail_line(ctx, xa, ya, *GMLArray_slot(xa, 10), *GMLArray_slot(ya, 10),
+               12, 2);
+    trail_line(ctx, xa, ya, *GMLArray_slot(xa, 8), *GMLArray_slot(ya, 8),
+               10, 4);
+    trail_line(ctx, xa, ya, *GMLArray_slot(xa, 4), *GMLArray_slot(ya, 4),
+               8, 6);
+    trail_line(ctx, xa, ya, x, y, 4, 8);
+    return true;
+}
+
+static void trail_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_TRAIL_SCRIPT);
+
+    s_trail_code = -1;
+    s_trail_line = VM_findBuiltin(ctx, "draw_line_width");
+    s_trail_x = vap_var(ctx, "xprev");
+    s_trail_y = vap_var(ctx, "yprev");
+    s_trail_blend = (int16_t) VMBuiltins_resolveBuiltinVarId("image_blend");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_TRAIL_LENGTH ||
+        s_trail_line == NULL || s_anti_color == NULL || s_trail_x < 0 ||
+        s_trail_y < 0 || s_trail_blend == BUILTIN_VAR_UNKNOWN ||
+        s_wf_x == BUILTIN_VAR_UNKNOWN || s_wf_y == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_trail_code = code;
+    ut_log("UNDERTALE: fastpath Asriel's trails (native)\n");
+}
+
 /* ---- obj_hotlandsign Draw -------------------------------------------- */
 
 /* The scrolling sign before Hotland: a box, the text strip, a 60 x 5 grid
@@ -4511,6 +4625,7 @@ void ut_fastpath_init(VMContext *ctx)
     waver_init(ctx);
     helix_init(ctx);
     pollen_init(ctx);
+    trail_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -4634,6 +4749,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return sign_native(ctx, result);
     if (code_index >= 0 && code_index == s_plava_code)
         return plava_native(ctx, result);
+    if (code_index >= 0 && code_index == s_trail_code)
+        return trail_native(ctx, result);
     if (code_index >= 0 && code_index == s_pollen_code)
         return pollen_native(ctx, result);
     if (code_index >= 0 && code_index == s_conv_code)
