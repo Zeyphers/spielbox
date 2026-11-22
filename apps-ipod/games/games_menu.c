@@ -725,6 +725,16 @@ static void panel_row(int x, int y, int w, int h, const char *label,
     lcd_set_drawmode(DRMODE_SOLID);
 }
 
+static int option_count(int g)
+{
+    const struct game_opt *opts = game_opts(g);
+    int n = 0;
+
+    while (opts && opts[n].key && n < PANEL_OPTS_MAX)
+        n++;
+    return n;
+}
+
 static void draw_panel(int g, bool options, int sel)
 {
     const struct game_opt *opts = game_opts(g);
@@ -793,7 +803,8 @@ static void draw_panel(int g, bool options, int sel)
     {
         panel_row(0, y, text.width, row_h, "Play", NULL, sel == 0);
         y += row_h + 3;
-        panel_row(0, y, text.width, row_h, "Options", ">", sel == 1);
+        if (option_count(g))
+            panel_row(0, y, text.width, row_h, "Options", ">", sel == 1);
     }
     /* Only the panel goes to the screen; the status bar keeps its own. */
     lcd_set_viewport(NULL);
@@ -808,16 +819,6 @@ static unsigned long panel_us(void)
 #else
     return USEC_TIMER;
 #endif
-}
-
-static int option_count(int g)
-{
-    const struct game_opt *opts = game_opts(g);
-    int n = 0;
-
-    while (opts && opts[n].key && n < PANEL_OPTS_MAX)
-        n++;
-    return n;
 }
 
 /* The panel for game g: CAROUSEL_LAUNCH, CAROUSEL_MENU_STAY or GO_TO_ROOT. */
@@ -838,7 +839,7 @@ static int game_panel(int g)
     action_wait_for_release();
     while (1)
     {
-        int count = options ? option_count(g) : 2;
+        int count = options ? option_count(g) : (option_count(g) ? 2 : 1);
         unsigned long t0 = panel_us();
         int action;
 
@@ -919,15 +920,9 @@ out:
     return ret;
 }
 
-/* Select on a cover: the game's panel, or the game itself when it has no
- * options to set. */
+/* Select on a cover: the game's panel. PLAY starts it straight away. */
 static int games_enter(int index)
 {
-    if (!option_count(index))
-    {
-        s_launch = index;
-        return CAROUSEL_LAUNCH;
-    }
     return game_panel(index);
 }
 
