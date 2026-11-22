@@ -3320,10 +3320,23 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                 uint8_t* dstA = dstAlpha ? dstAlpha + (size_t) y * dstW + ix0
                                          : NULL;
 
-                for (int32_t k = 0; k < w; k++, idx--) {
-                    if (!(mask[idx >> 3] & (1u << (idx & 7)))) continue;
-                    dst[k] = srcRgb[idx];
-                    if (dstA) dstA[k] = 255;
+                /* A mask byte at a time, its bits from idx's down: a clear
+                 * byte is skipped whole. */
+                for (int32_t k = 0; k < w;) {
+                    uint32_t m = mask[idx >> 3];
+                    int32_t n = (idx & 7) + 1;
+
+                    if (n > w - k) n = w - k;
+                    if (m == 0) {
+                        k += n;
+                        idx -= n;
+                        continue;
+                    }
+                    for (; n > 0; n--, k++, idx--) {
+                        if (!((m >> (idx & 7)) & 1)) continue;
+                        dst[k] = srcRgb[idx];
+                        if (dstA) dstA[k] = 255;
+                    }
                 }
             }
             return;
