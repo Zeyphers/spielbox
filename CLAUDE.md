@@ -207,7 +207,7 @@ omits it will silently build against whatever is in `apps/` instead.
 ./build-hw.sh ipodvideo      # explicit target name
 
 # Incremental rebuild
-cd build-hw-ipodvideo && make -j"$(nproc)" && make zip && ../bundle-theme.sh && ../bundle-help.sh && ../bundle-trim.sh && ../bundle-tools.sh
+cd build-hw-ipodvideo && make -j"$(nproc)" && make zip && ../bundle-theme.sh && ../bundle-help.sh && ../bundle-trim.sh && ../bundle-covers.sh && ../bundle-tools.sh
 
 # Non-interactive configure (reference)
 ../tools/configure --target=ipodvideo --type=n --appsdir=apps-ipod  # 5G
@@ -224,11 +224,13 @@ make clean / make veryclean
 **Theme bundling — `make zip` is not enough.** `tools/buildzip.pl` is kept as
 close to upstream as possible and knows nothing about this fork's theme, so a
 zip straight from `make zip` has **no Scrim, no first-boot `config.cfg`, no
-setting explanations and no title trimming patterns**. Follow it with the
-bundle scripts -- `../bundle-theme.sh`, `../bundle-help.sh`,
-`../bundle-trim.sh`, and for the player `../bundle-tools.sh`, which adds the
-desktop sound-scan tool as `.rockbox/tools/soundscan.exe`. `./build-hw.sh` runs
-all four and `./build-sim.sh` the first three; a bare `make zip` runs none.
+setting explanations, no title trimming patterns and no game covers**. Follow
+it with the bundle scripts -- `../bundle-theme.sh`, `../bundle-help.sh`,
+`../bundle-trim.sh`, `../bundle-covers.sh` (the Games menu's covers, from
+`apps-ipod/games/covers/` to `.rockbox/games/covers/`), and for the player
+`../bundle-tools.sh`, which adds the desktop sound-scan tool as
+`.rockbox/tools/soundscan.exe`. `./build-hw.sh` runs all five and
+`./build-sim.sh` the first four; a bare `make zip` runs none.
 
 Scrim is the only theme in the build. The others in `themes/` are published
 as their own release by `release.sh`, one zip each.
@@ -254,7 +256,7 @@ written beside it -- a `wps/classic_statusbar/*` pattern does not match those.
 `rockboxui`, storage in `simdisk/` beside it. A Windows `.exe` cross-compiles
 with `--type=as6` (that is **(A)dvanced** plus `s` and `6`; plain `--type=s6`
 silently gives a *normal* build). Follow either with `make zip` and
-`bundle-theme.sh`, `bundle-help.sh` and `bundle-trim.sh`, then unzip into
+`bundle-theme.sh`, `bundle-help.sh`, `bundle-trim.sh` and `bundle-covers.sh`, then unzip into
 `simdisk/`, or it starts themeless.
 Read `apps-ipod/sim/README.md` before touching any of it.
 

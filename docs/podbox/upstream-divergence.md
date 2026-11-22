@@ -289,6 +289,7 @@ upstream files reach the app layer by bare include name, through `api/` stubs:
 | `bundle-theme.sh` | Adds Scrim, `default-config.cfg` and the default iconset to the zip. Deletes `classic_statusbar` (the directory and the loose `.sbs`/`.rsbs` beside it) and the plugin data `buildzip.pl` copies from `apps/plugins/`. The theme is named, not globbed, so a merge cannot start shipping stock themes. |
 | `bundle-help.sh` | Ships `settings-help.txt`. Without it every **Explain** is empty and nothing else looks wrong. |
 | `bundle-trim.sh` | Ships `trim.config`, the whole of what **Trim Titles** trims. |
+| `bundle-covers.sh` | Ships the Games menu's covers from `apps-ipod/games/covers/`. Without it those games show a plain tile. |
 | `bundle-tools.sh` | Adds `soundscan.exe` and the host-built codecs it loads, as `.rockbox/tools/`. A missing tool is reported, not fatal; `release.sh` requires it. |
 | `release.sh` | Builds both targets on the build server, verifies the zips, then replaces the `Themes`, `Simulator` and `latest` releases, in that order. |
 | `docs/CREDITS` | PodBox, RockPod and Spun blocks above `For RockBox:`. Upstream's list below is untouched, trailing newline included, so merges apply. |

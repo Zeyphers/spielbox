@@ -95,6 +95,7 @@ make zip
 ../bundle-theme.sh
 ../bundle-help.sh
 ../bundle-trim.sh
+../bundle-covers.sh
 
 # Install into the player's storage. .rockbox is replaced wholesale so a file
 # dropped from the build does not linger; everything beside it -- music, the

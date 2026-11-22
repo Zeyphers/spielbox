@@ -20,19 +20,6 @@ podcraftbox.bmp
 /* Wikipedia's cover in the Games menu */
 wikipediabox.bmp
 
-/* The Rockbox games' covers in the Games menu */
-rockbloxbox.bmp
-brickmaniabox.bmp
-jewelsbox.bmp
-solitairebox.bmp
-sudokubox.bmp
-minesweeperbox.bmp
-game2048box.bmp
-chessboxbox.bmp
-spacerocksbox.bmp
-superdombox.bmp
-pacmanbox.bmp
-
 /* The Rockbox games' own bitmaps, the sizes upstream picks for 320x240 */
 _2048_tiles.48x48x24.bmp
 _2048_background.224x224x24.bmp

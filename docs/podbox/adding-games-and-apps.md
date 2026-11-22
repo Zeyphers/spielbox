@@ -61,9 +61,12 @@ things used daily.
    `exit()`. A second launch in the same boot must work.
 3. **The row**: one line in `native_games[]` in `apps-ipod/games/games_menu.c`:
    `{ title, cover_id, art, art_w, art_h, launch, cover_draw }`.
-4. **Cover**, 128x128, the first of these that exists is shown:
+4. **Cover**, 128x128 with no title on it (the menu prints that below), the first of these that exists is shown:
    - a JPEG on the card, `/Games/covers/<cover_id>.jpg` (or
-     `/.rockbox/games/covers/`), for art the user may change;
+     `/.rockbox/games/covers/`). To ship one, put it in
+     `apps-ipod/games/covers/<cover_id>.jpg`: `bundle-covers.sh` adds it to
+     the zip. Prefer this to a built-in bitmap, which is held in RAM from
+     boot (32 KB a cover);
    - `cover_draw(x, y, size)`, drawing it from the game's own data
      (DOOM's title screen);
    - a built-in bitmap: a 24-bit BMP in `apps-ipod/bitmaps/native/`, listed in

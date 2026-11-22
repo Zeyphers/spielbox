@@ -397,6 +397,7 @@ for target in $TARGETS; do
                     .rockbox/wps/scrim.sbs .rockbox/wps/scrim/volband.bmp \
                     .rockbox/docs/settings-help.txt \
                     .rockbox/trim.config \
+                    .rockbox/games/covers/rockblox.jpg \
                     .rockbox/fonts/LICENSE-Noto.txt \
                     $TOOL_WANT \
                     .rockbox/rockbox.ipod; do

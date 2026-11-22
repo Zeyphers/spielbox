@@ -51,17 +51,6 @@
 #include "games/rockbox/roms.h"
 #include "bitmaps/podcraftbox.h"
 #include "bitmaps/wikipediabox.h"
-#include "bitmaps/rockbloxbox.h"
-#include "bitmaps/brickmaniabox.h"
-#include "bitmaps/jewelsbox.h"
-#include "bitmaps/solitairebox.h"
-#include "bitmaps/sudokubox.h"
-#include "bitmaps/minesweeperbox.h"
-#include "bitmaps/game2048box.h"
-#include "bitmaps/chessboxbox.h"
-#include "bitmaps/spacerocksbox.h"
-#include "bitmaps/superdombox.h"
-#include "bitmaps/pacmanbox.h"
 
 #ifdef SIMULATOR
 void test_save_screen(const char *filename)
@@ -171,28 +160,17 @@ static const struct native_game native_games[] = {
     { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw, NULL },
     { "Undertale", "undertale", NULL, 0, 0, undertale_screen,
       undertale_cover_draw, opts_undertale },
-    { "Rockblox", "rockblox", rockbloxbox, BMPWIDTH_rockbloxbox,
-      BMPHEIGHT_rockbloxbox, rockblox_screen, NULL, NULL },
-    { "Brickmania", "brickmania", brickmaniabox, BMPWIDTH_brickmaniabox,
-      BMPHEIGHT_brickmaniabox, brickmania_screen, NULL, NULL },
-    { "Jewels", "jewels", jewelsbox, BMPWIDTH_jewelsbox,
-      BMPHEIGHT_jewelsbox, jewels_screen, NULL, NULL },
-    { "Solitaire", "solitaire", solitairebox, BMPWIDTH_solitairebox,
-      BMPHEIGHT_solitairebox, solitaire_screen, NULL, NULL },
-    { "Sudoku", "sudoku", sudokubox, BMPWIDTH_sudokubox,
-      BMPHEIGHT_sudokubox, sudoku_screen, NULL, NULL },
-    { "Minesweeper", "minesweeper", minesweeperbox, BMPWIDTH_minesweeperbox,
-      BMPHEIGHT_minesweeperbox, minesweeper_screen, NULL, NULL },
-    { "2048", "2048", game2048box, BMPWIDTH_game2048box,
-      BMPHEIGHT_game2048box, game2048_screen, NULL, NULL },
-    { "Chessbox", "chessbox", chessboxbox, BMPWIDTH_chessboxbox,
-      BMPHEIGHT_chessboxbox, chessbox_screen, NULL, NULL },
-    { "Space Rocks", "spacerocks", spacerocksbox, BMPWIDTH_spacerocksbox,
-      BMPHEIGHT_spacerocksbox, spacerocks_screen, NULL, NULL },
-    { "SuperDom", "superdom", superdombox, BMPWIDTH_superdombox,
-      BMPHEIGHT_superdombox, superdom_screen, NULL, NULL },
-    { "Pac-Man", "pacman", pacmanbox, BMPWIDTH_pacmanbox,
-      BMPHEIGHT_pacmanbox, pacbox_screen, NULL, NULL },
+    { "Rockblox", "rockblox", NULL, 0, 0, rockblox_screen, NULL, NULL },
+    { "Brickmania", "brickmania", NULL, 0, 0, brickmania_screen, NULL, NULL },
+    { "Jewels", "jewels", NULL, 0, 0, jewels_screen, NULL, NULL },
+    { "Solitaire", "solitaire", NULL, 0, 0, solitaire_screen, NULL, NULL },
+    { "Sudoku", "sudoku", NULL, 0, 0, sudoku_screen, NULL, NULL },
+    { "Minesweeper", "minesweeper", NULL, 0, 0, minesweeper_screen, NULL, NULL },
+    { "2048", "2048", NULL, 0, 0, game2048_screen, NULL, NULL },
+    { "Chessbox", "chessbox", NULL, 0, 0, chessbox_screen, NULL, NULL },
+    { "Space Rocks", "spacerocks", NULL, 0, 0, spacerocks_screen, NULL, NULL },
+    { "SuperDom", "superdom", NULL, 0, 0, superdom_screen, NULL, NULL },
+    { "Pac-Man", "pacman", NULL, 0, 0, pacbox_screen, NULL, NULL },
 };
 
 struct game
