@@ -277,6 +277,9 @@ typedef struct SWRenderer {
      * its dimmed screen). Any other use of the pixels applies them first
      * (swFlushFill). */
     bool fillPending;
+    /* The one pending fill skips the pixels in s_fillHoles: opaque tile
+     * runs blitted over it since, which replaced them. */
+    bool fillHoled;
     SWTarget* fillTarget;
     int32_t fillCount;
     SWPendingFill fills[SW_FILL_LIST];
@@ -723,6 +726,52 @@ static bool swRectUniform(const SWTarget* t, int32_t x0, int32_t y0,
     return true;
 }
 
+static void swFillLutBuild(SWFillLut* l, const SWBlendTables* bt)
+{
+    for (int32_t i = 0; i < 2048; i += 64) {
+        uint16_t red = bt->lr[i >> 6];
+
+        for (int32_t g = 0; g < 64; g++)
+            l->rg[i + g] = red | bt->lg[g];
+    }
+    for (int32_t i = 0; i < 32; i++)
+        l->b[i] = (uint8_t) bt->lb[i];
+}
+
+static __attribute__((noinline)) void swFillLutRow(uint16_t* dst, int32_t n,
+                                                  const SWFillLut* l)
+{
+    uint32_t m11 = 0xFFEu, m5 = 31u;
+    const uint8_t* rg = (const uint8_t*) l->rg;
+    const uint8_t* b = l->b;
+    SWWord* w;
+
+    __asm__("" : "+r"(m11), "+r"(m5), "+r"(rg), "+r"(b));
+#define SW_LUT_PX(d, sr, sb) \
+    ((uint32_t) *(const uint16_t*) (rg + (((d) >> (sr)) & m11)) | \
+     b[((d) >> (sb)) & m5])
+    if (((uintptr_t) dst & 2u) != 0 && n > 0) {
+        uint32_t d = *dst;
+
+        *dst++ = (uint16_t) SW_LUT_PX(d, 4, 0);
+        n--;
+    }
+    w = (SWWord*) dst;
+    for (; n >= 4; n -= 4, w += 2) {
+        uint32_t p = w[0], q = w[1];
+
+        w[0] = SW_LUT_PX(p, 4, 0) | SW_LUT_PX(p, 20, 16) << 16;
+        w[1] = SW_LUT_PX(q, 4, 0) | SW_LUT_PX(q, 20, 16) << 16;
+    }
+    dst = (uint16_t*) w;
+    for (; n > 0; n--, dst++) {
+        uint32_t d = *dst;
+
+        *dst = (uint16_t) SW_LUT_PX(d, 4, 0);
+    }
+#undef SW_LUT_PX
+}
+
 /* swApplyFillTables for a large fill on a target without alpha: two table
  * reads a pixel instead of three. The masks and table bases are hidden from
  * the compiler so each stays in a register: as constants, each index costs
@@ -732,9 +781,6 @@ static void swApplyFillLut(SWTarget* t, int32_t x0, int32_t y0,
                            int32_t x1, int32_t y1, SWFillLut* l,
                            const SWBlendTables* bt)
 {
-    uint32_t m11 = 0xFFEu, m5 = 31u;
-    const uint8_t* rg;
-    const uint8_t* b;
     uint16_t c;
 
     /* Over one colour, as a glow over a cleared screen is, the result is
@@ -746,47 +792,10 @@ static void swApplyFillLut(SWTarget* t, int32_t x0, int32_t y0,
                             (size_t) (x1 - x0), c);
         return;
     }
-    for (int32_t i = 0; i < 2048; i += 64) {
-        uint16_t red = bt->lr[i >> 6];
-
-        for (int32_t g = 0; g < 64; g++)
-            l->rg[i + g] = red | bt->lg[g];
-    }
-    for (int32_t i = 0; i < 32; i++)
-        l->b[i] = (uint8_t) bt->lb[i];
-    rg = (const uint8_t*) l->rg;
-    b = l->b;
-    __asm__("" : "+r"(m11), "+r"(m5), "+r"(rg), "+r"(b));
-
-#define SW_LUT_PX(d, sr, sb) \
-    ((uint32_t) *(const uint16_t*) (rg + (((d) >> (sr)) & m11)) | \
-     b[((d) >> (sb)) & m5])
-    for (int32_t y = y0; y < y1; y++) {
-        uint16_t* dst = t->rgb + (size_t) y * (size_t) t->w + (size_t) x0;
-        int32_t n = x1 - x0;
-        SWWord* w;
-
-        if (((uintptr_t) dst & 2u) != 0 && n > 0) {
-            uint32_t d = *dst;
-
-            *dst++ = (uint16_t) SW_LUT_PX(d, 4, 0);
-            n--;
-        }
-        w = (SWWord*) dst;
-        for (; n >= 4; n -= 4, w += 2) {
-            uint32_t p = w[0], q = w[1];
-
-            w[0] = SW_LUT_PX(p, 4, 0) | SW_LUT_PX(p, 20, 16) << 16;
-            w[1] = SW_LUT_PX(q, 4, 0) | SW_LUT_PX(q, 20, 16) << 16;
-        }
-        dst = (uint16_t*) w;
-        for (; n > 0; n--, dst++) {
-            uint32_t d = *dst;
-
-            *dst = (uint16_t) SW_LUT_PX(d, 4, 0);
-        }
-    }
-#undef SW_LUT_PX
+    swFillLutBuild(l, bt);
+    for (int32_t y = y0; y < y1; y++)
+        swFillLutRow(t->rgb + (size_t) y * (size_t) t->w + (size_t) x0,
+                     x1 - x0, l);
 }
 
 /* Applies q's tables after p's: each channel's result depends only on that
@@ -815,6 +824,49 @@ static void swApplyFill(SWRenderer* r, SWTarget* t, int32_t x0, int32_t y0,
     swApplyFillTables(t, x0, y0, x1, y1, bt);
 }
 
+/* Pixels of the pending fill's target that an opaque blit has replaced
+ * since the fill, a bit each. */
+#define SW_HOLE_W 320
+#define SW_HOLE_H 240
+static uint32_t s_fillHoles[SW_HOLE_H][SW_HOLE_W / 32];
+
+/* The first bit at or after x, before end, that is set (flip 0) or clear
+ * (flip ~0); end if none. */
+static int32_t swBitFind(const uint32_t* bits, int32_t x, int32_t end,
+                         uint32_t flip) {
+    while (x < end) {
+        uint32_t v = (bits[x >> 5] ^ flip) >> (x & 31);
+
+        if (v != 0) {
+            x += __builtin_ctz(v);
+            return x < end ? x : end;
+        }
+        x = (x | 31) + 1;
+    }
+    return end;
+}
+
+static void swFlushFillHoles(SWRenderer* r) {
+    SWTarget* t = r->fillTarget;
+    const SWPendingFill* f = &r->fills[0];
+
+    r->fillPending = false;
+    r->fillHoled = false;
+    r->fillCount = 0;
+    swFillLutBuild(&r->fillLut, &f->bt);
+    for (int32_t y = f->y0; y < f->y1; y++) {
+        const uint32_t* bits = s_fillHoles[y];
+        uint16_t* row = t->rgb + (size_t) y * (size_t) t->w;
+
+        for (int32_t x = f->x0; x < f->x1;) {
+            int32_t e = swBitFind(bits, x, f->x1, 0);
+
+            if (e > x) swFillLutRow(row + x, e - x, &r->fillLut);
+            x = swBitFind(bits, e, f->x1, ~0u);
+        }
+    }
+}
+
 static void swFlushFill(SWRenderer* r) {
     SWTarget* t = r->fillTarget;
     const SWPendingFill* f = r->fills;
@@ -822,6 +874,10 @@ static void swFlushFill(SWRenderer* r) {
     bool sameColumns = true;
 
     if (!r->fillPending) return;
+    if (r->fillHoled) {
+        swFlushFillHoles(r);
+        return;
+    }
     y0 = f[0].y0;
     y1 = f[0].y1;
     r->fillPending = false;
@@ -4615,8 +4671,9 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
             SWPendingFill* last = r->fillPending ? &r->fills[r->fillCount - 1]
                                                  : NULL;
 
-            if (last && r->fillTarget == t && last->x0 == x0 &&
-                last->y0 == y0 && last->x1 == x1 && last->y1 == y1) {
+            if (last && !r->fillHoled && r->fillTarget == t &&
+                last->x0 == x0 && last->y0 == y0 && last->x1 == x1 &&
+                last->y1 == y1) {
                 /* Same rectangle, nothing drawn since: each channel of the
                  * result depends only on that channel of the pixel under it,
                  * so applying the pending tables and then these is one
@@ -4624,7 +4681,8 @@ static void swFillRectFb(SWRenderer* r, int32_t x0, int32_t y0, int32_t x1, int3
                 swComposeFill(&last->bt, &bt, t->alpha != NULL);
                 return;
             }
-            if (!last || r->fillTarget != t || r->fillCount == SW_FILL_LIST)
+            if (!last || r->fillTarget != t || r->fillCount == SW_FILL_LIST ||
+                r->fillHoled)
                 swFlushFill(r);
             last = &r->fills[r->fillCount++];
             r->fillPending = true;
@@ -7116,11 +7174,75 @@ static __attribute__((noinline)) void swPremulRow(uint16_t* dst, uint8_t* dstA,
     }
 }
 
+/* An opaque run blitted over a large pending fill, as a room's floor over
+ * its darkening is: the blit replaces the run's pixels, so they are marked
+ * and the fill later skips them. False when the fill must be flushed as
+ * usual first. */
+static __attribute__((noinline)) bool
+swFillHoleRun(SWRenderer* r, const SWTileCacheRun* run, int32_t offX,
+              int32_t offY) {
+    SWTarget* t = swCurrentTargetInfo(r);
+    const SWPendingFill* f = &r->fills[0];
+    int32_t y0 = r->clipY0 - run->originY - offY;
+    int32_t y1 = r->clipY1 - run->originY - offY;
+    int32_t xMin = r->clipX0 - run->originX - offX;
+    int32_t xMax = r->clipX1 - run->originX - offX;
+    uint16_t c;
+
+    if (!r->fillPending || r->fillCount != 1 || r->fillTarget != t ||
+        !r->blendEnabled || t->rgb == nullptr || t->alpha != nullptr ||
+        t->w > SW_HOLE_W || t->h > SW_HOLE_H || run->alpha != nullptr ||
+        run->rowStart == nullptr ||
+        (f->x1 - f->x0) * (f->y1 - f->y0) < 4096)
+        return false;
+    if (!r->fillHoled) {
+        /* Over one colour the fill is one cheap colour; flush it so. */
+        if (swRectUniform(t, f->x0, f->y0, f->x1, f->y1, &c)) return false;
+        memset(s_fillHoles[f->y0], 0,
+               (size_t) (f->y1 - f->y0) * sizeof(s_fillHoles[0]));
+        r->fillHoled = true;
+    }
+    if (y0 < f->y0 - run->originY - offY) y0 = f->y0 - run->originY - offY;
+    if (y1 > f->y1 - run->originY - offY) y1 = f->y1 - run->originY - offY;
+    if (y0 < 0) y0 = 0;
+    if (y1 > run->h) y1 = run->h;
+    for (int32_t y = y0; y < y1; y++) {
+        uint32_t* bits = s_fillHoles[y + run->originY + offY];
+
+        for (int32_t i = run->rowStart[y]; i < run->rowStart[y + 1]; i++) {
+            const SWTileSpan* span = &run->spans[i];
+            int32_t sx0 = span->x0 < xMin ? xMin : span->x0;
+            int32_t sx1 = span->x1 > xMax ? xMax : span->x1;
+            int32_t d0, d1;
+
+            if (span->x0 >= xMax) break;
+            if (sx1 <= sx0) continue;
+            d0 = sx0 + run->originX + offX;
+            d1 = sx1 + run->originX + offX;
+            if (d0 < f->x0) d0 = f->x0;
+            if (d1 > f->x1) d1 = f->x1;
+            if (d0 < d1) {
+                int32_t wa = d0 >> 5, wb = (d1 - 1) >> 5;
+                uint32_t ma = ~0u << (d0 & 31);
+                uint32_t mb = ~0u >> (31 - ((d1 - 1) & 31));
+
+                if (wa == wb) {
+                    bits[wa] |= ma & mb;
+                } else {
+                    bits[wa] |= ma;
+                    for (int32_t w = wa + 1; w < wb; w++) bits[w] = ~0u;
+                    bits[wb] |= mb;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
-    SWTarget* t = swCurrentTarget(r);
+    SWTarget* t;
     int32_t offX, offY;
 
-    if (t == nullptr || t->rgb == nullptr) return;
     if (r->axisFastScaled) {
         offX = r->axisScaleTxFix / 65536;
         offY = r->axisScaleTyFix / 65536;
@@ -7130,6 +7252,10 @@ static void swTileCacheBlitRun(SWRenderer* r, const SWTileCacheRun* run) {
     }
     offX += r->tileCache.blitDx;
     offY += r->tileCache.blitDy;
+    /* A holed fill stays pending: its target settled when it was queued. */
+    if (swFillHoleRun(r, run, offX, offY)) t = swCurrentTargetInfo(r);
+    else t = swCurrentTarget(r);
+    if (t == nullptr || t->rgb == nullptr) return;
     /* Only the rows and spans in view: the rest of a wide room costs
      * nothing. Spans are in row order, and left to right within a row. */
     if (run->rowStart != nullptr) {
