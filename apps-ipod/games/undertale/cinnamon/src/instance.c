@@ -193,17 +193,31 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
         }
         // If both are 0, direction stays unchanged
     } else {
+#ifdef USE_FLOAT_REALS
+        /* One double multiply rounds to the divide's float for every
+         * atan2f result, and 360.0f - dd to the double subtraction's
+         * (both checked exhaustively). */
+        GMLReal dd = clampFloat((double) GMLReal_atan2(inst->vspeed, inst->hspeed) * (180.0 / M_PI));
+        if (dd <= 0.0f) {
+            inst->direction = (float) -dd;
+        } else {
+            inst->direction = 360.0f - dd;
+        }
+#else
         GMLReal dd = clampFloat(180.0 * GMLReal_atan2(inst->vspeed, inst->hspeed) / M_PI);
         if (dd <= 0.0) {
             inst->direction = (float) -dd;
         } else {
             inst->direction = (float) (360.0 - dd);
         }
+#endif
     }
 
     // Round direction if very close to integer
     inst->direction = snapNearInteger(inst->direction);
-    inst->direction = (float) GMLReal_fmod((GMLReal) inst->direction, 360.0);
+    /* fmod leaves (0, 360) as it is; it turns -0 into +0. */
+    if (!(inst->direction > 0.0f && inst->direction < 360.0f))
+        inst->direction = (float) GMLReal_fmod((GMLReal) inst->direction, 360.0);
 
     // Speed
     inst->speed = (float) GMLReal_sqrt(inst->hspeed * inst->hspeed + inst->vspeed * inst->vspeed);
