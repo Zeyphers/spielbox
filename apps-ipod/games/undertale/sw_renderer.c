@@ -3835,8 +3835,26 @@ static bool swDrawTextureQuadAxisFastBlit(SWRenderer* r, SWTarget* t,
  * divisor of each other, and the source step per screen pixel if so. */
 static bool swAxisIntStep(float d, float dScreen, float* step)
 {
-    float ratio = dScreen / d;
-    int32_t k;
+    float ratio;
+    int32_t k, id, is;
+
+    /* Whole numbers below 1000, as sprite sizes are: a ratio that is not a
+     * whole number is at least 1/999 from one, past the 0.001 allowed, so
+     * the test is divisibility, and the step one divide or none. */
+    if (swFloatIsInt(d, &id) && swFloatIsInt(dScreen, &is) && id != 0 &&
+        is != 0 && id > -1000 && id < 1000 && is > -1000 && is < 1000) {
+        int32_t ad = id < 0 ? -id : id, as = is < 0 ? -is : is;
+
+        if (ad % as == 0) {
+            *step = (float) (id / is);
+            return true;
+        }
+        if (as % ad != 0) return false;
+        /* d / dScreen is exactly 1 / (dScreen / d), so both round alike. */
+        *step = 1.0f / (float) (is / id);
+        return true;
+    }
+    ratio = dScreen / d;
 
     if (!swFloatNearInt(ratio, &k) &&
         (ratio == 0.0f || !swFloatNearInt(1.0f / ratio, &k)))
