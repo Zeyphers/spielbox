@@ -3145,6 +3145,163 @@ static void trail_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath Asriel's trails (native)\n");
 }
 
+/* ---- draw_self_border_true ----------------------------------------- */
+
+/* A battle monster drawn clipped to the bullet board, as many monsters'
+ * Draw does each frame:
+ *     l = 0; t = 0; w = sprite_width; h = sprite_height;
+ *     offx = argument0; offy = argument1;
+ *     ll = obj_lborder.x - x + 1 - offx;
+ *     tt = global.idealborder[2] - y + 1 - offy;
+ *     ww = x + w - obj_rborder.x - 1; hh = y + h - global.idealborder[3] - 1;
+ *     if (ll > 0) l += ll; if (tt > 0) t += tt;
+ *     if (ww > 0) w -= ww; if (hh > 0) h -= hh;
+ *     w = round(w); h = round(h); l = round(l); t = round(t);
+ *     if (w + offx > 0 && h + offy > 0 && l < w && t < h)
+ *         draw_sprite_part(sprite_index, image_index, l, t, w - l + offx,
+ *                          h - t + offy, x + l - offx, y + t - offy);
+ * The native script does the same with the VM's own arithmetic and leaves
+ * the ten variables as the script does; values that are not numbers, or a
+ * missing border, go to the interpreter. */
+#define UT_BORDER_SCRIPT "gml_Script_draw_self_border_true"
+#define UT_BORDER_LENGTH 884u
+
+static int32_t s_border_code = -1, s_border_lobj, s_border_robj;
+static int32_t s_border_ideal, s_bv[10];
+static int16_t s_border_sw, s_border_sh, s_border_spr, s_border_img;
+static BuiltinFunc s_border_round, s_border_part;
+
+static RValue border_round(VMContext *ctx, RValue v)
+{
+    return vap_call(ctx, s_border_round, &v, 1);
+}
+
+static bool border_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance, *lb, *rb;
+    Instance *global = ctx->globalScopeInstance;
+    RValue ideal, *i2, *i3, v[6], l, t, w, h, offx, offy, ll, tt, ww, hh;
+    const RValue zero = RValue_makeInt32(0), one = RValue_makeInt32(1);
+
+    *result = RValue_makeUndefined();
+    if (self == NULL || global == NULL || ctx->scriptArgCount < 2 ||
+        ctx->scriptArgs == NULL || !fp_is_number(ctx->scriptArgs[0]) ||
+        !fp_is_number(ctx->scriptArgs[1]))
+        return false;
+    lb = VM_findInstanceByTarget(ctx, s_border_lobj);
+    rb = VM_findInstanceByTarget(ctx, s_border_robj);
+    ideal = Instance_getSelfVar(global, s_border_ideal);
+    if (lb == NULL || rb == NULL || ideal.type != RVALUE_ARRAY ||
+        ideal.array == NULL)
+        return false;
+    i2 = GMLArray_slot(ideal.array, 2);
+    i3 = GMLArray_slot(ideal.array, 3);
+    if (i2 == NULL || i3 == NULL || !fp_is_number(*i2) || !fp_is_number(*i3))
+        return false;
+    v[0] = VMBuiltins_getVariable(ctx, self, s_border_sw, "sprite_width", -1);
+    v[1] = VMBuiltins_getVariable(ctx, self, s_border_sh, "sprite_height", -1);
+    v[2] = VMBuiltins_getVariable(ctx, self, s_wf_x, "x", -1);
+    v[3] = VMBuiltins_getVariable(ctx, self, s_wf_y, "y", -1);
+    v[4] = VMBuiltins_getVariable(ctx, lb, s_wf_x, "x", -1);
+    v[5] = VMBuiltins_getVariable(ctx, rb, s_wf_x, "x", -1);
+    for (int i = 0; i < 6; i++)
+        if (!fp_is_number(v[i]))
+        {
+            for (int j = 0; j < 6; j++)
+                RValue_free(&v[j]);
+            return false;
+        }
+    l = zero;
+    t = zero;
+    w = v[0];
+    h = v[1];
+    offx = ctx->scriptArgs[0];
+    offy = ctx->scriptArgs[1];
+    ll = snow_sub(snow_add(snow_sub(v[4], v[2]), one), offx);
+    tt = snow_sub(snow_add(snow_sub(*i2, v[3]), one), offy);
+    ww = snow_sub(snow_sub(snow_add(v[2], w), v[5]), one);
+    hh = snow_sub(snow_sub(snow_add(v[3], h), *i3), one);
+    if (snow_cmp(ll, zero) > 0) l = snow_add(l, ll);
+    if (snow_cmp(tt, zero) > 0) t = snow_add(t, tt);
+    if (snow_cmp(ww, zero) > 0) w = snow_sub(w, ww);
+    if (snow_cmp(hh, zero) > 0) h = snow_sub(h, hh);
+    w = border_round(ctx, w);
+    h = border_round(ctx, h);
+    l = border_round(ctx, l);
+    t = border_round(ctx, t);
+    Instance_setSelfVar(self, s_bv[0], l);
+    Instance_setSelfVar(self, s_bv[1], t);
+    Instance_setSelfVar(self, s_bv[2], w);
+    Instance_setSelfVar(self, s_bv[3], h);
+    Instance_setSelfVar(self, s_bv[4], offx);
+    Instance_setSelfVar(self, s_bv[5], offy);
+    Instance_setSelfVar(self, s_bv[6], ll);
+    Instance_setSelfVar(self, s_bv[7], tt);
+    Instance_setSelfVar(self, s_bv[8], ww);
+    Instance_setSelfVar(self, s_bv[9], hh);
+    if (snow_cmp(snow_add(w, offx), zero) > 0 &&
+        snow_cmp(snow_add(h, offy), zero) > 0 && snow_cmp(l, w) < 0 &&
+        snow_cmp(t, h) < 0)
+    {
+        RValue args[8], r;
+
+        args[0] = VMBuiltins_getVariable(ctx, self, s_border_spr,
+                                         "sprite_index", -1);
+        args[1] = VMBuiltins_getVariable(ctx, self, s_border_img,
+                                         "image_index", -1);
+        args[2] = l;
+        args[3] = t;
+        args[4] = snow_add(snow_sub(w, l), offx);
+        args[5] = snow_add(snow_sub(h, t), offy);
+        args[6] = snow_sub(snow_add(v[2], l), offx);
+        args[7] = snow_sub(snow_add(v[3], t), offy);
+        r = vap_call(ctx, s_border_part, args, 8);
+        RValue_free(&r);
+    }
+    return true;
+}
+
+static int32_t border_object(VMContext *ctx, const char *name)
+{
+    for (uint32_t i = 0; i < ctx->dataWin->objt.count; i++)
+        if (ctx->dataWin->objt.objects[i].name != NULL &&
+            strcmp(ctx->dataWin->objt.objects[i].name, name) == 0)
+            return (int32_t) i;
+    return -1;
+}
+
+static void border_init(VMContext *ctx)
+{
+    static const char *names[10] = { "l", "t", "w", "h", "offx", "offy",
+                                      "ll", "tt", "ww", "hh" };
+    int32_t code = fp_find_code(ctx, UT_BORDER_SCRIPT);
+
+    s_border_code = -1;
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_BORDER_LENGTH)
+        return;
+    for (int i = 0; i < 10; i++)
+        if ((s_bv[i] = vap_var(ctx, names[i])) < 0)
+            return;
+    s_border_lobj = border_object(ctx, "obj_lborder");
+    s_border_robj = border_object(ctx, "obj_rborder");
+    s_border_ideal = fp_var(ctx, "idealborder");
+    s_border_sw = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_width");
+    s_border_sh = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_height");
+    s_border_spr = (int16_t) VMBuiltins_resolveBuiltinVarId("sprite_index");
+    s_border_img = (int16_t) VMBuiltins_resolveBuiltinVarId("image_index");
+    s_border_round = VM_findBuiltin(ctx, "round");
+    s_border_part = VM_findBuiltin(ctx, "draw_sprite_part");
+    if (s_border_lobj < 0 || s_border_robj < 0 || s_border_ideal < 0 ||
+        s_border_sw == BUILTIN_VAR_UNKNOWN || s_border_sh == BUILTIN_VAR_UNKNOWN ||
+        s_border_spr == BUILTIN_VAR_UNKNOWN ||
+        s_border_img == BUILTIN_VAR_UNKNOWN || s_border_round == NULL ||
+        s_border_part == NULL || s_wf_x == BUILTIN_VAR_UNKNOWN ||
+        s_wf_y == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_border_code = code;
+    ut_log("UNDERTALE: fastpath battle-board border draw (native)\n");
+}
+
 /* ---- obj_hotlandsign Draw -------------------------------------------- */
 
 /* The scrolling sign before Hotland: a box, the text strip, a 60 x 5 grid
@@ -4626,6 +4783,7 @@ void ut_fastpath_init(VMContext *ctx)
     helix_init(ctx);
     pollen_init(ctx);
     trail_init(ctx);
+    border_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -4751,6 +4909,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return plava_native(ctx, result);
     if (code_index >= 0 && code_index == s_trail_code)
         return trail_native(ctx, result);
+    if (code_index >= 0 && code_index == s_border_code)
+        return border_native(ctx, result);
     if (code_index >= 0 && code_index == s_pollen_code)
         return pollen_native(ctx, result);
     if (code_index >= 0 && code_index == s_conv_code)
