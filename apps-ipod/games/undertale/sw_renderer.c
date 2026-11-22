@@ -3233,6 +3233,25 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
             }
             return;
         }
+        /* The same mirrored, as a sprite flipped by a negative xscale is:
+         * the texel index steps down a pixel at a time. */
+        if (uStep == -65536 && vStep == 65536 && mask && w > 0 &&
+            iy1 > iy0 && u0 < texW && u0 - (w - 1) >= 0 && v0 >= 0 &&
+            v0 + (iy1 - iy0) <= texH) {
+            for (int32_t y = iy0; y < iy1; y++) {
+                int32_t idx = (v0 + (y - iy0)) * texW + u0;
+                uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
+                uint8_t* dstA = dstAlpha ? dstAlpha + (size_t) y * dstW + ix0
+                                         : NULL;
+
+                for (int32_t k = 0; k < w; k++, idx--) {
+                    if (!(mask[idx >> 3] & (1u << (idx & 7)))) continue;
+                    dst[k] = srcRgb[idx];
+                    if (dstA) dstA[k] = 255;
+                }
+            }
+            return;
+        }
         for (int32_t y = iy0; y < iy1; y++) {
             int32_t ty = v >> 16;
             if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
