@@ -23,6 +23,7 @@ int rb_atexit(void (*fn)(void))
 void rbport_exit(int status)
 {
     longjmp(exit_env, status != 0 ? status : EXIT_MAGIC);
+    __builtin_unreachable();
 }
 
 void rbport__exit(int status)

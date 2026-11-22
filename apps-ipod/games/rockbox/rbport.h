@@ -70,7 +70,6 @@ enum plugin_status {
     PLUGIN_GOTO_ROOT,
     PLUGIN_ERROR = -1,
 };
-#define PLUGIN_OTHER PLUGIN_OK
 
 /* The game's buffer: one core_alloc() per launch, freed by rbport_run(). */
 void *plugin_get_buffer(size_t *buffer_size);

@@ -1620,9 +1620,6 @@ static void delete_save_file( void )
     remove( buf );
 }
 
-#ifdef write
-#   undef write
-#endif
 static int save_write( int fd, const void *buf, size_t count, int *checksum )
 {
     size_t i;
@@ -1633,9 +1630,6 @@ static int save_write( int fd, const void *buf, size_t count, int *checksum )
     return 0;
 }
 
-#ifdef read
-#   undef read
-#endif
 static int save_read( int fd, void *buf, size_t count, int *checksum )
 {
     size_t i;

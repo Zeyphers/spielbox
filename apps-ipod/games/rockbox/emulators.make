@@ -23,7 +23,9 @@ EMU_chip8 := chip8.c
 
 EMULATORS := rockboy pacbox zxbox chip8
 
-$(EMU_OBJ_DIR)/%.o: $(EMU_DIR)/%.c
+# Not in SOURCES, so the generated headers they include are named here.
+$(EMU_OBJ_DIR)/%.o: $(EMU_DIR)/%.c | $(BUILDDIR)/sysfont.h \
+    $(BUILDDIR)/lang/lang.h $(BMPHFILES)
 	$(SILENT)mkdir -p $(dir $@)
 	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(EMU_FLAGS) -c $< -o $@
 

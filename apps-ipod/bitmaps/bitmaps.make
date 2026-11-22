@@ -42,6 +42,17 @@ BMPHFILES = $(BMPINCDIR)/default_icons.h \
 	$(BMPINCDIR)/podboxnoart.h \
 	$(BMPINCDIR)/podcraftbox.h \
 	$(BMPINCDIR)/wikipediabox.h \
+	$(BMPINCDIR)/rockbloxbox.h \
+	$(BMPINCDIR)/brickmaniabox.h \
+	$(BMPINCDIR)/jewelsbox.h \
+	$(BMPINCDIR)/solitairebox.h \
+	$(BMPINCDIR)/sudokubox.h \
+	$(BMPINCDIR)/minesweeperbox.h \
+	$(BMPINCDIR)/game2048box.h \
+	$(BMPINCDIR)/chessboxbox.h \
+	$(BMPINCDIR)/spacerocksbox.h \
+	$(BMPINCDIR)/superdombox.h \
+	$(BMPINCDIR)/pacmanbox.h \
 	$(BMPINCDIR)/_2048_background.h \
 	$(BMPINCDIR)/_2048_tiles.h \
 	$(BMPINCDIR)/brickmania_ball.h \
