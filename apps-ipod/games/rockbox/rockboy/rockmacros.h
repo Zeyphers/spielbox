@@ -20,7 +20,7 @@
 #ifndef __ROCKMACROS_H__
 #define __ROCKMACROS_H__
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 
 #define malloc(a) my_malloc(a)
 void *my_malloc(size_t size);
@@ -51,31 +51,7 @@ void dynamic_recompile (struct dynarec_block *newblock);
 #define IBSS_ATTR
 #endif
 
-/* only 1 fixed argument for open, since variadic macros don't except empty
- * variable parameters */
-#define open(a, ...)       rb->open((a), __VA_ARGS__)
-#define lseek(a,b,c)    rb->lseek((a),(b),(c))
-#define close(a)        rb->close((a))
-#define read(a,b,c)     rb->read((a),(b),(c))
-#define write(a,b,c)    rb->write((a),(b),(c))
-#define strcat(a,b)     rb->strcat((a),(b))
-#define memset(a,b,c)   rb->memset((a),(b),(c))
-#define strcpy(a,b)     rb->strcpy((a),(b))
-#define strlcpy(a,b,c)  rb->strlcpy((a),(b),(c))
-#define strlen(a)       rb->strlen((a))
-#define strcmp(a,b)     rb->strcmp((a),(b))
-#define strchr(a,b)     rb->strchr((a),(b))
-#define strrchr(a,b)    rb->strrchr((a),(b))
-#define strcasecmp(a,b) rb->strcasecmp((a),(b))
-#define srand(a)        rb->srand((a))
-#define rand()          rb->rand()
-#define atoi(a)         rb->atoi((a))
-#define strcat(a,b)     rb->strcat((a),(b))
-#define snprintf(...)   rb->snprintf(__VA_ARGS__)
-#define fdprintf(...)    rb->fdprintf(__VA_ARGS__)
 
-/* Using #define isn't enough with GCC 4.0.1 */
-void* memcpy(void* dst, const void* src, size_t size) ICODE_ATTR;
 
 struct options {
    int A, B, START, SELECT, MENU;

@@ -53,6 +53,7 @@
 #include "system/activity.h"
 #include "system/shutdown.h"
 #include "playlist/playlist.h"
+#include "audio/pcmbuf.h"
 #include "screens/browse/browser.h"
 
 #define DEBUGF(...) do { } while (0)
@@ -73,11 +74,16 @@ enum plugin_status {
 
 /* The game's buffer: one core_alloc() per launch, freed by rbport_run(). */
 void *plugin_get_buffer(size_t *buffer_size);
+/* Everything the core can spare, with playback stopped; freed the same way. */
+void *plugin_get_audio_buffer(size_t *buffer_size);
+void plugin_release_audio_buffer(void);
 /* The path upstream's game had, which names its .cfg and .score files. */
 const char *plugin_get_current_filename(void);
 
 /* Run a game's plugin_start, by name (rockblox -> "rockblox"), with the
- * theme off and the screen its own. Returns a GO_TO_* for the menu. */
-int rbport_run(enum plugin_status (*start)(const void *), const char *name);
+ * theme off and the screen its own; an emulator's param is the ROM's path.
+ * Returns a GO_TO_* for the menu. */
+int rbport_run(enum plugin_status (*start)(const void *), const char *name,
+               const char *param);
 
 #endif

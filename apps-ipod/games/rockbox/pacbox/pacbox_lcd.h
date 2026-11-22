@@ -25,7 +25,7 @@
 #ifndef _PACBOX_LCD_H
 #define _PACBOX_LCD_H
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 
 void blit_display(fb_data* lcd_framebuffer, unsigned char* vbuf);
 

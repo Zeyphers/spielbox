@@ -62,7 +62,7 @@ void ev_poll(void)
 
     do
     {
-        btn = rb->button_get(false);
+        btn = button_get(false);
         /* BUTTON_NONE doesn't necessarily mean no button is pressed,
          * it just means the button queue became empty for this tick.
          * One can only be sure that no button is pressed by
@@ -71,7 +71,7 @@ void ev_poll(void)
         {
             /* loop only until all button events are popped off */
             quit = true;
-            btn = rb->button_status();
+            btn = button_status();
         }
         buttons |= btn;
 #if defined(HAVE_SCROLLWHEEL) && !defined(ROCKBOY_SCROLLWHEEL)
@@ -87,14 +87,14 @@ void ev_poll(void)
     oldbuttonstate = buttons;
 #if (LCD_WIDTH == 160) && (LCD_HEIGHT == 128) && (LCD_DEPTH == 2)
     static unsigned int holdbutton;
-    if (rb->button_hold()&~holdbutton)
+    if (button_hold()&~holdbutton)
         fb.mode=(fb.mode+1)%4;
-    holdbutton=rb->button_hold();
+    holdbutton=button_hold();
 #endif
 
 #ifdef HAVE_WHEEL_POSITION
     /* Get the current wheel position - 0..95 or -1 for untouched */
-    wheel = rb->wheel_status(); 
+    wheel = wheel_status(); 
 
     /* Convert to number from 0 to 7 - clockwise from top */
     if ( wheel > 0 ){
@@ -212,12 +212,12 @@ void ev_poll(void)
         }
 #endif
 #if CONFIG_KEYPAD == IPOD_4G_PAD
-        if(rb->button_hold()) {
+        if(button_hold()) {
 #else
         if(pressed & options.MENU) {
 #endif
 #ifdef HAVE_WHEEL_POSITION
-            rb->wheel_send_events(true);
+            wheel_send_events(true);
 #endif
             if (do_user_menu() == USER_MENU_QUIT) 
             {
@@ -225,7 +225,7 @@ void ev_poll(void)
                 cleanshut=1;
             }
 #ifdef HAVE_WHEEL_POSITION
-            rb->wheel_send_events(false);
+            wheel_send_events(false);
 #endif
         }
 
@@ -268,7 +268,7 @@ void vid_update(int scanline)
     static fb_data *lcd_fb = NULL;
     if (!lcd_fb)
     {
-        struct viewport *vp_main = *(rb->screens[SCREEN_MAIN]->current_viewport);
+        struct viewport *vp_main = *((&screens[SCREEN_MAIN])->current_viewport);
         lcd_fb = vp_main->buffer->fb_ptr;
     }
     int scanline_remapped;
@@ -298,7 +298,7 @@ void vid_update(int scanline)
         }
         cnt ++;
     }
-    rb->lcd_update_rect(0, (scanline/2) & ~7, LCD_WIDTH, 8);
+    lcd_update_rect(0, (scanline/2) & ~7, LCD_WIDTH, 8);
 #elif (LCD_HEIGHT == 128) && (LCD_DEPTH == 2) /* iriver H1x0, Samsung YH920 */
     if (fb.mode==1)
         scanline-=16;
@@ -313,7 +313,7 @@ void vid_update(int scanline)
                       ((scan.buf[3][cnt]&0x3)<<6);
         cnt++;
     }
-    rb->lcd_update_rect(0, scanline & ~3, LCD_WIDTH, 4);
+    lcd_update_rect(0, scanline & ~3, LCD_WIDTH, 4);
 #elif defined(HAVE_LCD_COLOR)
     /* handled in lcd.c now */
 #endif /* LCD_HEIGHT */

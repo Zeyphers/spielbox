@@ -24,7 +24,7 @@
  * KIND, either express or implied.
  *
  ****************************************************************************/
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "wsg3.h"
 
 struct wsg3 wsg3;

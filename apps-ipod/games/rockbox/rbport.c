@@ -9,6 +9,7 @@
 static jmp_buf exit_env;
 static void (*atexit_handler)(void);
 static int buf_handle;
+static int audio_handle;
 static char cur_file[MAX_PATH];
 
 int rb_atexit(void (*fn)(void))
@@ -62,6 +63,36 @@ void *plugin_get_buffer(size_t *buffer_size)
     return core_get_data(buf_handle);
 }
 
+void *plugin_get_audio_buffer(size_t *buffer_size)
+{
+    static size_t size;
+
+    if (audio_handle <= 0)
+    {
+        audio_stop();
+        audio_handle = core_alloc_maximum(&size, NULL);
+        if (audio_handle <= 0)
+        {
+            if (buffer_size)
+                *buffer_size = 0;
+            return NULL;
+        }
+        core_pin(audio_handle);
+    }
+    if (buffer_size)
+        *buffer_size = size;
+    return core_get_data(audio_handle);
+}
+
+void plugin_release_audio_buffer(void)
+{
+    if (audio_handle > 0)
+    {
+        core_unpin(audio_handle);
+        audio_handle = core_free(audio_handle);
+    }
+}
+
 const char *plugin_get_current_filename(void)
 {
     return cur_file;
@@ -88,7 +119,8 @@ static void screen_take(bool on)
     }
 }
 
-int rbport_run(enum plugin_status (*start)(const void *), const char *name)
+int rbport_run(enum plugin_status (*start)(const void *), const char *name,
+               const char *param)
 {
     enum plugin_status ret;
     int exit_ret;
@@ -100,7 +132,7 @@ int rbport_run(enum plugin_status (*start)(const void *), const char *name)
 
     exit_ret = setjmp(exit_env);
     if (exit_ret == 0)
-        ret = start(NULL);
+        ret = start(param);
     else if (exit_ret == EXIT_MAGIC)
         ret = PLUGIN_OK;
     else if (exit_ret < INTERNAL_PLUGIN_RETVAL_START)
@@ -117,6 +149,7 @@ int rbport_run(enum plugin_status (*start)(const void *), const char *name)
         core_unpin(buf_handle);
         buf_handle = core_free(buf_handle);
     }
+    plugin_release_audio_buffer();
     screen_take(false);
     pop_current_activity();
 

@@ -23,7 +23,7 @@
 
 extern void check_params(const void* parameter);
 extern void start_spectemu(const void* parameter);
-extern struct zxbox_settings settings;
+extern struct zxbox_settings zx_settings;
 struct zxbox_settings {
     int invert_colors;
     int kempston;

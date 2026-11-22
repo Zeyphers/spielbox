@@ -26,7 +26,7 @@
 #ifndef ARCADE_H_
 #define ARCADE_H_
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "z80.h"
 #include "hardware.h"
 
@@ -136,7 +136,7 @@ void setDeviceMode( enum InputDevice device, enum InputDeviceMode mode );
 unsigned getDipSwitches(void);
 
 /**
-    Sets the value of the DIP switches that control several game settings
+    Sets the value of the DIP switches that control several game pac_settings
     (see the Dip... constants above). 
     
     Most of the DIP switches are read at program startup and take effect 

@@ -38,7 +38,7 @@ static fb_data *lcd_fb = NULL;
 void init_spect_scr(void)
 {
     int i;
-    int offset = settings.invert_colors ? 16 : 0;
+    int offset = zx_settings.invert_colors ? 16 : 0;
 
     for(i = 0; i < 16; i++) 
         sp_colors[i] = i + offset;
@@ -53,7 +53,7 @@ void update_screen(void)
 {
     if (!lcd_fb)
     {
-        struct viewport *vp_main = rb->lcd_set_viewport(NULL);
+        struct viewport *vp_main = lcd_set_viewport(NULL);
         lcd_fb = vp_main->buffer->fb_ptr;
     }
     fb_data *frameb;
@@ -91,12 +91,12 @@ void update_screen(void)
     }
 
 #endif
-    if ( settings.showfps ) {
+    if ( zx_settings.showfps ) {
         int percent=0;
         int TPF = HZ/50;/* ticks per frame */
-        if ((*rb->current_tick-start_time) > TPF )
-            percent = 100*video_frames/((*rb->current_tick-start_time)/TPF);
-        rb->lcd_putsxyf(0,0,"%d %%",percent);
+        if ((current_tick-start_time) > TPF )
+            percent = 100*video_frames/((current_tick-start_time)/TPF);
+        lcd_putsxyf(0,0,"%d %%",percent);
     }
-    rb -> lcd_update();
+    lcd_update();
 }

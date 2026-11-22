@@ -47,25 +47,25 @@ void rockboy_pcm_init(void)
         pcm.pos = 0;
         memset(buf, 0,  pcm.len * N_BUFS*sizeof(short));
     }
-    rb->audio_stop();
+    audio_stop();
 
 #if INPUT_SRC_CAPS != 0
     /* Select playback */
-    rb->audio_set_input_source(AUDIO_SRC_PLAYBACK, SRCF_PLAYBACK);
-    rb->audio_set_output_source(AUDIO_SRC_PLAYBACK);
+    audio_set_input_source(AUDIO_SRC_PLAYBACK, SRCF_PLAYBACK);
+    audio_set_output_source(AUDIO_SRC_PLAYBACK);
 #endif
 
-    rb->mixer_set_frequency(pcm.hz); /* 44100 22050 11025 */
-    rb->pcmbuf_fade(false, true); /* Be sure channel is audible */
+    mixer_set_frequency(pcm.hz); /* 44100 22050 11025 */
+    pcmbuf_fade(false, true); /* Be sure channel is audible */
 }
 
 void rockboy_pcm_close(void)
 {
     memset(&pcm, 0, sizeof pcm);
     newly_started = true;
-    rb->pcmbuf_fade(false, false); /* Mute channel */
-    rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
-    rb->mixer_set_frequency(HW_SAMPR_DEFAULT);
+    pcmbuf_fade(false, false); /* Mute channel */
+    mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+    mixer_set_frequency(HW_SAMPR_DEFAULT);
 }
 
 int rockboy_pcm_submit(void)
@@ -78,12 +78,12 @@ int rockboy_pcm_submit(void)
         static const struct mixer_play_cbs cbs = {
             .get_more = get_more,
         };
-        rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
+        mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
         newly_started = false;
     }
 
     while (!doneplay)
-    {rb->yield();}
+    {yield();}
 
     doneplay=0;
 

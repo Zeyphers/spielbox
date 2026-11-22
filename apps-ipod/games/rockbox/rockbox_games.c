@@ -3,7 +3,7 @@
 
 #define GAME(fn, name) \
     enum plugin_status fn##_plugin_start(const void *parameter); \
-    int fn##_screen(void) { return rbport_run(fn##_plugin_start, name); }
+    int fn##_screen(void) { return rbport_run(fn##_plugin_start, name, NULL); }
 
 GAME(game2048, "2048")
 GAME(brickmania, "brickmania")

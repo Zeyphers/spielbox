@@ -19,7 +19,7 @@ static const unsigned char graylevels[16] = {
 void init_spect_scr(void)
 {
     int i;
-    unsigned mask = settings.invert_colors ? 0xFF : 0;
+    unsigned mask = zx_settings.invert_colors ? 0xFF : 0;
 
     for(i = 0; i < 16; i++) 
         sp_colors[i] = graylevels[i] ^ mask;
@@ -59,12 +59,12 @@ void update_screen(void)
     grey_gray_bitmap(graybuffer, 0, 0, LCD_WIDTH, LCD_HEIGHT);
 #endif
 
-    if ( settings.showfps ) {
+    if ( zx_settings.showfps ) {
         int percent=0;
         int TPF = HZ/50;/* ticks per frame */
-        if ((*rb->current_tick-start_time) > TPF )
-            percent = 100*video_frames/((*rb->current_tick-start_time)/TPF);
-        rb->snprintf(str,sizeof(str),"%d %%",percent);
+        if ((current_tick-start_time) > TPF )
+            percent = 100*video_frames/((current_tick-start_time)/TPF);
+        snprintf(str,sizeof(str),"%d %%",percent);
 #if defined USE_BUFFERED_GREY
         grey_putsxy(0,0,str);
 #else

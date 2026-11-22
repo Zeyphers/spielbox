@@ -3,7 +3,7 @@
 #include "zxconfig.h"
 
 #ifdef USE_GREY
-#include "lib/grey.h"
+#include "games/rockbox/lib/grey.h"
 #endif
 
 #include "spscr_p.h"

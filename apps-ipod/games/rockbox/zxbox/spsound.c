@@ -105,22 +105,22 @@ static void open_snd(void)
 {
     sndstate = SPS_OPENED;
     sound_avail=1;
-    rb->audio_stop();
+    audio_stop();
 #if INPUT_SRC_CAPS != 0
     /* Select playback */
-    rb->audio_set_input_source(AUDIO_SRC_PLAYBACK, SRCF_PLAYBACK);
-    rb->audio_set_output_source(AUDIO_SRC_PLAYBACK);
+    audio_set_input_source(AUDIO_SRC_PLAYBACK, SRCF_PLAYBACK);
+    audio_set_output_source(AUDIO_SRC_PLAYBACK);
 #endif
-    rb->mixer_set_frequency(SAMPR_44);
-    rb->pcmbuf_fade(false, true); /* Be sure channel is audible */
+    mixer_set_frequency(SAMPR_44);
+    pcmbuf_fade(false, true); /* Be sure channel is audible */
 }
 
 static void close_snd(int normal)
 {
     (void)normal;
     sound_avail = 0;
-    rb->pcmbuf_fade(false, false); /* Mute channel */
-    rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+    pcmbuf_fade(false, false); /* Mute channel */
+    mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
 }
 
 void init_spect_sound(void)
@@ -203,7 +203,7 @@ static void write_buf(void){
 
 
     for (i = 0, j = 0; i<TMNUM; i++, j+=6)
-        my_buf[j] = my_buf[j+1] = my_buf[j+2] = my_buf[j+3] = my_buf[j+4] = my_buf[j+5] = (((byte)sp_sound_buf[i])<<8) >> settings.volume;
+        my_buf[j] = my_buf[j+1] = my_buf[j+2] = my_buf[j+3] = my_buf[j+4] = my_buf[j+5] = (((byte)sp_sound_buf[i])<<8) >> zx_settings.volume;
 #endif
 
 
@@ -212,27 +212,27 @@ static void write_buf(void){
                     = my_buf[j+4] = my_buf[j+5] = my_buf[j+6]\
                     = my_buf[j+7] = my_buf[j+8] = my_buf[j+9] \
                     = my_buf[j+10] = my_buf[j+11] \
-                    = (((byte)sp_sound_buf[i])<<8) >> settings.volume;
+                    = (((byte)sp_sound_buf[i])<<8) >> zx_settings.volume;
 
     static const struct mixer_play_cbs cbs = {
         .get_more = get_more,
     };
-    rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, (unsigned char*)(my_buf),TMNUM*4*3*2);
+    mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, (unsigned char*)(my_buf),TMNUM*4*3*2);
 
 #if 0
     /* can use to save and later analyze what we produce */
-    i = rb->open ( "/sound.raw" , O_WRONLY | O_APPEND | O_CREAT, 0666);
-    rb->write ( i  , sp_sound_buf , TMNUM );
-    rb->close (i);
+    i = open ( "/sound.raw" , O_WRONLY | O_APPEND | O_CREAT, 0666);
+    write ( i  , sp_sound_buf , TMNUM );
+    close (i);
 
 
-    i = rb->open ( "/sound2.raw" , O_WRONLY | O_APPEND |O_CREAT, 0666);
-    rb->write ( i  , (unsigned char *)my_buf , TMNUM*4*3 );
-    rb->close (i);
+    i = open ( "/sound2.raw" , O_WRONLY | O_APPEND |O_CREAT, 0666);
+    write ( i  , (unsigned char *)my_buf , TMNUM*4*3 );
+    close (i);
 #endif
 
     while(!doneplay)
-        rb->yield();
+        yield();
 
 }
 void play_sound(int evenframe)

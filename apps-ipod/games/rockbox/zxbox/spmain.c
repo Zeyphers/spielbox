@@ -19,7 +19,7 @@
  */
 #include "zxmisc.h"
 #include "zxconfig.h"
-#include "lib/configfile.h"
+#include "games/rockbox/lib/configfile.h"
 
 #include "spperif.h"
 #include "z80.h"
@@ -42,7 +42,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #ifdef USE_GREY
-#include "lib/grey.h"
+#include "games/rockbox/lib/grey.h"
 #endif
 
 #include "zxbox_keyb.h"
@@ -65,9 +65,9 @@ int intkeys[5] IBSS_ATTR;
 
 #define GLOBALCFG "zxbox.cfg"
 
-/* here goes settings hadling */
+/* here goes zx_settings hadling */
 
-/*static struct zxbox_settings settings;*/
+/*static struct zxbox_settings zx_settings;*/
 static struct zxbox_settings old_settings;
 
 static char* noyes_options[] = { "No", "Yes" };
@@ -76,31 +76,31 @@ static char* showfps_options[] = {"No", "Yes"};*/
 
 static struct configdata config[] =
 {
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.invert_colors }, "Invert Colors",
+   {TYPE_ENUM, 0, 2, { .int_p = &zx_settings.invert_colors }, "Invert Colors",
     noyes_options},
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.kempston }, "Map keys to kempston",
+   {TYPE_ENUM, 0, 2, { .int_p = &zx_settings.kempston }, "Map keys to kempston",
     noyes_options},
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.showfps }, "Show Speed",
+   {TYPE_ENUM, 0, 2, { .int_p = &zx_settings.showfps }, "Show Speed",
     noyes_options},
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.sound }, "Sound", noyes_options},
-   {TYPE_INT, 0, 9, { .int_p = &settings.frameskip }, "Frameskip", NULL},
-   {TYPE_INT, 1, 10, { .int_p = &settings.volume }, "Volume", NULL},
-   {TYPE_STRING, 0, 5, { .string =  (char*)&settings.keymap }, "Key Mapping",
+   {TYPE_ENUM, 0, 2, { .int_p = &zx_settings.sound }, "Sound", noyes_options},
+   {TYPE_INT, 0, 9, { .int_p = &zx_settings.frameskip }, "Frameskip", NULL},
+   {TYPE_INT, 1, 10, { .int_p = &zx_settings.volume }, "Volume", NULL},
+   {TYPE_STRING, 0, 5, { .string =  (char*)&zx_settings.keymap }, "Key Mapping",
     NULL},
 };
 int spcf_read_conf_file(const char *filename)
 {
-    settings.volume = 10;
-    settings.showfps=1;
-    settings.keymap[0]='2';
-    settings.keymap[1]='w';
-    settings.keymap[2]='9';
-    settings.keymap[3]='0';
-    settings.keymap[4]='z';
-    settings.kempston = 1 ;
-    settings.invert_colors=0;
-    settings.sound = 0;
-    settings.frameskip = 0;
+    zx_settings.volume = 10;
+    zx_settings.showfps=1;
+    zx_settings.keymap[0]='2';
+    zx_settings.keymap[1]='w';
+    zx_settings.keymap[2]='9';
+    zx_settings.keymap[3]='0';
+    zx_settings.keymap[4]='z';
+    zx_settings.kempston = 1 ;
+    zx_settings.invert_colors=0;
+    zx_settings.sound = 0;
+    zx_settings.frameskip = 0;
 
 
     if (configfile_load(filename, config,
@@ -114,24 +114,24 @@ int spcf_read_conf_file(const char *filename)
                         sizeof(config)/sizeof(*config),
                         SETTINGS_VERSION);
     }
-    /* Keep a copy of the saved version of the settings - so we can check if
-       the settings have changed when we quit */
-    old_settings = settings;
-    sound_on = settings.sound;
-    showframe = settings.frameskip+1;
+    /* Keep a copy of the saved version of the zx_settings - so we can check if
+       the zx_settings have changed when we quit */
+    old_settings = zx_settings;
+    sound_on = zx_settings.sound;
+    showframe = zx_settings.frameskip+1;
     int i;
     for ( i=0 ; i<5 ; i++){
-        if (settings.keymap[i] == 'E')
+        if (zx_settings.keymap[i] == 'E')
             intkeys[i]=SK_KP_Enter;
-        else if ( settings.keymap[i] == 'S' )
+        else if ( zx_settings.keymap[i] == 'S' )
             intkeys[i]=SK_KP_Space;
         else
-            intkeys[i] = (unsigned) settings.keymap[i];
+            intkeys[i] = (unsigned) zx_settings.keymap[i];
     }
     return 1;
 }
 
-/* and here it stops (settings loading ;) )*/
+/* and here it stops (zx_settings loading ;) )*/
 
 /* set keys */
 static void set_keys(void){
@@ -143,41 +143,41 @@ static void set_keys(void){
                         "Map Up key", "Map Down key", "Map Left key",
                         "Map Right key", "Map Fire/Jump key");
 
-    rb->button_clear_queue();
+    button_clear_queue();
 
     while (!menu_quit) {
-        result = rb->do_menu(&menu, &selected, NULL, false);
+        result = do_menu(&menu, &selected, NULL, false);
 
         switch(result)
         {
             case 0:
                 if (!zx_kbd_input((char*) &c))
                 {
-                    settings.keymap[0]=c[0];
+                    zx_settings.keymap[0]=c[0];
                 }
                 break;
             case 1:
                 if (!zx_kbd_input((char*) &c))
                 {
-                    settings.keymap[1]=c[0];
+                    zx_settings.keymap[1]=c[0];
                 }
                 break;
             case 2:
                 if (!zx_kbd_input((char*) &c))
                 {
-                    settings.keymap[2]=c[0];
+                    zx_settings.keymap[2]=c[0];
                 }
                 break;
             case 3:
                 if (!zx_kbd_input((char*) &c))
                 {
-                    settings.keymap[3]=c[0];
+                    zx_settings.keymap[3]=c[0];
                 }
                 break;
             case 4:
                 if (!zx_kbd_input((char*) &c))
                 {
-                    settings.keymap[4]=c[0];
+                    zx_settings.keymap[4]=c[0];
                 }
                 break;
             default:
@@ -195,23 +195,23 @@ static void select_keymap(void){
     MENUITEM_STRINGLIST(menu, "Predefined keymap", NULL,
                         "2w90z", "qaopS", "7658S");
 
-    rb->button_clear_queue();
+    button_clear_queue();
 
     while (!menu_quit) {
-        result = rb->do_menu(&menu, &selected, NULL, false);
+        result = do_menu(&menu, &selected, NULL, false);
 
         switch(result)
         {
             case 0:
-                rb->memcpy ( (void*)&settings.keymap[0] , (void*)"2w90z" , 5);
+                memcpy ( (void*)&zx_settings.keymap[0] , (void*)"2w90z" , 5);
                 menu_quit=1;
                 break;
             case 1:
-                rb->memcpy ( (void*)&settings.keymap[0] , (void*)"qaopS" , 5);
+                memcpy ( (void*)&zx_settings.keymap[0] , (void*)"qaopS" , 5);
                 menu_quit=1;
                 break;
             case 2:
-                rb->memcpy ( (void*)&settings.keymap[0] , (void*)"7658S" , 5);
+                memcpy ( (void*)&zx_settings.keymap[0] , (void*)"7658S" , 5);
                 menu_quit=1;
                 break;
             default:
@@ -250,57 +250,57 @@ static void options_menu(void){
        };
 
 
-    rb->button_clear_queue();
+    button_clear_queue();
 
     while (!menu_quit) {
-        result = rb->do_menu(&menu, &selected, NULL, false);
+        result = do_menu(&menu, &selected, NULL, false);
 
         switch(result)
         {
             case 0:
-                new_setting=settings.kempston;
-                rb->set_option("Map Keys to kempston",&new_setting, RB_INT,
+                new_setting=zx_settings.kempston;
+                set_option("Map Keys to kempston",&new_setting, RB_INT,
                                no_yes, 2, NULL);
-                if (new_setting != settings.kempston )
-                    settings.kempston=new_setting;
+                if (new_setting != zx_settings.kempston )
+                    zx_settings.kempston=new_setting;
                 break;
             case 1:
-                new_setting = settings.showfps;
-                rb->set_option("Display Speed",&new_setting, RB_INT,
+                new_setting = zx_settings.showfps;
+                set_option("Display Speed",&new_setting, RB_INT,
                                no_yes, 2, NULL);
-                if (new_setting != settings.showfps )
-                    settings.showfps=new_setting;
+                if (new_setting != zx_settings.showfps )
+                    zx_settings.showfps=new_setting;
                 break;
             case 2:
-                new_setting = settings.invert_colors;
-                rb->set_option("Invert Colors",&new_setting, RB_INT,
+                new_setting = zx_settings.invert_colors;
+                set_option("Invert Colors",&new_setting, RB_INT,
                                no_yes, 2, NULL);
-                if (new_setting != settings.invert_colors )
-                    settings.invert_colors=new_setting;
-                rb->splash(HZ, "Restart to see effect");
+                if (new_setting != zx_settings.invert_colors )
+                    zx_settings.invert_colors=new_setting;
+                splash(HZ, "Restart to see effect");
                 break;
             case 3:
-                new_setting = settings.frameskip;
-                rb->set_option("Frameskip",&new_setting, RB_INT,
+                new_setting = zx_settings.frameskip;
+                set_option("Frameskip",&new_setting, RB_INT,
                                frameskip_items, 10, NULL);
-                if (new_setting != settings.frameskip )
-                    settings.frameskip=new_setting;
+                if (new_setting != zx_settings.frameskip )
+                    zx_settings.frameskip=new_setting;
                 break;
             case 4:
-                new_setting = settings.sound;
-                rb->set_option("Sound",&new_setting, RB_INT,
+                new_setting = zx_settings.sound;
+                set_option("Sound",&new_setting, RB_INT,
                                no_yes, 2, NULL);
-                if (new_setting != settings.sound )
-                    settings.sound=new_setting;
-                rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+                if (new_setting != zx_settings.sound )
+                    zx_settings.sound=new_setting;
+                mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
                 break;
             case 5:
-                new_setting = 9 - settings.volume;
-                rb->set_option("Volume",&new_setting, RB_INT,
+                new_setting = 9 - zx_settings.volume;
+                set_option("Volume",&new_setting, RB_INT,
                                frameskip_items, 10, NULL);
                 new_setting = 9 - new_setting;
-                if (new_setting != settings.volume )
-                    settings.volume=new_setting;
+                if (new_setting != zx_settings.volume )
+                    zx_settings.volume=new_setting;
                 break;
             case 6:
                 select_keymap();
@@ -329,11 +329,11 @@ static bool zxbox_menu(void)
                         "Save Snapshot", "Toggle \"fast\" mode",
                         "Options", "Quit");
 
-    rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
-    rb->button_clear_queue();
+    mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+    button_clear_queue();
 
     while (!menu_quit) {
-        result = rb->do_menu(&menu, &selected, NULL, false);
+        result = do_menu(&menu, &selected, NULL, false);
 
         switch(result)
         {
@@ -378,17 +378,17 @@ static bool zxbox_menu(void)
     }
 
 #if defined(HAVE_ADJUSTABLE_CPU_FREQ)
-    rb->cpu_boost(true);
+    cpu_boost(true);
 #endif
 
     int i;
     for ( i=0 ; i<5 ; i++){
-        if (settings.keymap[i] == 'E')
+        if (zx_settings.keymap[i] == 'E')
             intkeys[i]=SK_KP_Enter;
-        else if ( settings.keymap[i] == 'S' )
+        else if ( zx_settings.keymap[i] == 'S' )
             intkeys[i]=SK_KP_Space;
         else
-            intkeys[i] = (unsigned) settings.keymap[i];
+            intkeys[i] = (unsigned) zx_settings.keymap[i];
     }
 #ifdef USE_GREY
     grey_show(true);
@@ -427,12 +427,12 @@ static void run_singlemode(void)
       }
       if(exit_requested){
           if (zxbox_menu()){
-              /* Save the user settings if they have changed */
-                if (rb->memcmp(&settings,&old_settings,sizeof(settings))!=0) {
+              /* Save the user zx_settings if they have changed */
+                if (memcmp(&zx_settings,&old_settings,sizeof(zx_settings))!=0) {
 #ifdef USE_GREY
                     grey_show(false);
 #endif
-                    rb->splash(0, "Saving settings...");
+                    splash(0, "Saving zx_settings...");
                     configfile_save(GLOBALCFG, config,sizeof(config)/sizeof(*config),SETTINGS_VERSION);
                 }
 
@@ -440,9 +440,9 @@ static void run_singlemode(void)
           }
           exit_requested = 0;
           video_frames=-1;
-          start_time = *rb->current_tick;
-          sound_on = settings.sound;
-          showframe = settings.frameskip+1;
+          start_time = current_tick;
+          sound_on = zx_settings.sound;
+          showframe = zx_settings.frameskip+1;
           spti_reset();
       }
     halfsec = !(sp_int_ctr % 25);
@@ -496,7 +496,7 @@ static void init_load(const void *parameter)
   check_params(parameter);
   if(spcf_init_snapshot != NULL) {
 #ifndef USE_GREY
-    rb->splashf(HZ, "Loading snapshot '%s'", spcf_init_snapshot);
+    splashf(HZ, "Loading snapshot '%s'", spcf_init_snapshot);
 #endif
 
     load_snapshot_file_type(spcf_init_snapshot, spcf_init_snapshot_type);

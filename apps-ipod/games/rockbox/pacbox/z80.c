@@ -23,7 +23,7 @@
  *
  ****************************************************************************/
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "hardware.h"
 #include "z80.h"
 #include "z80_internal.h"

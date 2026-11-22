@@ -23,7 +23,7 @@
  *
  ****************************************************************************/
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "hardware.h"
 #include "wsg3.h"
 

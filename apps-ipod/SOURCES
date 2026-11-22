@@ -215,6 +215,7 @@ games/quiz/quiz.c
 games/quiz/quiz_pick.c
 games/rockbox/rbport.c
 games/rockbox/rockbox_games.c
+games/rockbox/roms.c
 games/rockbox/lib/configfile.c
 games/rockbox/lib/display_text.c
 games/rockbox/lib/helper.c

@@ -22786,6 +22786,48 @@
   </voice>
 </phrase>
 <phrase>
+  id: LANG_GB_GAMES
+  desc: games menu section for Game Boy ROMs
+  user: core
+  <source>
+    *: "Game Boy"
+  </source>
+  <dest>
+    *: "Game Boy"
+  </dest>
+  <voice>
+    *: "Game Boy"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ZX_GAMES
+  desc: games menu section for ZX Spectrum tapes and snapshots
+  user: core
+  <source>
+    *: "ZX Spectrum"
+  </source>
+  <dest>
+    *: "ZX Spectrum"
+  </dest>
+  <voice>
+    *: "Z X Spectrum"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CHIP8_GAMES
+  desc: games menu section for Chip-8 ROMs
+  user: core
+  <source>
+    *: "Chip-8"
+  </source>
+  <dest>
+    *: "Chip-8"
+  </dest>
+  <voice>
+    *: "Chip 8"
+  </voice>
+</phrase>
+<phrase>
   id: LANG_NATIVE_GAMES
   desc: games menu item listing native games
   user: core

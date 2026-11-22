@@ -66,7 +66,7 @@ fb_data *vdest;
 
 static fb_data* get_framebuffer(void)
 {
-    struct viewport *vp_main = *(rb->screens[SCREEN_MAIN]->current_viewport);
+    struct viewport *vp_main = *((&screens[SCREEN_MAIN])->current_viewport);
     return vp_main->buffer->fb_ptr;
 }
 
@@ -972,28 +972,28 @@ void lcd_refreshline(void)
         if(options.showstats)
         {
             if(options.showstats==1) {
-                rb->lcd_putsxyf(0,LCD_HEIGHT-10," %d %d ",
+                lcd_putsxyf(0,LCD_HEIGHT-10," %d %d ",
                         options.fps, options.frameskip);
             } else {
-                rb->lcd_putsxyf(0,LCD_HEIGHT-10," FPS: %d Frameskip: %d ",
+                lcd_putsxyf(0,LCD_HEIGHT-10," FPS: %d Frameskip: %d ",
                         options.fps, options.frameskip);
             }
-            rb->lcd_update_rect(0,LCD_HEIGHT-10, LCD_WIDTH, 10);
+            lcd_update_rect(0,LCD_HEIGHT-10, LCD_WIDTH, 10);
         }
 
         hpt=0x8000;
 
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
         if(options.scaling==3) {
-            rb->lcd_blit_pal256((unsigned char*)lcd_fb,(LCD_WIDTH-160)/2, (LCD_HEIGHT-144)/2, (LCD_WIDTH-160)/2, (LCD_HEIGHT-144)/2, 160, 144);
+            lcd_blit_pal256((unsigned char*)lcd_fb,(LCD_WIDTH-160)/2, (LCD_HEIGHT-144)/2, (LCD_WIDTH-160)/2, (LCD_HEIGHT-144)/2, 160, 144);
         } else {
-            rb->lcd_blit_pal256((unsigned char*)lcd_fb,0,0,0,0,LCD_WIDTH,LCD_HEIGHT);
+            lcd_blit_pal256((unsigned char*)lcd_fb,0,0,0,0,LCD_WIDTH,LCD_HEIGHT);
         }
 #else
         if(options.scaling==3) {
-            rb->lcd_update_rect( (LCD_WIDTH-160)/2, (LCD_HEIGHT-144)/2, 160, 144);
+            lcd_update_rect( (LCD_WIDTH-160)/2, (LCD_HEIGHT-144)/2, 160, 144);
         } else {
-            rb->lcd_update();
+            lcd_update();
         }
 #endif
     }
@@ -1044,7 +1044,7 @@ static void updatepalette(int i)
     {
         PAL[i] = px;
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-        rb->lcd_pal256_update_pal(PAL);
+        lcd_pal256_update_pal(PAL);
 #endif
     }
 }

@@ -1,7 +1,7 @@
 #ifndef ZXCONFIG_H
 #define ZXCONFIG_H
 
-#include <plugin.h>
+#include "games/rockbox/rbport.h"
 extern int load_tap;
 extern bool clear_kbd;
 extern bool exit_requested;

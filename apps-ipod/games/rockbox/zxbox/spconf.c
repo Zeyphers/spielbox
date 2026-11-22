@@ -96,7 +96,7 @@ static int find_extension(const char *ext)
 {
   int i;
   for(i = 0; extensions[i].ext != NULL; i++)
-    if(rb->strcasecmp(extensions[i].ext, ext) == 0) return i;
+    if(strcasecmp(extensions[i].ext, ext) == 0) return i;
 
   return -1;
 }
@@ -106,16 +106,16 @@ static int find_extension(const char *ext)
 void spcf_read_command_line(const void* parameter)
 {
   int ix;
-  const char *ext = rb->strrchr(parameter, '.');
+  const char *ext = strrchr(parameter, '.');
   ix = (ext ? find_extension(ext+1) : -1);
   if (ix < 0)
   {
-    rb->splash(HZ*2, "Invalid extension");
+    splash(HZ*2, "Invalid extension");
     return;
   }
   file_type = extensions[ix].type;
   file_subtype = extensions[ix].subtype;
-  rb->strlcpy(filenamebuf, parameter, MAXFILENAME - 10 + 1);
+  strlcpy(filenamebuf, parameter, MAXFILENAME - 10 + 1);
   if(file_type < 0) file_subtype = -1;
   if(!spcf_find_file_type(filenamebuf, &file_type, &file_subtype))
     return;

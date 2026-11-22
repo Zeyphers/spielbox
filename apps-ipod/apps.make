@@ -254,6 +254,9 @@ ASMDEFS_SRC += $(APPSDIR)/system/core_asmdefs.c
 # Optional hook for private N64 engines (simulator link only)
 -include $(ROOTDIR)/.build/n64/sm64/build/hook.make
 
+# The Rockbox emulators, each sealed into its own archive.
+include $(APPSDIR)/games/rockbox/emulators.make
+
 # Core-linked video player (libmad-mpeg link; engine objects are in SOURCES).
 include $(APPSDIR)/screens/video/video.make
 

@@ -26,14 +26,14 @@
  *
  ****************************************************************************/
 
-#include "plugin.h"
+#include "games/rockbox/rbport.h"
 #include "arcade.h"
 #include "pacbox.h"
 #include "pacbox_lcd.h"
 #include "wsg3.h"
-#include "lib/configfile.h"
-#include "lib/playback_control.h"
-#include "lib/helper.h"
+#include "games/rockbox/lib/configfile.h"
+#include "games/rockbox/lib/playback_control.h"
+#include "games/rockbox/lib/helper.h"
 static fb_data *lcd_fb;
 
 /*Allows split screen jump and makes pacman invincible if you start at 18 credits (for testing purposes)*/
@@ -52,7 +52,7 @@ struct pacman_settings {
     int ai;
 };
 
-static struct pacman_settings settings;
+static struct pacman_settings pac_settings;
 static struct pacman_settings old_settings;
 static bool sound_playing = false;
 
@@ -107,19 +107,19 @@ static unsigned char ai_location[15][205] =               /* level turn location
 
 static struct configdata config[] =
 {
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.difficulty }, "Difficulty",
+   {TYPE_ENUM, 0, 2, { .int_p = &pac_settings.difficulty }, "Difficulty",
     difficulty_options},
-   {TYPE_ENUM, 0, 4, { .int_p = &settings.numlives }, "Pacmen Per Game",
+   {TYPE_ENUM, 0, 4, { .int_p = &pac_settings.numlives }, "Pacmen Per Game",
     numlives_options},
-   {TYPE_ENUM, 0, 4, { .int_p = &settings.bonus }, "Bonus", bonus_options},
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.ghostnames }, "Ghost Names",
+   {TYPE_ENUM, 0, 4, { .int_p = &pac_settings.bonus }, "Bonus", bonus_options},
+   {TYPE_ENUM, 0, 2, { .int_p = &pac_settings.ghostnames }, "Ghost Names",
     ghostnames_options},
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.showfps }, "Show FPS",
+   {TYPE_ENUM, 0, 2, { .int_p = &pac_settings.showfps }, "Show FPS",
     yesno_options},
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.sound }, "Sound",
+   {TYPE_ENUM, 0, 2, { .int_p = &pac_settings.sound }, "Sound",
     yesno_options},
 #ifdef AI
-   {TYPE_ENUM, 0, 2, { .int_p = &settings.ai }, "AI",
+   {TYPE_ENUM, 0, 2, { .int_p = &pac_settings.ai }, "AI",
     yesno_options},
 #endif
 };
@@ -128,17 +128,17 @@ static bool loadFile( const char * name, unsigned char * buf, int len )
 {
     char filename[MAX_PATH];
 
-    rb->snprintf(filename,sizeof(filename), ROCKBOX_DIR "/pacman/%s",name);
+    snprintf(filename,sizeof(filename), "/Games/PacMan/%s",name);
 
-    int fd = rb->open( filename, O_RDONLY);
+    int fd = open( filename, O_RDONLY);
 
     if( fd < 0 ) {
         return false;
     }
 
-    int n = rb->read( fd, buf, len);
+    int n = read( fd, buf, len);
 
-    rb->close( fd );
+    close( fd );
 
     if( n != len ) {
         return false;
@@ -178,17 +178,17 @@ static int dipBonus[] = { DipBonus_10000, DipBonus_15000, DipBonus_20000,
                           DipBonus_None };
 static int dipGhostNames[] = { DipGhostNames_Normal, DipGhostNames_Alternate };
 
-static int settings_to_dip(struct pacman_settings settings)
+static int settings_to_dip(struct pacman_settings pac_settings)
 {
     return ( DipPlay_OneCoinOneGame |
              DipCabinet_Upright |
              DipMode_Play |
              DipRackAdvance_Off |
 
-             dipDifficulty[settings.difficulty] |
-             dipLives[settings.numlives] |
-             dipBonus[settings.bonus] |
-             dipGhostNames[settings.ghostnames]
+             dipDifficulty[pac_settings.difficulty] |
+             dipLives[pac_settings.numlives] |
+             dipBonus[pac_settings.bonus] |
+             dipGhostNames[pac_settings.ghostnames]
            );
 }
 
@@ -252,64 +252,64 @@ static bool pacbox_menu(void)
 #endif
                         "Restart", "Quit");
 
-    rb->button_clear_queue();
+    button_clear_queue();
 
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-    rb->lcd_set_mode(LCD_MODE_RGB565);
+    lcd_set_mode(LCD_MODE_RGB565);
 #endif
 
     while (!menu_quit) {
-        result=rb->do_menu(&menu, &selected, NULL, false);
+        result=do_menu(&menu, &selected, NULL, false);
 
         switch(result)
         {
             case PBMI_DIFFICULTY:
-                new_setting=settings.difficulty;
-                rb->set_option("Difficulty", &new_setting, RB_INT,
+                new_setting=pac_settings.difficulty;
+                set_option("Difficulty", &new_setting, RB_INT,
                                difficulty_options , 2, NULL);
-                if (new_setting != settings.difficulty) {
-                    settings.difficulty=new_setting;
+                if (new_setting != pac_settings.difficulty) {
+                    pac_settings.difficulty=new_setting;
                     need_restart=true;
                 }
                 break;
             case PBMI_PACMEN_PER_GAME:
-                new_setting=settings.numlives;
-                rb->set_option("Pacmen Per Game", &new_setting, RB_INT,
+                new_setting=pac_settings.numlives;
+                set_option("Pacmen Per Game", &new_setting, RB_INT,
                                numlives_options , 4, NULL);
-                if (new_setting != settings.numlives) {
-                    settings.numlives=new_setting;
+                if (new_setting != pac_settings.numlives) {
+                    pac_settings.numlives=new_setting;
                     need_restart=true;
                 }
                 break;
             case PBMI_BONUS_LIFE:
-                new_setting=settings.bonus;
-                rb->set_option("Bonus Life", &new_setting, RB_INT,
+                new_setting=pac_settings.bonus;
+                set_option("Bonus Life", &new_setting, RB_INT,
                                bonus_options , 4, NULL);
-                if (new_setting != settings.bonus) {
-                    settings.bonus=new_setting;
+                if (new_setting != pac_settings.bonus) {
+                    pac_settings.bonus=new_setting;
                     need_restart=true;
                 }
                 break;
             case PBMI_GHOST_NAMES:
-                new_setting=settings.ghostnames;
-                rb->set_option("Ghost Names", &new_setting, RB_INT,
+                new_setting=pac_settings.ghostnames;
+                set_option("Ghost Names", &new_setting, RB_INT,
                                ghostname_options , 2, NULL);
-                if (new_setting != settings.ghostnames) {
-                    settings.ghostnames=new_setting;
+                if (new_setting != pac_settings.ghostnames) {
+                    pac_settings.ghostnames=new_setting;
                     need_restart=true;
                 }
                 break;
             case PBMI_DISPLAY_FPS:
-                rb->set_option("Display FPS",&settings.showfps, RB_INT,
+                set_option("Display FPS",&pac_settings.showfps, RB_INT,
                                noyes, 2, NULL);
                 break;
             case PBMI_SOUND:
-                rb->set_option("Sound",&settings.sound, RB_INT,
+                set_option("Sound",&pac_settings.sound, RB_INT,
                                noyes, 2, NULL);
                 break;
 #ifdef AI
             case PBMI_AI:
-                rb->set_option("AI",&settings.ai, RB_INT,
+                set_option("AI",&pac_settings.ai, RB_INT,
                                noyes, 2, NULL);
                 break;
 #endif
@@ -324,11 +324,11 @@ static bool pacbox_menu(void)
     }
 
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-    rb->lcd_set_mode(LCD_MODE_PAL256);
+    lcd_set_mode(LCD_MODE_PAL256);
 #endif
 
     if (need_restart) {
-        init_PacmanMachine(settings_to_dip(settings));
+        init_PacmanMachine(settings_to_dip(pac_settings));
     }
 
     /* Possible results:
@@ -357,7 +357,7 @@ static void get_more(const void **start, size_t *size)
     int32_t *out, *outend;
     int16_t *raw;
 
-    /* Emulate the audio for the current register settings */
+    /* Emulate the audio for the current register pac_settings */
     playSound(raw_buf, NBSAMPLES);
 
     out = sound_buf;
@@ -386,16 +386,16 @@ static void start_sound(void)
     if (sound_playing)
         return;
 
-    rb->audio_stop();
+    audio_stop();
 
 #ifndef USE_IRAM
     /* Ensure control of PCM - stopping music itn't obligatory */
-    rb->plugin_get_audio_buffer(NULL);
+    plugin_get_audio_buffer(NULL);
 #endif
 
     /* Get the closest rate >= to what is preferred */
-    const struct pcm_sink_caps* caps = rb->pcm_current_sink_caps();
-    sr_index = rb->round_value_to_list32(PREFERRED_SAMPLING_RATE,
+    const struct pcm_sink_caps* caps = pcm_current_sink_caps();
+    sr_index = round_value_to_list32(PREFERRED_SAMPLING_RATE,
                         caps->samprs, caps->num_samprs, false);
 
     if (caps->samprs[sr_index] < PREFERRED_SAMPLING_RATE && sr_index > 0)
@@ -409,9 +409,9 @@ static void start_sound(void)
     static const struct mixer_play_cbs cbs = {
         .get_more = get_more,
     };
-    rb->mixer_set_frequency(caps->samprs[sr_index]);
-    rb->pcmbuf_fade(false, true); /* Be sure channel is audible */
-    rb->mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
+    mixer_set_frequency(caps->samprs[sr_index]);
+    pcmbuf_fade(false, true); /* Be sure channel is audible */
+    mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
 
     sound_playing = true;
 }
@@ -424,9 +424,9 @@ static void stop_sound(void)
     if (!sound_playing)
         return;
 
-    rb->pcmbuf_fade(false, false); /* Mute channel */
-    rb->mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
-    rb->mixer_set_frequency(HW_SAMPR_DEFAULT);
+    pcmbuf_fade(false, false); /* Mute channel */
+    mixer_channel_stop(PCM_MIXER_CHAN_PLAYBACK);
+    mixer_set_frequency(HW_SAMPR_DEFAULT);
 
     sound_playing = false;
 }
@@ -436,8 +436,8 @@ void joystick(void)
 {
     int status;
     /* Check the button status */
-    status = rb->button_status();
-    rb->button_clear_queue();
+    status = button_status();
+    button_clear_queue();
     /*handle buttons if AI is off */
 #ifdef PACMAN_HAS_REMOTE
     setDeviceMode( Joy1_Left, (status & PACMAN_LEFT || status == PACMAN_RC_LEFT) ? DeviceOn : DeviceOff);
@@ -526,7 +526,7 @@ unsigned char ai( unsigned char turn )
     /* AI can't start in middle of a level */
     if( turn > 210)
     {
-        rb->splash(HZ/2, "AI will engage at next level start");
+        splash(HZ/2, "AI will engage at next level start");
         return 0;
     }
 
@@ -618,7 +618,7 @@ static int gameProc( void )
     unsigned char turn = 250;
 #endif
 
-    if (settings.sound)
+    if (pac_settings.sound)
         start_sound();
 
     while (1)
@@ -637,11 +637,11 @@ static int gameProc( void )
         frame_counter++;
 
         /* Check the button status */
-        status = rb->button_status();
-        rb->button_clear_queue();
+        status = button_status();
+        button_clear_queue();
 
 #ifdef HAS_BUTTON_HOLD
-        if (rb->button_hold())
+        if (button_hold())
         status = PACMAN_MENU;
 #endif
 
@@ -652,33 +652,33 @@ static int gameProc( void )
         ) {
             bool menu_res;
 
-            end_time = *rb->current_tick;
+            end_time = current_tick;
 
             stop_sound();
 
             menu_res = pacbox_menu();
 
-            rb->lcd_clear_display();
+            lcd_clear_display();
 #ifdef HAVE_REMOTE_LCD
-            rb->lcd_remote_clear_display();
-            rb->lcd_remote_update();
+            lcd_remote_clear_display();
+            lcd_remote_update();
 #endif
             if (menu_res)
                 return 1;
 
-            if (settings.sound)
+            if (pac_settings.sound)
                 start_sound();
 
-            start_time += *rb->current_tick-end_time;
+            start_time += current_tick-end_time;
         }
 #ifdef AI
-        if(!settings.ai)
+        if(!pac_settings.ai)
         {
             joystick();
             turn = 250;
         }
         /* run ai */
-        if (settings.ai && !ram_[0x4E02])
+        if (pac_settings.ai && !ram_[0x4E02])
             turn = ai(turn);
         else
             joystick();
@@ -696,7 +696,7 @@ static int gameProc( void )
 
             if (yield_counter == FPS) {
                 yield_counter = 0;
-                rb->yield ();
+                yield ();
             }
 
             /* The following functions render the Pacman screen from the
@@ -708,26 +708,26 @@ static int gameProc( void )
             renderSprites( video_buffer );
 
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-            rb->lcd_blit_pal256(    video_buffer, 0, 0, XOFS, YOFS,
+            lcd_blit_pal256(    video_buffer, 0, 0, XOFS, YOFS,
                                     ScreenWidth, ScreenHeight);
 #else
             blit_display(lcd_fb ,video_buffer);
 #endif
 
-            if (settings.showfps) {
-                fps = (video_frames*HZ*100) / (*rb->current_tick-start_time);
-                rb->lcd_putsxyf(0,0,"%d.%02d / %d fps  ",fps/100,fps%100,FPS);
+            if (pac_settings.showfps) {
+                fps = (video_frames*HZ*100) / (current_tick-start_time);
+                lcd_putsxyf(0,0,"%d.%02d / %d fps  ",fps/100,fps%100,FPS);
             }
 
 #if !defined(HAVE_LCD_MODES) || \
     defined(HAVE_LCD_MODES) && !(HAVE_LCD_MODES & LCD_MODE_PAL256)
-            rb->lcd_update();
+            lcd_update();
 #endif
 
             /* Keep the framerate at Pacman's 60fps */
             end_time = start_time + (video_frames*HZ)/FPS;
-            while (TIME_BEFORE(*rb->current_tick,end_time)) {
-                rb->sleep(1);
+            while (TIME_BEFORE(current_tick,end_time)) {
+                sleep(1);
             }
         }
     }
@@ -737,30 +737,30 @@ static int gameProc( void )
     return 0;
 }
 
-enum plugin_status plugin_start(const void* parameter)
+enum plugin_status pacbox_plugin_start(const void* parameter)
 {
     (void)parameter;
 
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-    rb->cpu_boost(true);
+    cpu_boost(true);
 #endif
-    rb->lcd_set_backdrop(NULL);
-    rb->lcd_set_foreground(LCD_WHITE);
-    rb->lcd_set_background(LCD_BLACK);
-    rb->lcd_clear_display();
-    rb->lcd_update();
+    lcd_set_backdrop(NULL);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_background(LCD_BLACK);
+    lcd_clear_display();
+    lcd_update();
 
-    struct viewport *vp_main = rb->lcd_set_viewport(NULL);
+    struct viewport *vp_main = lcd_set_viewport(NULL);
     lcd_fb = vp_main->buffer->fb_ptr;
 
-    /* Set the default settings */
-    settings.difficulty = 0; /* Normal */
-    settings.numlives = 2;   /* 3 lives */
-    settings.bonus = 0;      /* 10000 points */
-    settings.ghostnames = 0; /* Normal names */
-    settings.showfps = 0;    /* Do not show FPS */
-    settings.sound = 0;      /* Sound off by default */
-    settings.ai = 0;         /* AI off by default */
+    /* Set the default pac_settings */
+    pac_settings.difficulty = 0; /* Normal */
+    pac_settings.numlives = 2;   /* 3 lives */
+    pac_settings.bonus = 0;      /* 10000 points */
+    pac_settings.ghostnames = 0; /* Normal names */
+    pac_settings.showfps = 0;    /* Do not show FPS */
+    pac_settings.sound = 0;      /* Sound off by default */
+    pac_settings.ai = 0;         /* AI off by default */
 
     if (configfile_load(SETTINGS_FILENAME, config,
                         sizeof(config)/sizeof(*config),
@@ -774,46 +774,46 @@ enum plugin_status plugin_start(const void* parameter)
                         SETTINGS_VERSION);
     }
 
-    /* Keep a copy of the saved version of the settings - so we can check if
-       the settings have changed when we quit */
-    old_settings = settings;
+    /* Keep a copy of the saved version of the pac_settings - so we can check if
+       the pac_settings have changed when we quit */
+    old_settings = pac_settings;
 
 #ifdef HAVE_BACKLIGHT
     /*Turn off backlight for ai*/
-    if(settings.ai)
+    if(pac_settings.ai)
         backlight_ignore_timeout();
 #endif
 
     /* Initialise the hardware */
-    init_PacmanMachine(settings_to_dip(settings));
+    init_PacmanMachine(settings_to_dip(pac_settings));
 
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-    rb->lcd_set_mode(LCD_MODE_PAL256);
+    lcd_set_mode(LCD_MODE_PAL256);
 #endif
 
     /* Load the romset */
     if (loadROMS()) {
-        start_time = *rb->current_tick-1;
+        start_time = current_tick-1;
 
         gameProc();
 
-        /* Save the user settings if they have changed */
-        if (rb->memcmp(&settings,&old_settings,sizeof(settings))!=0) {
-            rb->splash(0, "Saving settings...");
+        /* Save the user pac_settings if they have changed */
+        if (memcmp(&pac_settings,&old_settings,sizeof(pac_settings))!=0) {
+            splash(0, "Saving pac_settings...");
             configfile_save(SETTINGS_FILENAME, config,
                             sizeof(config)/sizeof(*config),
                             SETTINGS_VERSION);
         }
     } else {
-        rb->splashf(HZ*2, "No ROMs in %s/pacman/", ROCKBOX_DIR);
+        splash(HZ*2, "Put the Pac-Man ROMs in /Games/PacMan");
     }
 
 #if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-    rb->lcd_set_mode(LCD_MODE_RGB565);
+    lcd_set_mode(LCD_MODE_RGB565);
 #endif
 
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
-    rb->cpu_boost(false);
+    cpu_boost(false);
 #endif
 
     backlight_use_settings();

@@ -48,6 +48,7 @@
 #include "games/doom/doom_podbox.h"
 #include "games/undertale/undertale.h"
 #include "games/rockbox/rockbox_games.h"
+#include "games/rockbox/roms.h"
 #include "bitmaps/podcraftbox.h"
 #include "bitmaps/wikipediabox.h"
 
@@ -105,7 +106,7 @@ void test_save_screen(const char *filename)
 
 /* ---- the game list --------------------------------------------------- */
 
-#define GAMES_MAX   80
+#define GAMES_MAX   256
 #define COVER       128             /* the carousel's slide size */
 #define COVER_DIR   "/.rockbox/games/coverflow"
 #define COVER_FORMAT 1              /* bump to render every cover again */
@@ -115,6 +116,9 @@ enum console {
     CONSOLE_PS1,
     CONSOLE_N64,
     CONSOLE_PSP,
+    CONSOLE_GB,
+    CONSOLE_ZX,
+    CONSOLE_CHIP8,
     CONSOLE_COUNT
 };
 
@@ -166,6 +170,7 @@ static const struct native_game native_games[] = {
     { "Chessbox", "chessbox", NULL, 0, 0, chessbox_screen, NULL, NULL },
     { "Space Rocks", "spacerocks", NULL, 0, 0, spacerocks_screen, NULL, NULL },
     { "SuperDom", "superdom", NULL, 0, 0, superdom_screen, NULL, NULL },
+    { "Pac-Man", "pacman", NULL, 0, 0, pacbox_screen, NULL, NULL },
 };
 
 struct game
@@ -190,6 +195,9 @@ static const char *game_name(int g, char *buf, size_t len)
         case CONSOLE_PS1: return ps1_game_name(gm->index, buf, len);
         case CONSOLE_N64: return n64_game_name(gm->index, buf, len);
         case CONSOLE_PSP: return psp_game_name(gm->index, buf, len);
+        case CONSOLE_GB:  return roms_name(ROMS_GB, gm->index, buf, len);
+        case CONSOLE_ZX:  return roms_name(ROMS_ZX, gm->index, buf, len);
+        case CONSOLE_CHIP8: return roms_name(ROMS_CHIP8, gm->index, buf, len);
         default:          return native_games[gm->index].title;
     }
 }
@@ -201,6 +209,9 @@ static const char *console_name(int console)
         case CONSOLE_PS1: return str(LANG_PS1_GAMES);
         case CONSOLE_N64: return str(LANG_N64_GAMES);
         case CONSOLE_PSP: return str(LANG_PSP_GAMES);
+        case CONSOLE_GB:  return str(LANG_GB_GAMES);
+        case CONSOLE_ZX:  return str(LANG_ZX_GAMES);
+        case CONSOLE_CHIP8: return str(LANG_CHIP8_GAMES);
         default:          return str(LANG_NATIVE_GAMES);
     }
 }
@@ -211,7 +222,10 @@ static const struct game_opt *game_opts(int g)
     {
         case CONSOLE_N64:
         case CONSOLE_PSP: return opts_log;
-        case CONSOLE_PS1: return NULL;
+        case CONSOLE_PS1:
+        case CONSOLE_GB:
+        case CONSOLE_ZX:
+        case CONSOLE_CHIP8: return NULL;
         default:          return native_games[games[g].index].opts;
     }
 }
@@ -257,6 +271,7 @@ static void build_games(void)
     ps1_scan();
     n64_scan();
     psp_scan();
+    roms_scan();
 
     game_count = 0;
     for (size_t i = 0; i < ARRAYLEN(native_games); i++)
@@ -271,6 +286,9 @@ static void build_games(void)
     add_console(CONSOLE_PS1, ps1_game_count(), "ps1-");
     add_console(CONSOLE_N64, n64_game_count(), "n64-");
     add_console(CONSOLE_PSP, psp_game_count(), "psp-");
+    add_console(CONSOLE_GB, roms_count(ROMS_GB), "gb-");
+    add_console(CONSOLE_ZX, roms_count(ROMS_ZX), "zx-");
+    add_console(CONSOLE_CHIP8, roms_count(ROMS_CHIP8), "chip8-");
     if (s_last >= game_count)
         s_last = 0;
 }
@@ -324,6 +342,9 @@ static bool game_jpeg(int g, char *path, size_t len)
         case CONSOLE_PS1: return ps1_game_cover(gm->index, path, len);
         case CONSOLE_N64: return n64_game_cover(gm->index, path, len);
         case CONSOLE_PSP: return psp_game_cover(gm->index, path, len);
+        case CONSOLE_GB:  return roms_cover(ROMS_GB, gm->index, path, len);
+        case CONSOLE_ZX:  return roms_cover(ROMS_ZX, gm->index, path, len);
+        case CONSOLE_CHIP8: return roms_cover(ROMS_CHIP8, gm->index, path, len);
         default:          return native_jpeg(gm->index, path, len);
     }
 }
@@ -335,6 +356,9 @@ static unsigned int console_colour(int console)
         case CONSOLE_PS1: return LCD_RGBPACK(0x6d, 0x75, 0x93);
         case CONSOLE_N64: return LCD_RGBPACK(0x23, 0x95, 0x5a);
         case CONSOLE_PSP: return LCD_RGBPACK(0x4b, 0x56, 0x62);
+        case CONSOLE_GB:  return LCD_RGBPACK(0x8b, 0xac, 0x0f);
+        case CONSOLE_ZX:  return LCD_RGBPACK(0x2b, 0x2b, 0x2b);
+        case CONSOLE_CHIP8: return LCD_RGBPACK(0x3a, 0x5f, 0xa0);
         default:          return LCD_RGBPACK(0xd6, 0x45, 0x3d);
     }
 }
@@ -945,6 +969,9 @@ static int launch(int g)
         case CONSOLE_PS1: return ps1_game_launch(gm->index);
         case CONSOLE_N64: return n64_game_launch(gm->index);
         case CONSOLE_PSP: return psp_game_launch(gm->index);
+        case CONSOLE_GB:  return roms_launch(ROMS_GB, gm->index);
+        case CONSOLE_ZX:  return roms_launch(ROMS_ZX, gm->index);
+        case CONSOLE_CHIP8: return roms_launch(ROMS_CHIP8, gm->index);
         default:          return native_games[gm->index].launch();
     }
 }
