@@ -3302,6 +3302,146 @@ static void border_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath battle-board border draw (native)\n");
 }
 
+/* ---- control_update ------------------------------------------------- */
+
+/* The game's three buttons, every frame from obj_time's Begin Step:
+ *     for each of Z/Enter, X/Shift, C/Ctrl (b = 0, 1, 2):
+ *         s = keyboard_check(k1) || keyboard_check(k2);
+ *         if (global.osflavor >= 4)
+ *             s = s || gamepad_button_check(0, global.button<b>);
+ *         else if (obj_time.j_ch > 0)
+ *             s = s || joystick_check_button(obj_time.j_ch, global.button<b>);
+ *         global.control_new_state[b] = s;
+ *     for (i = 0; i <= 2; i++) {
+ *         global.control_pressed[i] = !control_state[i] && control_new_state[i];
+ *         global.control_state[i] = control_new_state[i]; }
+ * An || that is decided early leaves the int 1 and otherwise the last
+ * check's bool, as the bytecode does, and the checks run in its order.
+ * The native script writes the three arrays in place only when each is
+ * the global's own (one reference, an owner) with slots 0 to 2, as a write
+ * would leave them; anything else goes to the interpreter. */
+#define UT_CTRL_SCRIPT "gml_Script_control_update"
+#define UT_CTRL_LENGTH 948u
+
+static int32_t s_ctrl_code = -1, s_ctrl_os, s_ctrl_btn[3], s_ctrl_new;
+static int32_t s_ctrl_state, s_ctrl_pressed, s_ctrl_jch, s_ctrl_time;
+static BuiltinFunc s_ctrl_kb, s_ctrl_pad, s_ctrl_joy;
+
+static GMLArray *ctrl_array(Instance *global, int32_t var)
+{
+    RValue v = Instance_getSelfVar(global, var);
+
+    if (v.type != RVALUE_ARRAY || v.array == NULL || v.array->refCount != 1 ||
+        v.array->owner == NULL || GMLArray_slot(v.array, 2) == NULL)
+        return NULL;
+    return v.array;
+}
+
+/* A builtin's answer as the bytecode's Conv.v.b leaves it. */
+static RValue ctrl_check(VMContext *ctx, BuiltinFunc fn, RValue a, RValue b,
+                         int32_t count)
+{
+    RValue args[2] = { a, b }, r = vap_call(ctx, fn, args, count);
+    bool on = RValue_toBool(r);
+
+    RValue_free(&r);
+    return RValue_makeBool(on);
+}
+
+static bool ctrl_native(VMContext *ctx, RValue *result)
+{
+    static const int32_t keys[3][2] = { { 90, 13 }, { 88, 16 }, { 67, 17 } };
+    Instance *global = ctx->globalScopeInstance, *time = NULL;
+    GMLArray *ns, *st, *pr;
+    RValue os, jch = RValue_makeInt32(0), btn[3];
+
+    *result = RValue_makeUndefined();
+    if (global == NULL)
+        return false;
+    ns = ctrl_array(global, s_ctrl_new);
+    st = ctrl_array(global, s_ctrl_state);
+    pr = ctrl_array(global, s_ctrl_pressed);
+    os = Instance_getSelfVar(global, s_ctrl_os);
+    if (ns == NULL || st == NULL || pr == NULL || ns == st || ns == pr ||
+        st == pr || !fp_is_number(os))
+        return false;
+    for (int b = 0; b < 3; b++)
+    {
+        btn[b] = Instance_getSelfVar(global, s_ctrl_btn[b]);
+        if (!fp_is_number(btn[b]))
+            return false;
+    }
+    if (snow_cmp(os, RValue_makeInt32(4)) < 0)
+    {
+        time = VM_findInstanceByTarget(ctx, s_ctrl_time);
+        if (time == NULL)
+            return false;
+        jch = Instance_getSelfVar(time, s_ctrl_jch);
+        if (!fp_is_number(jch))
+            return false;
+    }
+    for (int b = 0; b < 3; b++)
+    {
+        RValue r = vap_call(ctx, s_ctrl_kb,
+                            (RValue[]) { RValue_makeInt32(keys[b][0]) }, 1);
+        RValue on;
+        bool first = RValue_toBool(r);
+
+        RValue_free(&r);
+        on = first ? RValue_makeInt32(1)
+                   : ctrl_check(ctx, s_ctrl_kb, RValue_makeInt32(keys[b][1]),
+                                RValue_makeUndefined(), 1);
+        if (time == NULL)
+            on = RValue_toBool(on) ? RValue_makeInt32(1)
+                                   : ctrl_check(ctx, s_ctrl_pad,
+                                                RValue_makeInt32(0), btn[b], 2);
+        else if (snow_cmp(jch, RValue_makeInt32(0)) > 0)
+            on = RValue_toBool(on) ? RValue_makeInt32(1)
+                                   : ctrl_check(ctx, s_ctrl_joy, jch, btn[b],
+                                                2);
+        RValue_free(GMLArray_slot(ns, b));
+        *GMLArray_slot(ns, b) = on;
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        RValue *s0 = GMLArray_slot(st, i), *n0 = GMLArray_slot(ns, i);
+
+        RValue_free(GMLArray_slot(pr, i));
+        *GMLArray_slot(pr, i) =
+            !RValue_toBool(*s0) ? RValue_makeBool(RValue_toBool(*n0))
+                                : RValue_makeInt32(0);
+        RValue_free(s0);
+        *s0 = *n0;
+    }
+    return true;
+}
+
+static void ctrl_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_CTRL_SCRIPT);
+
+    s_ctrl_code = -1;
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_CTRL_LENGTH)
+        return;
+    s_ctrl_kb = VM_findBuiltin(ctx, "keyboard_check");
+    s_ctrl_pad = VM_findBuiltin(ctx, "gamepad_button_check");
+    s_ctrl_joy = VM_findBuiltin(ctx, "joystick_check_button");
+    s_ctrl_os = fp_var(ctx, "osflavor");
+    s_ctrl_btn[0] = fp_var(ctx, "button0");
+    s_ctrl_btn[1] = fp_var(ctx, "button1");
+    s_ctrl_btn[2] = fp_var(ctx, "button2");
+    s_ctrl_new = fp_var(ctx, "control_new_state");
+    s_ctrl_state = fp_var(ctx, "control_state");
+    s_ctrl_pressed = fp_var(ctx, "control_pressed");
+    s_ctrl_jch = vap_var(ctx, "j_ch");
+    s_ctrl_time = border_object(ctx, "obj_time");
+    if (s_ctrl_kb == NULL || s_ctrl_pad == NULL || s_ctrl_joy == NULL ||
+        s_ctrl_jch < 0 || s_ctrl_time < 0)
+        return;
+    s_ctrl_code = code;
+    ut_log("UNDERTALE: fastpath control_update (native)\n");
+}
+
 /* ---- obj_hotlandsign Draw -------------------------------------------- */
 
 /* The scrolling sign before Hotland: a box, the text strip, a 60 x 5 grid
@@ -4784,6 +4924,7 @@ void ut_fastpath_init(VMContext *ctx)
     pollen_init(ctx);
     trail_init(ctx);
     border_init(ctx);
+    ctrl_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
     {
@@ -4911,6 +5052,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return trail_native(ctx, result);
     if (code_index >= 0 && code_index == s_border_code)
         return border_native(ctx, result);
+    if (code_index >= 0 && code_index == s_ctrl_code)
+        return ctrl_native(ctx, result);
     if (code_index >= 0 && code_index == s_pollen_code)
         return pollen_native(ctx, result);
     if (code_index >= 0 && code_index == s_conv_code)
