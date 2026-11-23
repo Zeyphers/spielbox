@@ -38,15 +38,14 @@ void rockboy_pcm_init(void)
     pcm.stereo = 1;
 
     pcm.len = BUF_SIZE;
-    if(!buf)
-    {
-        buf = my_malloc(pcm.len * N_BUFS *sizeof(short));
-        hwbuf = my_malloc(pcm.len *sizeof(short));
+    /* Taken afresh every launch: the last launch's buffers went with it. */
+    buf = my_malloc(pcm.len * N_BUFS *sizeof(short));
+    hwbuf = my_malloc(pcm.len *sizeof(short));
+    doneplay = 1;
 
-        pcm.buf = buf;
-        pcm.pos = 0;
-        memset(buf, 0,  pcm.len * N_BUFS*sizeof(short));
-    }
+    pcm.buf = buf;
+    pcm.pos = 0;
+    memset(buf, 0,  pcm.len * N_BUFS*sizeof(short));
     audio_stop();
 
 #if INPUT_SRC_CAPS != 0

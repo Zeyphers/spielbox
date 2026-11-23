@@ -23,11 +23,17 @@ EMU_chip8 := chip8.c
 
 EMULATORS := rockboy pacbox zxbox chip8
 
+# Built for speed rather than the firmware's -Os, with upstream's own
+# flags: Rockboy's and PacBox's emulation loops are their frame rate.
+$(EMU_OBJ_DIR)/rockboy/%.o: EMU_SPEED := -O2
+$(EMU_OBJ_DIR)/pacbox/%.o: EMU_SPEED := -O2
+$(EMU_OBJ_DIR)/zxbox/%.o: EMU_SPEED := -O3 -funroll-loops -fno-strict-aliasing
+
 # Not in SOURCES, so the generated headers they include are named here.
 $(EMU_OBJ_DIR)/%.o: $(EMU_DIR)/%.c | $(BUILDDIR)/sysfont.h \
     $(BUILDDIR)/lang/lang.h $(BMPHFILES)
 	$(SILENT)mkdir -p $(dir $@)
-	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(EMU_FLAGS) -c $< -o $@
+	$(call PRINTS,CC $(subst $(ROOTDIR)/,,$<))$(CC) $(EMU_FLAGS) $(EMU_SPEED) -c $< -o $@
 
 define EMULATOR
 EMU_OBJS_$(1) := $$(EMU_$(1):%.c=$$(EMU_OBJ_DIR)/%.o)
