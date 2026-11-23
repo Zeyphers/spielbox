@@ -59,7 +59,7 @@
 #define MAX_STACK       4
 
 #define MAX_HELI        4
-#define MAX_TROOP       14
+#define MAX_TROOP       24
 #define MAX_BULLET      4
 #define MAX_DEBRIS      48
 
@@ -284,34 +284,29 @@ static void kill_heli(struct heli *h)
     kills++;
     score_add(KILL_POINTS);
 
-    /* Heli debris with distinct multi-pixel shapes and carrying forward momentum */
+    /* Authentic debris: 3-4 small distinct chunks carrying helicopter forward momentum */
     static const struct {
         unsigned char w, h;
         unsigned int color;
     } heli_shapes[] = {
-        { 6, 2, LCD_RGBPACK(0x70, 0x78, 0x88) }, /* Rotor blade chunk */
-        { 4, 3, LCD_RGBPACK(0x29, 0x2c, 0x33) }, /* Cabin chunk */
-        { 3, 3, LCD_RGBPACK(0x3a, 0x44, 0x4a) }, /* Cockpit plate */
-        { 2, 5, LCD_RGBPACK(0x21, 0x24, 0x29) }, /* Tail boom / strut */
-        { 4, 2, LCD_RGBPACK(0x42, 0x49, 0x5a) }, /* Fuselage side */
-        { 5, 2, LCD_RGBPACK(0x70, 0x78, 0x88) }, /* Rotor chunk */
-        { 3, 2, LCD_RGBPACK(0x29, 0x2c, 0x33) }, /* Engine casing */
-        { 2, 2, C_FLASH },                       /* Fire flash */
-        { 2, 3, LCD_RGBPACK(0x21, 0x24, 0x29) }, /* Shard */
-        { 2, 2, C_RED },                         /* Burning ember */
+        { 4, 2, LCD_RGBPACK(0x70, 0x78, 0x88) }, /* Rotor blade chunk */
+        { 3, 2, LCD_RGBPACK(0x29, 0x2c, 0x33) }, /* Cabin chunk */
+        { 2, 3, LCD_RGBPACK(0x3a, 0x44, 0x4a) }, /* Fuselage side */
+        { 2, 2, C_FLASH },                       /* Fire spark */
     };
 
-    for (int n = 0; n < 10; n++)
+    int count = 3 + (rnd(2));
+    for (int n = 0; n < count; n++)
     {
         for (int i = 0; i < MAX_DEBRIS; i++)
         {
             if (bits[i].alive)
                 continue;
-            bits[i].x = h->x + (rnd(13) - 6) * SUB;
-            bits[i].y = (h->y + 8 + rnd(7) - 3) * SUB;
+            bits[i].x = h->x + (rnd(9) - 4) * SUB;
+            bits[i].y = (h->y + 8 + rnd(5) - 2) * SUB;
             /* Debris continues in the direction the helicopter was flying */
-            bits[i].vx = h->vx + (rnd(17) - 8) * SUB / 8;
-            bits[i].vy = -(rnd(14) + 4) * SUB / 8;
+            bits[i].vx = h->vx + (rnd(9) - 4) * SUB / 8;
+            bits[i].vy = -(rnd(8) + 2) * SUB / 8;
             bits[i].w = heli_shapes[n].w;
             bits[i].h = heli_shapes[n].h;
             bits[i].color = heli_shapes[n].color;
@@ -416,7 +411,7 @@ static void move_bullets(void)
                 tr->chute = false;
                 tr->falling = true;
                 tr->vy = 65; /* ~4 px/frame free-fall */
-                tr->y += 14 * SUB; /* Drop from soldier body position */
+                tr->y += 10 * SUB; /* Canopy pops off; soldier stays at exact same y */
                 kills++;
                 score_add(KILL_POINTS);
                 spent = true;
@@ -503,7 +498,7 @@ static void land(struct trooper *t)
 
     t->stack_level = highest_level + 1;
     t->x = stack_x * SUB;
-    t->y = (GROUND_Y - LANDED_H - t->stack_level * 10) * SUB;
+    t->y = (GROUND_Y - LANDED_H - t->stack_level * 12) * SUB;
     landed++;
 
     /* 4 troopers in a vertical tower detonates the turret */
@@ -511,23 +506,6 @@ static void land(struct trooper *t)
     {
         end_game(true);
         return;
-    }
-
-    /* 4 troopers landed on either side also reaches the turret */
-    int left_count = 0, right_count = 0;
-    for (int i = 0; i < MAX_TROOP; i++)
-    {
-        if (troops[i].alive && troops[i].landed)
-        {
-            if (PX(troops[i].x) < TURRET_X)
-                left_count++;
-            else
-                right_count++;
-        }
-    }
-    if (left_count >= MAX_STACK || right_count >= MAX_STACK)
-    {
-        end_game(true);
     }
 }
 
@@ -555,7 +533,7 @@ static void move_troopers(void)
             {
                 t->chute = true;
                 t->vy = 5;  /* Chute opens! Slow floating descent */
-                t->y -= 14 * SUB; /* Canopy deploys upward above soldier */
+                t->y -= 10 * SUB; /* Canopy deploys upward above soldier */
             }
         }
 
@@ -565,7 +543,7 @@ static void move_troopers(void)
             {
                 struct trooper *o = &troops[n];
 
-                if (o == t || !o->alive)
+                if (o == t || !o->alive || o->landed)
                     continue;
                 if (abs(PX(o->x) - x) < 14 && PX(o->y) > y)
                     kill_trooper(o);
@@ -580,7 +558,8 @@ static void move_troopers(void)
         }
 
         /* Check landing ground or landing on top of an existing stack */
-        int target_y = GROUND_Y - (t->chute ? 24 : LANDED_H);
+        int feet_offset = t->chute ? 24 : LANDED_H;
+        int target_y = GROUND_Y - feet_offset;
         for (int n = 0; n < MAX_TROOP; n++)
         {
             struct trooper *o = &troops[n];
@@ -589,7 +568,7 @@ static void move_troopers(void)
                 continue;
             if (abs(PX(o->x) - x) < 14)
             {
-                int top_y = PX(o->y) - 10;
+                int top_y = PX(o->y) + 3 - feet_offset;
                 if (top_y < target_y)
                     target_y = top_y;
             }
@@ -612,6 +591,12 @@ static void move_debris(void)
         d->x += d->vx;
         d->y += d->vy;
         d->vy += SUB / 10;
+        if (d->y < 24 * SUB)
+        {
+            d->y = 24 * SUB;
+            if (d->vy < 0)
+                d->vy = 0;
+        }
         x = PX(d->x);
         y = PX(d->y);
         if (y >= GROUND_Y)
@@ -635,7 +620,7 @@ static void move_debris(void)
         {
             struct trooper *tr = &troops[t];
 
-            if (!tr->alive)
+            if (!tr->alive || tr->landed)
                 continue;
             if (near(x, y, PX(tr->x), PX(tr->y) + 8, 10, 10))
             {
@@ -988,7 +973,10 @@ static void draw(void)
     {
         if (!bits[i].alive)
             continue;
-        fill(PX(bits[i].x), PX(bits[i].y), bits[i].w, bits[i].h, bits[i].color);
+        int dy = PX(bits[i].y);
+        if (dy < 24)
+            continue;
+        fill(PX(bits[i].x), dy, bits[i].w, bits[i].h, bits[i].color);
     }
 
     draw_hud();
@@ -1093,12 +1081,24 @@ static void sim_scene(void)
     spawn_trooper(96, 78);
     spawn_trooper(150, 120);
     spawn_trooper(232, 62);
-    /* Landed trooper standing on the ground with parachute turned off */
-    spawn_trooper(50, 200);
+    /* Landed troopers accumulating on the ground with parachute turned off */
+    spawn_trooper(40, 200);
     troops[3].chute = false;
     troops[3].landed = true;
     troops[3].stack_level = 0;
     troops[3].y = (GROUND_Y - LANDED_H) * SUB;
+
+    spawn_trooper(60, 200);
+    troops[4].chute = false;
+    troops[4].landed = true;
+    troops[4].stack_level = 0;
+    troops[4].y = (GROUND_Y - LANDED_H) * SUB;
+
+    spawn_trooper(60, 180);
+    troops[5].chute = false;
+    troops[5].landed = true;
+    troops[5].stack_level = 1;
+    troops[5].y = (GROUND_Y - LANDED_H - 12) * SUB;
     aim = 18;
     frame = 20;
     sim_steps(28);
