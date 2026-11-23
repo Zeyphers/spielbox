@@ -26,6 +26,7 @@
 #include "system/strutil.h"
 #include "games/games_menu.h"
 #include "games/games_test.h"
+#include "games/game_quit.h"
 
 #define TEST_DIR    "/.rockbox/games/test"
 #define TEST_QUEUE  TEST_DIR "/queue"
@@ -38,7 +39,7 @@ struct step
 {
     long tick;
     long button;                    /* 0 for shot or end */
-    bool shot, end, fired;
+    bool shot, end, quit, fired;
 };
 
 static struct step s_steps[TEST_STEPS];
@@ -120,8 +121,9 @@ static bool load_script(void)
         st->tick = atoi(line);
         st->shot = !strcmp(word, "shot");
         st->end = !strcmp(word, "end");
+        st->quit = !strcmp(word, "quit");
         st->button = button_named(word);
-        if (st->shot || st->end || st->button)
+        if (st->shot || st->end || st->quit || st->button)
             s_step_count++;
     }
     close(fd);
@@ -201,6 +203,8 @@ static void test_thread(void)
                 save_shot(st->tick);
             else if (st->end)
                 s_done = true;
+            else if (st->quit)
+                game_quit_force();
             else
             {
                 long data = (st->button == BUTTON_SCROLL_FWD ||

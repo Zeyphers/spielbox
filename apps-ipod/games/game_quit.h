@@ -14,6 +14,9 @@ void game_quit_disarm(void);
 
 bool game_quit_requested(void);
 
+/* As if the chord had been held: the device tests' "quit" step. */
+void game_quit_force(void);
+
 /* For a game that sits in the firmware's own menus (the Rockbox ports):
  * once the chord is held, Menu is pressed for it every half second until
  * it reads the buttons itself. */

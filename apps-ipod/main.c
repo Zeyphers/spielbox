@@ -83,6 +83,7 @@
 
 #include "audio/audio_thread.h"
 #include "games/undertale/undertale.h"
+#include "games/games_test.h"
 #include "audio/playback.h"
 #include "tdspeed.h"
 
@@ -157,6 +158,7 @@ int main(void)
      * a firmware update, run here: before USB is watched, so a cable that
      * is in reaches the host only once they are over. */
     undertale_tests_run();
+    games_tests_run();
     /* All threads should be created and public queues registered by now */
     usb_start_monitoring();
 

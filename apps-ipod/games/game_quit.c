@@ -66,6 +66,11 @@ void game_quit_disarm(void)
     requested = false;
 }
 
+void game_quit_force(void)
+{
+    requested = true;
+}
+
 void game_quit_nudge_menus(void)
 {
     nudge = true;

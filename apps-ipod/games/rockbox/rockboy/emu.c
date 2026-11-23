@@ -8,6 +8,21 @@
 #include "sound.h"
 #include "rtc-gb.h"
 #include "pcm.h"
+#include "fb.h"
+#include "games/games_test.h"
+
+/* Device tests only: where each two seconds went, in the test log. */
+#if defined(UNDERTALE_DEVTEST) && !defined(SIMULATOR)
+#define PERF 1
+#define NOW() ((unsigned long)USEC_TIMER)
+static unsigned long perf_cpu, perf_snd, perf_wait, perf_t0;
+static int perf_frames, perf_drawn;
+#define PERF_ADD(v, t) ((v) += NOW() - (t))
+#else
+#define PERF 0
+#define NOW() 0UL
+#define PERF_ADD(v, t) ((void)(t))
+#endif
 #include "emu.h"
 
 /*
@@ -46,18 +61,28 @@ void emu_run(void)
     set_pal();
 #endif
 
+#if PERF
+    perf_t0 = NOW();
+#endif
     while(!shut)
     {
+        unsigned long t = NOW();
+
         cpu_emulate(2280);
         while (R_LY > 0 && R_LY < 144)
             emu_step();
+        PERF_ADD(perf_cpu, t);
 
         rtc_tick();
 
         if (options.sound || !plugbuf)
 		{
+            t = NOW();
             sound_mix();
+            PERF_ADD(perf_snd, t);
+            t = NOW();
             rockboy_pcm_submit();
+            PERF_ADD(perf_wait, t);
 		}
 
         doevents();
@@ -74,6 +99,24 @@ void emu_run(void)
 
         frames++;
         framesin++;
+#if PERF
+        perf_frames++;
+        if (fb.enabled)
+            perf_drawn++;
+        if (NOW() - perf_t0 >= 2000000)
+        {
+            unsigned long all = NOW() - perf_t0;
+
+            games_test_log("rockboy fps %d drawn %d skip %d cpu %lu%% "
+                           "sound %lu%% wait %lu%%\n",
+                           perf_frames / 2, perf_drawn / 2, options.frameskip,
+                           perf_cpu / (all / 100), perf_snd / (all / 100),
+                           perf_wait / (all / 100));
+            perf_frames = perf_drawn = 0;
+            perf_cpu = perf_snd = perf_wait = 0;
+            perf_t0 = NOW();
+        }
+#endif
 
         if(current_tick-timeten>=10)
         {
