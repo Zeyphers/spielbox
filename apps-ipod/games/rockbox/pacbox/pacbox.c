@@ -27,6 +27,7 @@
  ****************************************************************************/
 
 #include "games/rockbox/rbport.h"
+#include "games/game_quit.h"
 #include "arcade.h"
 #include "pacbox.h"
 #include "pacbox_lcd.h"
@@ -639,6 +640,11 @@ static int gameProc( void )
         /* Check the button status */
         status = button_status();
         button_clear_queue();
+        if (game_quit_requested())
+        {
+            stop_sound();
+            return 1;
+        }
 
 #ifdef HAS_BUTTON_HOLD
         if (button_hold())

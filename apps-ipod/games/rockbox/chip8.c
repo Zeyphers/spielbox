@@ -19,6 +19,7 @@
  *
  ****************************************************************************/
 #include "games/rockbox/rbport.h"
+#include "games/game_quit.h"
 
 
 
@@ -1432,6 +1433,8 @@ static void chip8_keyboard(void)
 {
     int i;
     int button = button_get(false);
+    if (game_quit_requested())
+        button = CHIP8_OFF;
     switch (button)
     {
 #ifdef CHIP8_RC_OFF
@@ -1487,7 +1490,7 @@ static void chip8_keyboard(void)
 /****************************************************************************/
 static void chip8_interrupt (void)
 {
-    unsigned long current_tick;
+    unsigned long now;
     unsigned long timer, runtime;
 
     chip8_update_display();
@@ -1495,10 +1498,10 @@ static void chip8_interrupt (void)
     cycles ++;
     runtime = cycles * HZ / 50;
     timer = starttimer + runtime;
-    current_tick = current_tick;
-    if (TIME_AFTER(timer, current_tick))
+    now = current_tick;
+    if (TIME_AFTER(timer, now))
     {
-        sleep(timer - current_tick);
+        sleep(timer - now);
     }
     else
     {

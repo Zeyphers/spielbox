@@ -39,6 +39,7 @@
 #include "screens/video/video_test.h"
 #include "games/games_menu.h"
 #include "games/game_options.h"
+#include "games/game_quit.h"
 #include "games/games_test.h"
 #include "screens/wiki/wiki.h"
 #include "games/ps1/ps1.h"
@@ -954,11 +955,10 @@ static struct carousel_model games_model = {
 
 /* ---- launching -------------------------------------------------------- */
 
-static int launch(int g)
+static int launch_game(int g)
 {
     const struct game *gm = &games[g];
 
-    game_options_begin(gm->id);
     switch (gm->console)
     {
         case CONSOLE_PS1: return ps1_game_launch(gm->index);
@@ -969,6 +969,17 @@ static int launch(int g)
         case CONSOLE_CHIP8: return roms_launch(ROMS_CHIP8, gm->index);
         default:          return native_games[gm->index].launch();
     }
+}
+
+static int launch(int g)
+{
+    int ret;
+
+    game_options_begin(games[g].id);
+    game_quit_arm();
+    ret = launch_game(g);
+    game_quit_disarm();
+    return ret;
 }
 
 int games_screen(void)

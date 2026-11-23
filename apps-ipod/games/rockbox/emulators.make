@@ -6,7 +6,7 @@
 
 EMU_DIR := $(APPSDIR)/games/rockbox
 EMU_OBJ_DIR := $(BUILDDIR)/games/rockbox/emu
-EMU_FLAGS = $(CFLAGS) -MMD -MP -w -include config.h \
+EMU_FLAGS = $(CFLAGS) -MMD -MP -w -DRBPORT_OWN_QUIT -include config.h \
     -include $(EMU_DIR)/no_iram.h
 
 EMU_rockboy := $(addprefix rockboy/, cpu.c emu.c events.c fastmem.c hw.c \

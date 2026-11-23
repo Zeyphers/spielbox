@@ -15,6 +15,7 @@
  *   - the cover
  ****************************************************************************/
 
+#include "games/game_quit.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -482,6 +483,8 @@ static long read_button(void)
     if (test_active)
         return test_button_get();
 #endif
+    if (game_quit_requested())
+        I_Quit();
     return button_get(false);
 }
 

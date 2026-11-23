@@ -7,6 +7,7 @@
  * exit() and abort() are the game's, not the firmware's.
  ****************************************************************************/
 
+#include "games/game_quit.h"
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1538,6 +1539,8 @@ int ut_engine_run(const char *dir)
                 next_frame = now;
         }
         ut_yield();
+        if (game_quit_requested())
+            s_quit = 1;
 
 #ifdef SIMULATOR
         if (ut_harness_should_quit())

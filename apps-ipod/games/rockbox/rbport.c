@@ -3,6 +3,14 @@
 #include <setjmp.h>
 #include "games/rockbox/rbport.h"
 #include "games/rockbox/lib/pluginlib_exit.h"
+#include "games/game_quit.h"
+
+#undef button_get
+#undef button_get_w_tmo
+#undef button_status
+#undef get_action
+#undef get_custom_action
+#undef do_menu
 
 #define EXIT_MAGIC 0x0CDEBABE
 
@@ -111,6 +119,88 @@ void *rbport_calloc(size_t size)
     return memset(core_get_data(handle), 0, size);
 }
 
+static void quit_check(void)
+{
+    if (game_quit_requested())
+        rbport_exit(PLUGIN_OK);
+}
+
+/* A wait longer than this is taken in slices, so a game blocked on the
+ * buttons still sees the chord. */
+#define SLICE (HZ / 10)
+
+long rbport_button_get(bool block)
+{
+    long b;
+
+    if (!block)
+    {
+        quit_check();
+        return button_get(false);
+    }
+    do
+    {
+        quit_check();
+        b = button_get_w_tmo(SLICE);
+    } while (b == BUTTON_NONE);
+    return b;
+}
+
+long rbport_button_get_w_tmo(int ticks)
+{
+    long end = current_tick + ticks, b;
+
+    do
+    {
+        int left = end - current_tick;
+
+        quit_check();
+        b = button_get_w_tmo(MAX(MIN(left, SLICE), 0));
+    } while (b == BUTTON_NONE && TIME_BEFORE(current_tick, end));
+    return b;
+}
+
+int rbport_button_status(void)
+{
+    quit_check();
+    return button_status();
+}
+
+int rbport_get_action(int context, int timeout)
+{
+    return rbport_get_custom_action(context, timeout, NULL);
+}
+
+int rbport_get_custom_action(int context, int timeout,
+        const struct button_mapping *(*get_context_map)(int))
+{
+    long end = current_tick + timeout;
+    int a;
+
+    do
+    {
+        int slice = timeout == TIMEOUT_BLOCK ? SLICE
+                    : MAX(MIN((int)(end - current_tick), SLICE), 0);
+
+        quit_check();
+        a = get_context_map ? get_custom_action(context, slice, get_context_map)
+                            : get_action(context, slice);
+    } while (a == ACTION_NONE
+             && (timeout == TIMEOUT_BLOCK || TIME_BEFORE(current_tick, end)));
+    return a;
+}
+
+int rbport_do_menu(const struct menu_item_ex *menu, int *start_selected,
+                   struct viewport parent[NB_SCREENS], bool hide_theme)
+{
+    int ret;
+
+    quit_check();
+    ret = do_menu(menu, start_selected, parent, hide_theme);
+    quit_check();
+    return ret;
+}
+
 const char *plugin_get_current_filename(void)
 {
     return cur_file;
@@ -145,6 +235,7 @@ int rbport_run(enum plugin_status (*start)(const void *), const char *name,
 
     snprintf(cur_file, sizeof(cur_file), PLUGIN_GAMES_DIR "/%s.rock", name);
     atexit_handler = NULL;
+    game_quit_nudge_menus();
     push_current_activity(ACTIVITY_PLUGIN);
     screen_take(true);
 

@@ -25,6 +25,7 @@
  *   - the screen
  ****************************************************************************/
 
+#include "games/game_quit.h"
 #include <stdio.h>
 #include <string.h>
 #include "string-extra.h"
@@ -999,6 +1000,11 @@ static int play(void)
         last = now;
 
         want = read_input(&clicks);
+        if (game_quit_requested())
+        {
+            result = PAUSE_QUIT;        /* saved on the way out */
+            break;
+        }
         if (usb_seen)
             want = WANT_USB;
         if (want == WANT_USB)
@@ -1232,6 +1238,8 @@ int podcraft_screen(void)
         world_ready = false;
         if (result == PAUSE_USB)
             usb = true;
+        if (game_quit_requested())
+            break;
     }
 
     prefs_save();

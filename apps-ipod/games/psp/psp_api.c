@@ -13,6 +13,7 @@
  *     thread, which is stopped while the engine runs.
  ****************************************************************************/
 
+#include "games/game_quit.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -235,6 +236,8 @@ static bool api_hold(void)
 
 static bool api_usb_or_quit(void)
 {
+    if (game_quit_requested())
+        return true;
     static bool menu_down = false;
     static uint32_t menu_since = 0;
     long b;

@@ -4,6 +4,7 @@
  * Rockbox implementation of the N64 host API.
  ****************************************************************************/
 
+#include "games/game_quit.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -124,6 +125,8 @@ static bool api_hold(void)
 
 static bool api_usb_or_quit(void)
 {
+    if (game_quit_requested())
+        return true;
     long b;
 
     while ((b = button_get(false)) != BUTTON_NONE)

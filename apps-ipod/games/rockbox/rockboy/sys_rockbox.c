@@ -18,6 +18,7 @@
  *
  ****************************************************************************/
 
+#include "games/game_quit.h"
 #include "rockmacros.h"
 #include "fb.h"
 #include "input.h"
@@ -60,6 +61,12 @@ void ev_poll(void)
     unsigned int btn;
     bool quit = false;
 
+    if (game_quit_requested())
+    {
+        die("");
+        cleanshut=1;
+        return;
+    }
     do
     {
         btn = button_get(false);

@@ -17,6 +17,7 @@
  * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  *
  */
+#include "games/game_quit.h"
 #include "zxmisc.h"
 #include "zxconfig.h"
 #include "games/rockbox/lib/configfile.h"
@@ -425,6 +426,8 @@ static void run_singlemode(void)
           clear_keystates();
           clear_kbd=0;
       }
+      if (game_quit_requested())
+          return;
       if(exit_requested){
           if (zxbox_menu()){
               /* Save the user zx_settings if they have changed */

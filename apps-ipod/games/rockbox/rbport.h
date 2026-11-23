@@ -83,6 +83,26 @@ void *rbport_calloc(size_t size);
 /* The path upstream's game had, which names its .cfg and .score files. */
 const char *plugin_get_current_filename(void);
 
+/* Menu and Select held leaves the game the way exit() does, at its next
+ * read of the buttons (see games/game_quit.h). The emulators handle the
+ * chord themselves, through their own Quit, so their saves are written. */
+#ifndef RBPORT_OWN_QUIT
+long rbport_button_get(bool block);
+long rbport_button_get_w_tmo(int ticks);
+int rbport_button_status(void);
+int rbport_get_action(int context, int timeout);
+int rbport_get_custom_action(int context, int timeout,
+        const struct button_mapping *(*get_context_map)(int));
+#define button_get(b) rbport_button_get(b)
+#define button_get_w_tmo(t) rbport_button_get_w_tmo(t)
+#define button_status() rbport_button_status()
+#define get_action(c, t) rbport_get_action(c, t)
+#define get_custom_action(c, t, m) rbport_get_custom_action(c, t, m)
+int rbport_do_menu(const struct menu_item_ex *menu, int *start_selected,
+                   struct viewport parent[NB_SCREENS], bool hide_theme);
+#define do_menu(m, s, p, h) rbport_do_menu(m, s, p, h)
+#endif
+
 /* Run a game's plugin_start, by name (rockblox -> "rockblox"), with the
  * theme off and the screen its own; an emulator's param is the ROM's path.
  * Returns a GO_TO_* for the menu. */
