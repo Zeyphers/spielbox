@@ -131,6 +131,7 @@ struct trooper {
     int vy;
     int drift;
     int stack_level;            /* 0 = on ground, 1 = on first trooper, etc. */
+    int open_delay;             /* frames in free-fall before chute opens */
     bool chute;                 /* canopy still on */
     bool falling;               /* canopy shot: rapid free-fall */
     bool landed;
@@ -144,6 +145,8 @@ struct bullet {
 
 struct debris {
     int x, y, vx, vy;
+    unsigned char w, h;
+    unsigned int color;
     bool alive;
 };
 
@@ -228,11 +231,12 @@ static void spawn_trooper(int x, int y)
 
     t->x = x * SUB;
     t->y = y * SUB;
-    /* RetailOS calibrated parachute fall speed from video: ~0.31 px/frame -> 5 subpixels/frame */
-    t->vy = 5;
+    /* Starts jumping out of helicopter in free-fall without an open parachute */
+    t->open_delay = 22;
+    t->vy = 18;  /* Rapid free-fall jump */
     t->drift = (int)rnd(3) - 1;
     t->stack_level = 0;
-    t->chute = true;
+    t->chute = false;
     t->falling = false;
     t->landed = false;
     t->alive = true;
@@ -240,6 +244,18 @@ static void spawn_trooper(int x, int y)
 
 static void burst(int x, int y, int count)
 {
+    static const struct {
+        unsigned char w, h;
+        unsigned int color;
+    } turret_shapes[] = {
+        { 3, 3, LCD_RGBPACK(0x5a, 0x65, 0x73) },
+        { 4, 2, LCD_RGBPACK(0x31, 0x34, 0x3a) },
+        { 2, 4, LCD_RGBPACK(0x8c, 0x92, 0xa5) },
+        { 3, 2, LCD_RGBPACK(0x21, 0x24, 0x29) },
+        { 2, 2, C_FLASH },
+        { 2, 2, C_RED },
+    };
+
     for (int n = 0; n < count; n++)
     {
         for (int i = 0; i < MAX_DEBRIS; i++)
@@ -248,8 +264,12 @@ static void burst(int x, int y, int count)
                 continue;
             bits[i].x = x + (rnd(9) - 4) * SUB;
             bits[i].y = y + (rnd(7) - 3) * SUB;
-            bits[i].vx = (rnd(9) - 4) * SUB / 4;
-            bits[i].vy = (rnd(5) - 1) * SUB / 4;
+            bits[i].vx = (rnd(25) - 12) * SUB / 8;
+            bits[i].vy = -(rnd(20) + 6) * SUB / 8;
+            int s = n % 6;
+            bits[i].w = turret_shapes[s].w;
+            bits[i].h = turret_shapes[s].h;
+            bits[i].color = turret_shapes[s].color;
             bits[i].alive = true;
             break;
         }
@@ -263,7 +283,42 @@ static void kill_heli(struct heli *h)
     h->alive = false;
     kills++;
     score_add(KILL_POINTS);
-    burst(h->x, h->y * SUB, 10);
+
+    /* Heli debris with distinct multi-pixel shapes and carrying forward momentum */
+    static const struct {
+        unsigned char w, h;
+        unsigned int color;
+    } heli_shapes[] = {
+        { 6, 2, LCD_RGBPACK(0x70, 0x78, 0x88) }, /* Rotor blade chunk */
+        { 4, 3, LCD_RGBPACK(0x29, 0x2c, 0x33) }, /* Cabin chunk */
+        { 3, 3, LCD_RGBPACK(0x3a, 0x44, 0x4a) }, /* Cockpit plate */
+        { 2, 5, LCD_RGBPACK(0x21, 0x24, 0x29) }, /* Tail boom / strut */
+        { 4, 2, LCD_RGBPACK(0x42, 0x49, 0x5a) }, /* Fuselage side */
+        { 5, 2, LCD_RGBPACK(0x70, 0x78, 0x88) }, /* Rotor chunk */
+        { 3, 2, LCD_RGBPACK(0x29, 0x2c, 0x33) }, /* Engine casing */
+        { 2, 2, C_FLASH },                       /* Fire flash */
+        { 2, 3, LCD_RGBPACK(0x21, 0x24, 0x29) }, /* Shard */
+        { 2, 2, C_RED },                         /* Burning ember */
+    };
+
+    for (int n = 0; n < 10; n++)
+    {
+        for (int i = 0; i < MAX_DEBRIS; i++)
+        {
+            if (bits[i].alive)
+                continue;
+            bits[i].x = h->x + (rnd(13) - 6) * SUB;
+            bits[i].y = (h->y + 8 + rnd(7) - 3) * SUB;
+            /* Debris continues in the direction the helicopter was flying */
+            bits[i].vx = h->vx + (rnd(17) - 8) * SUB / 8;
+            bits[i].vy = -(rnd(14) + 4) * SUB / 8;
+            bits[i].w = heli_shapes[n].w;
+            bits[i].h = heli_shapes[n].h;
+            bits[i].color = heli_shapes[n].color;
+            bits[i].alive = true;
+            break;
+        }
+    }
 }
 
 static void kill_trooper(struct trooper *t)
@@ -357,15 +412,16 @@ static void move_bullets(void)
             ty = PX(tr->y);
             if (tr->chute && near(PX(b->x), PX(b->y), tx, ty + 5, 9, 6))
             {
-                /* Hit canopy: falls rapidly without chute */
+                /* Hit canopy: canopy shot off, falls rapidly without chute */
                 tr->chute = false;
                 tr->falling = true;
                 tr->vy = 65; /* ~4 px/frame free-fall */
+                tr->y += 14 * SUB; /* Drop from soldier body position */
                 kills++;
                 score_add(KILL_POINTS);
                 spent = true;
             }
-            else if (near(PX(b->x), PX(b->y), tx, ty + 18, 5, 6))
+            else if (near(PX(b->x), PX(b->y), tx, ty + (tr->chute ? 18 : 5), 5, 6))
             {
                 kill_trooper(tr);
                 spent = true;
@@ -415,6 +471,7 @@ static void land(struct trooper *t)
     int tx = PX(t->x);
 
     t->chute = false;
+    t->falling = false;
     t->landed = true;
 
     /* Landing directly on turret ends the game at once */
@@ -446,7 +503,7 @@ static void land(struct trooper *t)
 
     t->stack_level = highest_level + 1;
     t->x = stack_x * SUB;
-    t->y = (GROUND_Y - 15 - t->stack_level * 16) * SUB;
+    t->y = (GROUND_Y - LANDED_H - t->stack_level * 10) * SUB;
     landed++;
 
     /* 4 troopers in a vertical tower detonates the turret */
@@ -491,6 +548,17 @@ static void move_troopers(void)
         x = PX(t->x);
         y = PX(t->y);
 
+        /* Free-fall jump before parachute opens */
+        if (!t->chute && !t->falling && t->open_delay > 0)
+        {
+            if (--t->open_delay <= 0)
+            {
+                t->chute = true;
+                t->vy = 5;  /* Chute opens! Slow floating descent */
+                t->y -= 14 * SUB; /* Canopy deploys upward above soldier */
+            }
+        }
+
         if (t->falling)
         {
             for (int n = 0; n < MAX_TROOP; n++)
@@ -502,7 +570,7 @@ static void move_troopers(void)
                 if (abs(PX(o->x) - x) < 14 && PX(o->y) > y)
                     kill_trooper(o);
             }
-            if (y >= GROUND_Y - 15)
+            if (y >= GROUND_Y - LANDED_H)
             {
                 if (abs(x - TURRET_X) < 28)
                     end_game(true);
@@ -512,7 +580,7 @@ static void move_troopers(void)
         }
 
         /* Check landing ground or landing on top of an existing stack */
-        int target_y = GROUND_Y - 24;
+        int target_y = GROUND_Y - (t->chute ? 24 : LANDED_H);
         for (int n = 0; n < MAX_TROOP; n++)
         {
             struct trooper *o = &troops[n];
@@ -521,7 +589,7 @@ static void move_troopers(void)
                 continue;
             if (abs(PX(o->x) - x) < 14)
             {
-                int top_y = PX(o->y) - 8;
+                int top_y = PX(o->y) - 10;
                 if (top_y < target_y)
                     target_y = top_y;
             }
@@ -543,7 +611,7 @@ static void move_debris(void)
             continue;
         d->x += d->vx;
         d->y += d->vy;
-        d->vy += SUB / 8;
+        d->vy += SUB / 10;
         x = PX(d->x);
         y = PX(d->y);
         if (y >= GROUND_Y)
@@ -751,19 +819,18 @@ static void draw_trooper(const struct trooper *t)
 
     if (t->landed)
     {
+        /* Landed soldier on ground or stack: parachute OFF, cheers with hands up */
         draw_sprite(x - (LANDED_W / 2), y, LANDED_W, LANDED_H, landed_trooper_bmp, false);
         return;
     }
-    if (t->falling)
+    if (!t->chute)
     {
-        /* Falling soldier without canopy (bottom 11x14 of paratrooper) */
-        draw_sprite(x - (TROOPER_W / 2), y - 11, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
+        /* Free-fall jump before chute opens OR canopy shot: soldier body with NO parachute */
+        draw_sprite(x - (SOLDIER_BODY_W / 2), y, SOLDIER_BODY_W, SOLDIER_BODY_H, trooper_body_bmp, false);
         return;
     }
-    if (t->chute)
-    {
-        draw_sprite(x - (TROOPER_W / 2), y, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
-    }
+    /* Parachute deployed and floating */
+    draw_sprite(x - (TROOPER_W / 2), y, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
 }
 
 static void draw_turret(void)
@@ -774,11 +841,15 @@ static void draw_turret(void)
     int dx = aim_dx[i];
     int dy = aim_dy[i];
 
-    /* 3D Shaded Metallic Barrel: 5 parallel lines offset perpendicularly */
+    int M = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+    if (M == 0)
+        M = 1;
+
+    /* 3D Shaded Metallic Barrel: 5 parallel lines offset perpendicularly with no collapsing */
     for (int k = -2; k <= 2; k++)
     {
-        int ox = (k * dy) / BARREL_LEN;
-        int oy = (k * dx) / BARREL_LEN;
+        int ox = (k * dy * 2 + (k * dy >= 0 ? M : -M)) / (2 * M);
+        int oy = (k * dx * 2 + (k * dx >= 0 ? M : -M)) / (2 * M);
         unsigned int col;
 
         if (k == 0)
@@ -793,6 +864,14 @@ static void draw_turret(void)
         lcd_set_foreground(col);
         lcd_drawline(TURRET_X + ox, TURRET_PIVOT_Y + oy, mx + ox, my + oy);
     }
+
+    /* Muzzle collar: crisp perpendicular cap at nozzle tip keeping nozzle uniform 5px thickness */
+    int ox_l = (-2 * dy * 2 + (-2 * dy >= 0 ? M : -M)) / (2 * M);
+    int oy_l = (-2 * dx * 2 + (-2 * dx >= 0 ? M : -M)) / (2 * M);
+    int ox_r = ( 2 * dy * 2 + ( 2 * dy >= 0 ? M : -M)) / (2 * M);
+    int oy_r = ( 2 * dx * 2 + ( 2 * dx >= 0 ? M : -M)) / (2 * M);
+    lcd_set_foreground(LCD_RGBPACK(0x5a, 0x65, 0x73));
+    lcd_drawline(mx + ox_l, my + oy_l, mx + ox_r, my + oy_r);
 
     /* Authentic 1:1 Turret Base from RetailOS 5.5G (x=133..187, y=210..239) */
     draw_sprite(TURRET_X - (TURRET_BASE_W / 2), 210,
@@ -833,7 +912,7 @@ static void draw_hud(void)
     lcd_set_drawmode(DRMODE_FG);
     snprintf(buf, sizeof(buf), "%d", score);
     lcd_getstringsize(buf, &w, &h);
-    text(bx - 10 - w, by + 1, buf, C_HUD_TEXT);
+    text(bx - 10 - w, 1, buf, C_HUD_TEXT);
     lcd_set_drawmode(DRMODE_SOLID);
 }
 
@@ -909,7 +988,7 @@ static void draw(void)
     {
         if (!bits[i].alive)
             continue;
-        fill(PX(bits[i].x), PX(bits[i].y), 2, 2, C_DEBRIS_DARK);
+        fill(PX(bits[i].x), PX(bits[i].y), bits[i].w, bits[i].h, bits[i].color);
     }
 
     draw_hud();
@@ -1014,6 +1093,12 @@ static void sim_scene(void)
     spawn_trooper(96, 78);
     spawn_trooper(150, 120);
     spawn_trooper(232, 62);
+    /* Landed trooper standing on the ground with parachute turned off */
+    spawn_trooper(50, 200);
+    troops[3].chute = false;
+    troops[3].landed = true;
+    troops[3].stack_level = 0;
+    troops[3].y = (GROUND_Y - LANDED_H) * SUB;
     aim = 18;
     frame = 20;
     sim_steps(28);
