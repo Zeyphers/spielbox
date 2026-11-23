@@ -863,10 +863,20 @@ void setvidmode(void)
 #endif
 }
 
+#if defined(UNDERTALE_DEVTEST) && !defined(SIMULATOR)
+unsigned long perf_render, perf_scale, perf_blit;
+#define PNOW() ((unsigned long)USEC_TIMER)
+#else
+#define PNOW() 0UL
+#endif
+
 void lcd_refreshline(void)
 {
+    unsigned long pt;
+
     if (!(R_LCDC & 0x80))
         return; /* should not happen... */
+    pt = PNOW();
 
 #if (LCD_HEIGHT <= 128) && !defined(HAVE_LCD_COLOR)
     if ( (fb.mode==0&&(R_LY >= 128)) ||
@@ -920,6 +930,10 @@ void lcd_refreshline(void)
         wnd_scan();
     }
     spr_scan();
+#if defined(UNDERTALE_DEVTEST) && !defined(SIMULATOR)
+    perf_render += PNOW() - pt;
+    pt = PNOW();
+#endif
 
 #if !defined(HAVE_LCD_COLOR)
 #if LCD_DEPTH == 1
@@ -937,32 +951,78 @@ void lcd_refreshline(void)
     /*  Universal Scaling pulled from PrBoom and modified for rockboy  */
 
     static int hpt IDATA_ATTR=0x8000;
+    /* Each screen pixel samples the middle of its share of the line, so
+     * the last one reads pixel 159 and never the one past the end. */
+    const unsigned int src0 = SCALEWS / 2;
+    const int step = options.rotate == 1 ? LCD_WIDTH
+                   : options.rotate == 2 ? -LCD_WIDTH : 1;
+#if !(defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256))
+    fb_data *row = NULL;     /* this line's first screen row, to copy */
+#endif
 
     while((hpt>>16)<L+1)
     {
         hpt+=SCALEHS;
-        register unsigned int srcpt=0x8000;
-        register unsigned int wcount=swidth;
-        while(wcount--)
+#if !(defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256))
+        if (step == 1 && row)
         {
-#if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
-            *vdest = BUF[srcpt>>16];
-#else
-            *vdest = PAL[BUF[srcpt>>16]];
-#endif
-            if (options.rotate == 1) {
-                vdest+=LCD_WIDTH;
-            } else if (options.rotate == 2) {
-                vdest-=LCD_WIDTH;
-            } else {
-                vdest++;
-            }
+            /* A Game Boy line drawn on two screen rows: copy the first. */
+            memcpy(vdest, row, swidth * sizeof(fb_data));
+            vdest += swidth + sremain;
+            continue;
+        }
+        row = vdest;
+        if (step == 1 && SCALEWS == 1<<15 && !((uintptr_t)vdest & 3))
+        {
+            /* Twice as wide: each pixel is two, stored together. */
+            uint32_t *d = (uint32_t *)vdest;
+            const byte *b = BUF;
+            const fb_data *pal = PAL;
+            int n = swidth / 2;
 
-            srcpt+=SCALEWS;
+            while (n--)
+            {
+                uint32_t c = pal[*b++];
+                *d++ = c | (c << 16);
+            }
+            vdest += swidth + sremain;
+            continue;
+        }
+#endif
+        register unsigned int srcpt=src0;
+        register unsigned int wcount=swidth;
+        if (step == 1)
+        {
+            while(wcount--)
+            {
+#if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
+                *vdest++ = BUF[srcpt>>16];
+#else
+                *vdest++ = PAL[BUF[srcpt>>16]];
+#endif
+                srcpt+=SCALEWS;
+            }
+        }
+        else
+        {
+            while(wcount--)
+            {
+#if defined(HAVE_LCD_MODES) && (HAVE_LCD_MODES & LCD_MODE_PAL256)
+                *vdest = BUF[srcpt>>16];
+#else
+                *vdest = PAL[BUF[srcpt>>16]];
+#endif
+                vdest+=step;
+                srcpt+=SCALEWS;
+            }
         }
         vdest+=sremain;
     }
 
+#if defined(UNDERTALE_DEVTEST) && !defined(SIMULATOR)
+    perf_scale += PNOW() - pt;
+    pt = PNOW();
+#endif
     if(L==143)
     {
         if(options.showstats)
@@ -991,6 +1051,9 @@ void lcd_refreshline(void)
         } else {
             lcd_update();
         }
+#endif
+#if defined(UNDERTALE_DEVTEST) && !defined(SIMULATOR)
+        perf_blit += PNOW() - pt;
 #endif
     }
 

@@ -107,11 +107,16 @@ void emu_run(void)
         {
             unsigned long all = NOW() - perf_t0;
 
+            extern unsigned long perf_render, perf_scale, perf_blit;
+
             games_test_log("rockboy fps %d drawn %d skip %d cpu %lu%% "
+                           "(render %lu%% scale %lu%% blit %lu%%) "
                            "sound %lu%% wait %lu%%\n",
                            perf_frames / 2, perf_drawn / 2, options.frameskip,
-                           perf_cpu / (all / 100), perf_snd / (all / 100),
-                           perf_wait / (all / 100));
+                           perf_cpu / (all / 100), perf_render / (all / 100),
+                           perf_scale / (all / 100), perf_blit / (all / 100),
+                           perf_snd / (all / 100), perf_wait / (all / 100));
+            perf_render = perf_scale = perf_blit = 0;
             perf_frames = perf_drawn = 0;
             perf_cpu = perf_snd = perf_wait = 0;
             perf_t0 = NOW();
