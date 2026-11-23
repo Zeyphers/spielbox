@@ -48,6 +48,7 @@
 #include "games/craft/craft.h"
 #include "games/doom/doom_podbox.h"
 #include "games/undertale/undertale.h"
+#include "games/parashoot/parashoot.h"
 #include "games/rockbox/rockbox_games.h"
 #include "games/rockbox/roms.h"
 #include "bitmaps/podcraftbox.h"
@@ -172,6 +173,8 @@ static const struct native_game native_games[] = {
     { "Space Rocks", "spacerocks", NULL, 0, 0, spacerocks_screen, NULL, NULL },
     { "SuperDom", "superdom", NULL, 0, 0, superdom_screen, NULL, NULL },
     { "Pac-Man", "pacman", NULL, 0, 0, pacbox_screen, NULL, NULL },
+    { "Parachute", "parachute", NULL, 0, 0, parashoot_screen,
+      parashoot_cover_draw, NULL },
 };
 
 struct game
@@ -1007,6 +1010,14 @@ int games_screen(void)
             fprintf(stderr, "DOOM: returned to Games\n");
         }
         if (getenv("DOOM_RUN"))
+            exit(0);
+    }
+    if (getenv("ROCKBOX_AUTO_PARASHOOT") || getenv("ROCKBOX_AUTO_PARACHUTE"))
+    {
+        game_options_begin("parachute");
+        parashoot_screen();
+        fprintf(stderr, "PARASHOOT: returned to Games\n");
+        if (getenv("PARASHOOT_RUN") || getenv("PARACHUTE_RUN"))
             exit(0);
     }
     if (getenv("ROCKBOX_AUTO_UNDERTALE"))
