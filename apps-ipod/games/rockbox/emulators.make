@@ -25,7 +25,7 @@ EMULATORS := rockboy pacbox zxbox chip8
 
 # Built for speed rather than the firmware's -Os, with upstream's own
 # flags: Rockboy's and PacBox's emulation loops are their frame rate.
-$(EMU_OBJ_DIR)/rockboy/%.o: EMU_SPEED := -O2
+$(EMU_OBJ_DIR)/rockboy/%.o: EMU_SPEED := -O3
 $(EMU_OBJ_DIR)/pacbox/%.o: EMU_SPEED := -O2
 $(EMU_OBJ_DIR)/zxbox/%.o: EMU_SPEED := -O3 -funroll-loops -fno-strict-aliasing
 
