@@ -211,6 +211,7 @@ games/spike/spike_score.c
 games/spike/spike_tap.c
 games/spike/spike_text.c
 games/spike/spike_world.c
+games/parashoot/parashoot.c
 games/quiz/quiz.c
 games/quiz/quiz_pick.c
 games/rockbox/rbport.c
