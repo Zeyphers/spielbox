@@ -129,7 +129,10 @@ void emu_run(void)
             if(framesin<6) options.frameskip++;
             if(framesin>6) options.frameskip--;
             if(options.frameskip>options.maxskip) options.frameskip=options.maxskip;
-            if(options.frameskip<0) options.frameskip=0;
+            /* Every other frame at most: drawing a frame on this LCD costs
+             * about as much as emulating one, and at full speed the sound
+             * keeps its buffer fed. */
+            if(options.frameskip<1) options.frameskip=1;
             framesin=0;
         }
 
