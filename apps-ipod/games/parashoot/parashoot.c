@@ -203,9 +203,9 @@ static void spawn_heli(int x, int y, int dir)
 
     h->x = x * SUB;
     h->y = y;
-    /* RetailOS calibrated speed: ~80 px/sec -> ~42 subpixels/frame */
-    h->vx = dir * (40 + rnd(5));
-    h->drop = 50 + rnd(45);
+    /* RetailOS calibrated speed from video: ~0.85..0.95 px/frame -> 14..16 subpixels/frame */
+    h->vx = dir * (13 + rnd(3));
+    h->drop = 80 + rnd(80);
     h->dir = dir;
     h->alive = true;
 }
@@ -227,8 +227,8 @@ static void spawn_trooper(int x, int y)
 
     t->x = x * SUB;
     t->y = y * SUB;
-    /* RetailOS calibrated parachute fall speed: ~7.2 px/sec -> 4 subpixels/frame */
-    t->vy = 4;
+    /* RetailOS calibrated parachute fall speed from video: ~0.31 px/frame -> 5 subpixels/frame */
+    t->vy = 5;
     t->drift = (int)rnd(3) - 1;
     t->stack_level = 0;
     t->chute = true;
@@ -299,9 +299,9 @@ static void fire(void)
             continue;
         b->x = mx * SUB;
         b->y = my * SUB;
-        /* Responsive cannonball velocity (~14 px/frame) */
-        b->vx = aim_dx[i] * (14 * SUB) / BARREL_LEN;
-        b->vy = -aim_dy[i] * (14 * SUB) / BARREL_LEN;
+        /* Authentic retail cannonball velocity measured from video: ~2.25 px/frame (36 subpixels/frame) */
+        b->vx = aim_dx[i] * 36 / BARREL_LEN;
+        b->vy = -aim_dy[i] * 36 / BARREL_LEN;
         b->alive = true;
         score_add(-SHOT_COST);
         muzzle_timer = 3;
@@ -397,11 +397,12 @@ static void move_helicopters(void)
         return;
     if (--spawn_timer > 0)
         return;
-    spawn_heli(rnd(2) ? LCD_WIDTH + 20 : -20, 36 + rnd(3) * 14,
-                rnd(2) ? -1 : 1);
-    spawn_timer = 110 - kills / 4;
-    if (spawn_timer < 42)
-        spawn_timer = 42;
+    int dir = rnd(2) ? -1 : 1;
+    int x = (dir == -1) ? (LCD_WIDTH + 24) : -24;
+    spawn_heli(x, 34 + rnd(3) * 16, dir);
+    spawn_timer = 150 - kills / 4;
+    if (spawn_timer < 90)
+        spawn_timer = 90;
 }
 
 static void land(struct trooper *t)
@@ -719,8 +720,9 @@ static void draw_sky(void)
     }
     fill(0, 23, LCD_WIDTH, 1, C_BAR_LINE);
 
-    /* Authentic 1:1 sky scanlines from RetailOS 5.5G (y=24..239) */
-    for (int y = 24; y < LCD_HEIGHT; y++)
+    /* Authentic smooth sky: solid clear blue at top (y=24..134), smooth gradient to horizon */
+    fill(0, 24, LCD_WIDTH, 110, sky_scanlines[0]);
+    for (int y = 134; y < LCD_HEIGHT; y++)
     {
         fill(0, y, LCD_WIDTH, 1, sky_scanlines[y - 24]);
     }
@@ -818,24 +820,27 @@ static void draw_hud(void)
     fill(bx + 2, by + 2, 18, 7, C_BATT_FILL);
     fill(bx + 22, by + 3, 2, 5, C_BATT_BORDER);
 
-    /* Score: raw integer next to battery icon, matching RetailOS 1:1 */
+    /* Score: raw integer next to battery icon, vertically centered with battery & header */
     lcd_setfont(FONT_UI);
     lcd_set_drawmode(DRMODE_FG);
     snprintf(buf, sizeof(buf), "%d", score);
     lcd_getstringsize(buf, &w, &h);
-    text(bx - 6 - w, by - 1, buf, C_HUD_TEXT);
+    text(bx - 10 - w, by + 1, buf, C_HUD_TEXT);
     lcd_set_drawmode(DRMODE_SOLID);
 }
 
 static void draw_intro(void)
 {
-    fill(0, 84, LCD_WIDTH, 84, LCD_RGBPACK(0x18, 0x1c, 0x24));
+    fill(0, 68, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
+    fill(0, 69, LCD_WIDTH, 114, LCD_RGBPACK(0x18, 0x1c, 0x24));
+    fill(0, 183, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
+
     lcd_setfont(font_get_ui_bold());
-    text_centre(92, "PARASHOOT", LCD_WHITE);
+    text_centre(78, "PARASHOOT", LCD_WHITE);
     lcd_setfont(FONT_UI);
-    text_centre(116, "Shoot the paratroopers before they land.", LCD_RGBPACK(0xf7, 0xf7, 0xff));
-    text_centre(138, "Wheel  aim     Select  fire     Menu  leave", LCD_RGBPACK(0xf7, 0xf7, 0xff));
-    text_centre(158, "Select to start", C_FLASH);
+    text_centre(104, "Shoot the paratroopers before they land.", LCD_RGBPACK(0xf7, 0xf7, 0xff));
+    text_centre(128, "Wheel  aim     Select  fire     Menu  leave", LCD_RGBPACK(0xf7, 0xf7, 0xff));
+    text_centre(154, "Select to start", C_FLASH);
 }
 
 static void draw_over(void)
@@ -844,23 +849,29 @@ static void draw_over(void)
 
     if (over_timer < 60)
         return;
-    fill(0, 86, LCD_WIDTH, 70, LCD_RGBPACK(0x18, 0x1c, 0x24));
+    fill(0, 78, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
+    fill(0, 79, LCD_WIDTH, 92, LCD_RGBPACK(0x18, 0x1c, 0x24));
+    fill(0, 171, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
+
     lcd_setfont(font_get_ui_bold());
-    text_centre(92, "TURRET DESTROYED", C_RED);
+    text_centre(88, "TURRET DESTROYED", C_RED);
     lcd_setfont(FONT_UI);
     snprintf(buf, sizeof(buf), "SCORE %d", score);
-    text_centre(118, buf, LCD_WHITE);
-    text_centre(140, "Select  again", C_FLASH);
+    text_centre(116, buf, LCD_WHITE);
+    text_centre(142, "Select  again", C_FLASH);
 }
 
 static void draw_won(void)
 {
-    fill(0, 86, LCD_WIDTH, 70, LCD_RGBPACK(0x18, 0x1c, 0x24));
+    fill(0, 78, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
+    fill(0, 79, LCD_WIDTH, 92, LCD_RGBPACK(0x18, 0x1c, 0x24));
+    fill(0, 171, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
+
     lcd_setfont(font_get_ui_bold());
-    text_centre(92, "1000 POINTS", C_FLASH);
+    text_centre(88, "1000 POINTS", C_FLASH);
     lcd_setfont(FONT_UI);
-    text_centre(118, "The sky is clear.", LCD_WHITE);
-    text_centre(140, "Select  again", LCD_RGBPACK(0xf7, 0xf7, 0xff));
+    text_centre(116, "The sky is clear.", LCD_WHITE);
+    text_centre(142, "Select  again", LCD_RGBPACK(0xf7, 0xf7, 0xff));
 }
 
 static void draw(void)
