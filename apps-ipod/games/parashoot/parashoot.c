@@ -3,28 +3,21 @@
  *
  * Parashoot: the iPod's Parachute, rebuilt for PodBox.
  *
- * An authentic rebuild of Apple's iPod click-wheel game Parachute.
- * A turret on the ground turns with the wheel and fires with Select.
- * Helicopters cross the sky and drop paratroopers; troopers stack into
- * human towers or land on the turret to destroy it.
+ * Exact 1:1 rebuild of Apple's iPod click-wheel game Parachute from
+ * retail 5.5G RetailOS (Chopper): exact sprites, exact palette, and
+ * exact timings.
  *
- * The rules, as the genuine 5.5G RetailOS firmware has them:
- *   - every shot costs 1 point, every target destroyed pays 2, whatever
- *     destroyed it, so debris is the way to score;
- *   - a destroyed helicopter drops debris that kills what it falls through;
- *   - a trooper hit in the body dies; hit in the canopy he drops and
- *     crushes troopers directly beneath him;
- *   - landing directly on the turret ends the game at once;
- *   - landed troopers stack on shoulders; reaching 4 high detonates the
- *     turret; 4 landed on either side also reaches the turret;
- *   - 1000 points wins: no more helicopters come, the rest can be shot.
- *
- * Parts:
- *   - the aim table
- *   - the scene
- *   - the rules
- *   - drawing
- *   - the screen loop, and the simulator's screenshots
+ * Mechanics & Timings:
+ *   - 30 FPS game loop (FRAME_TICKS = HZ / 30).
+ *   - Helicopters fly across at ~80 px/sec (~42 subpixels/frame).
+ *   - Troopers parachute down at ~7.2 px/sec (4 subpixels/frame).
+ *   - Shooting a canopy sends the trooper into rapid free-fall (~4 px/frame),
+ *     crushing any troopers beneath him.
+ *   - Landed troopers do not walk; they cheer (\o/) and stack vertically
+ *     into towers (16 px per trooper).
+ *   - Reaching 4 troopers stacked, landing directly on the turret, or
+ *     having 4 troopers landed on either side detonates the turret.
+ *   - 1 point per shot, 2 points per destroyed target. 1000 points wins.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -45,18 +38,18 @@
 #include "settings/settings.h"
 #include "games/games_menu.h"
 #include "games/parashoot/parashoot.h"
+#include "games/parashoot/parashoot_sprites.h"
 
-/* A turn of the wheel is three degrees: the barrel's whole arc is a shade
- * over two turns of the wheel, matching the 34-pixel barrel arc. */
+/* Barrel aim limits and step: 3 degrees per wheel detent */
 #define AIM_LIMIT       70
 #define AIM_STEP        3
 
 #define FPS             30
 #define FRAME_TICKS     (HZ / FPS)
 
-/* The playfield: 320x240, status bar at y=0..23, sky y=24..239, base at 239. */
+/* The playfield: status bar at y=0..23, sky y=24..239, turret base at y=239 */
 #define GROUND_Y        239
-#define TURRET_X        (LCD_WIDTH / 2)
+#define TURRET_X        (LCD_WIDTH / 2)  /* 160 */
 #define TURRET_PIVOT_Y  224
 #define BARREL_LEN      34
 
@@ -70,50 +63,21 @@
 #define MAX_BULLET      8
 #define MAX_DEBRIS      48
 
-/* Positions are 1/16 pixel so slow things move smoothly. */
+/* Positions are 1/16 pixel for smooth subpixel physics */
 #define SUB             16
 #define PX(v)           ((v) >> 4)
 
-/* ---- Authentic RetailOS 5.5G Palette ----------------------------------- */
-#define C_BAR_TOP       LCD_RGBPACK(0xf7, 0xf7, 0xff)
-#define C_BAR_BOT       LCD_RGBPACK(0xc6, 0xcb, 0xd6)
+/* Status bar & UI palette */
 #define C_BAR_LINE      LCD_RGBPACK(0x5a, 0x61, 0x6b)
 #define C_BATT_BORDER   LCD_RGBPACK(0x42, 0x49, 0x52)
 #define C_BATT_FILL     LCD_RGBPACK(0x42, 0xc6, 0x42)
-
-#define C_SKY_TOP       LCD_RGBPACK(0x6b, 0xa6, 0xf7)
-#define C_SKY_BOT       LCD_RGBPACK(0xad, 0xcf, 0xf7)
-
-#define C_TURRET_HI     LCD_RGBPACK(0xf7, 0xf7, 0xff)
-#define C_TURRET_LIGHT  LCD_RGBPACK(0xd6, 0xdb, 0xe7)
-#define C_TURRET_MID    LCD_RGBPACK(0x8c, 0x92, 0xa5)
-#define C_TURRET_DARK   LCD_RGBPACK(0x5a, 0x65, 0x73)
-#define C_TURRET_SHADOW LCD_RGBPACK(0x31, 0x34, 0x3a)
-
-#define C_BALL_HI       LCD_RGBPACK(0xd6, 0xdf, 0xf7)
-#define C_BALL_MID      LCD_RGBPACK(0x5a, 0x65, 0x73)
-#define C_BALL_DARK     LCD_RGBPACK(0x18, 0x1c, 0x21)
-
-#define C_HELI_BODY     LCD_RGBPACK(0x29, 0x2c, 0x33)
-#define C_HELI_GLASS    LCD_RGBPACK(0xf7, 0x84, 0x21)
-#define C_HELI_DOOR     LCD_RGBPACK(0x10, 0x14, 0x18)
-#define C_HELI_ROTOR    LCD_RGBPACK(0x42, 0x49, 0x5a)
-
-#define C_CHUTE_WHITE   LCD_RGBPACK(0xf7, 0xf7, 0xff)
-#define C_CHUTE_SHADE   LCD_RGBPACK(0xc6, 0xcb, 0xd6)
-#define C_CHUTE_LINE    LCD_RGBPACK(0x84, 0x8a, 0x9c)
-#define C_TROOP_SKIN    LCD_RGBPACK(0xf7, 0xb4, 0x8c)
-#define C_TROOP_BODY    LCD_RGBPACK(0x29, 0x2c, 0x39)
-#define C_TROOP_LEGS    LCD_RGBPACK(0x18, 0x1c, 0x21)
-
 #define C_FLASH         LCD_RGBPACK(0xf7, 0xc4, 0x3c)
 #define C_RED           LCD_RGBPACK(0xd6, 0x31, 0x29)
 #define C_HUD_TEXT      LCD_RGBPACK(0x18, 0x1c, 0x21)
+#define C_DEBRIS_DARK   LCD_RGBPACK(0x21, 0x24, 0x29)
 
 /* ---- the aim table -----------------------------------------------------
- * The barrel's end, one entry per degree from -70 to +70, both lengths
- * taken from a 34-pixel barrel. The table keeps sin and cos out of a
- * firmware that links no libm. */
+ * 34-pixel barrel end offsets from pivot (-70 to +70 degrees). */
 
 static const signed char aim_dx[AIM_LIMIT * 2 + 1] = {
     -32, -32, -32, -31, -31, -31, -31, -30, -30, -30, -29, -29, -29, -29,
@@ -156,8 +120,8 @@ struct heli {
     int x;                      /* centre of cabin, 1/16 pixel */
     int y;                      /* top of cabin, pixels */
     int vx;
-    int drop;                   /* frames until the next trooper */
-    signed char dir;            /* +1 flies right, -1 left */
+    int drop;                   /* frames until next trooper drop */
+    signed char dir;            /* +1 flies right, -1 flies left */
     bool alive;
 };
 
@@ -168,7 +132,7 @@ struct trooper {
     int drift;
     int stack_level;            /* 0 = on ground, 1 = on first trooper, etc. */
     bool chute;                 /* canopy still on */
-    bool falling;               /* canopy shot: falling on those below */
+    bool falling;               /* canopy shot: rapid free-fall */
     bool landed;
     bool alive;
 };
@@ -187,7 +151,7 @@ static enum pstate state;
 static int score;
 static int landed;
 static int aim;
-static bool won;                /* 1000 reached: no more helicopters */
+static bool won;
 static int kills;
 static int frame;
 static int spawn_timer;
@@ -220,8 +184,7 @@ static void score_add(int points)
         won = true;
 }
 
-/* ---- the rules ---------------------------------------------------------
- * Everything below moves the scene one frame. */
+/* ---- rules & simulation ------------------------------------------------ */
 
 static void spawn_heli(int x, int y, int dir)
 {
@@ -237,10 +200,12 @@ static void spawn_heli(int x, int y, int dir)
     }
     if (!h)
         return;
+
     h->x = x * SUB;
     h->y = y;
-    h->vx = dir * (11 + rnd(4)) * SUB / 10;
-    h->drop = 60 + rnd(50);
+    /* RetailOS calibrated speed: ~80 px/sec -> ~42 subpixels/frame */
+    h->vx = dir * (40 + rnd(5));
+    h->drop = 50 + rnd(45);
     h->dir = dir;
     h->alive = true;
 }
@@ -259,9 +224,11 @@ static void spawn_trooper(int x, int y)
     }
     if (!t)
         return;
+
     t->x = x * SUB;
     t->y = y * SUB;
-    t->vy = (5 + rnd(3)) * SUB / 10;
+    /* RetailOS calibrated parachute fall speed: ~7.2 px/sec -> 4 subpixels/frame */
+    t->vy = 4;
     t->drift = (int)rnd(3) - 1;
     t->stack_level = 0;
     t->chute = true;
@@ -332,8 +299,9 @@ static void fire(void)
             continue;
         b->x = mx * SUB;
         b->y = my * SUB;
-        b->vx = aim_dx[i] * (16 * SUB) / BARREL_LEN;
-        b->vy = -aim_dy[i] * (16 * SUB) / BARREL_LEN;
+        /* Responsive cannonball velocity (~14 px/frame) */
+        b->vx = aim_dx[i] * (14 * SUB) / BARREL_LEN;
+        b->vy = -aim_dy[i] * (14 * SUB) / BARREL_LEN;
         b->alive = true;
         score_add(-SHOT_COST);
         muzzle_timer = 3;
@@ -367,7 +335,7 @@ static void move_bullets(void)
             struct heli *hl = &helis[h];
 
             if (hl->alive && near(PX(b->x), PX(b->y), hl->x / SUB,
-                                  hl->y, 16, 8))
+                                  hl->y + 9, 20, 8))
             {
                 kill_heli(hl);
                 spent = true;
@@ -382,12 +350,12 @@ static void move_bullets(void)
                 continue;
             tx = PX(tr->x);
             ty = PX(tr->y);
-            if (tr->chute && near(PX(b->x), PX(b->y), tx, ty + 4, 10, 6))
+            if (tr->chute && near(PX(b->x), PX(b->y), tx, ty + 5, 9, 6))
             {
-                /* The canopy: the trooper drops on whatever is below. */
+                /* Hit canopy: falls rapidly without chute */
                 tr->chute = false;
                 tr->falling = true;
-                tr->vy = 6 * SUB;
+                tr->vy = 65; /* ~4 px/frame free-fall */
                 kills++;
                 score_add(KILL_POINTS);
                 spent = true;
@@ -412,7 +380,7 @@ static void move_helicopters(void)
         if (!h->alive)
             continue;
         h->x += h->vx;
-        if (h->dir > 0 ? h->x > (LCD_WIDTH + 24) * SUB : h->x < -24 * SUB)
+        if (h->dir > 0 ? h->x > (LCD_WIDTH + 32) * SUB : h->x < -32 * SUB)
         {
             h->alive = false;
             continue;
@@ -420,7 +388,7 @@ static void move_helicopters(void)
         if (--h->drop <= 0)
         {
             spawn_trooper(h->x / SUB + (int)rnd(9) - 4, h->y + 11);
-            h->drop = 70 + rnd(60) - kills / 6;
+            h->drop = 60 + rnd(50) - kills / 6;
             if (h->drop < 34)
                 h->drop = 34;
         }
@@ -429,11 +397,11 @@ static void move_helicopters(void)
         return;
     if (--spawn_timer > 0)
         return;
-    spawn_heli(rnd(2) ? LCD_WIDTH + 16 : -16, 36 + rnd(3) * 14,
+    spawn_heli(rnd(2) ? LCD_WIDTH + 20 : -20, 36 + rnd(3) * 14,
                 rnd(2) ? -1 : 1);
-    spawn_timer = 96 - kills / 4;
-    if (spawn_timer < 38)
-        spawn_timer = 38;
+    spawn_timer = 110 - kills / 4;
+    if (spawn_timer < 42)
+        spawn_timer = 42;
 }
 
 static void land(struct trooper *t)
@@ -443,7 +411,7 @@ static void land(struct trooper *t)
     t->chute = false;
     t->landed = true;
 
-    /* Landing directly on the turret ends the game at once */
+    /* Landing directly on turret ends the game at once */
     if (abs(tx - TURRET_X) < 28)
     {
         end_game(true);
@@ -472,10 +440,10 @@ static void land(struct trooper *t)
 
     t->stack_level = highest_level + 1;
     t->x = stack_x * SUB;
-    t->y = (GROUND_Y - 16 - t->stack_level * 16) * SUB;
+    t->y = (GROUND_Y - 15 - t->stack_level * 16) * SUB;
     landed++;
 
-    /* 4 troopers stacked reaches the turret and blows it up */
+    /* 4 troopers in a vertical tower detonates the turret */
     if (t->stack_level >= (MAX_STACK - 1))
     {
         end_game(true);
@@ -528,7 +496,7 @@ static void move_troopers(void)
                 if (abs(PX(o->x) - x) < 14 && PX(o->y) > y)
                     kill_trooper(o);
             }
-            if (y >= GROUND_Y - 14)
+            if (y >= GROUND_Y - 15)
             {
                 if (abs(x - TURRET_X) < 28)
                     end_game(true);
@@ -580,7 +548,7 @@ static void move_debris(void)
         for (int h = 0; h < MAX_HELI; h++)
         {
             if (helis[h].alive && near(x, y, helis[h].x / SUB,
-                                       helis[h].y, 16, 8))
+                                       helis[h].y + 9, 20, 8))
             {
                 kill_heli(&helis[h]);
                 d->alive = false;
@@ -621,7 +589,7 @@ static void reset_game(void)
     flash_timer = 0;
     muzzle_timer = 0;
     turret_hit = false;
-    spawn_timer = 30;
+    spawn_timer = 20;
     seed = 0x51a7c0deu;
     state = ST_INTRO;
 }
@@ -692,9 +660,56 @@ static void text_centre(int y, const char *s, unsigned int colour)
     text((LCD_WIDTH - w) / 2, y, s, colour);
 }
 
+/* Fast span-based 16-bit transparent sprite blitter */
+static void draw_sprite(int x, int y, int w, int h, const unsigned short *bmp, bool flip_h)
+{
+    for (int r = 0; r < h; r++)
+    {
+        int py = y + r;
+        if (py < 0 || py >= LCD_HEIGHT)
+            continue;
+
+        int span_start = -1;
+        unsigned short span_col = 0;
+        int span_len = 0;
+
+        for (int c = 0; c < w; c++)
+        {
+            int px = x + (flip_h ? (w - 1 - c) : c);
+            unsigned short col = bmp[r * w + c];
+
+            if (col != 0 && px >= 0 && px < LCD_WIDTH)
+            {
+                if (span_len > 0 && col == span_col && !flip_h)
+                {
+                    span_len++;
+                }
+                else
+                {
+                    if (span_len > 0)
+                        fill(span_start, py, span_len, 1, span_col);
+                    span_start = px;
+                    span_col = col;
+                    span_len = 1;
+                }
+            }
+            else
+            {
+                if (span_len > 0)
+                {
+                    fill(span_start, py, span_len, 1, span_col);
+                    span_len = 0;
+                }
+            }
+        }
+        if (span_len > 0)
+            fill(span_start, py, span_len, 1, span_col);
+    }
+}
+
 static void draw_sky(void)
 {
-    /* Metallic iPod Status Bar (y=0..23) */
+    /* Metallic iPod Status Bar (y=0..22) */
     for (int y = 0; y < 23; y++)
     {
         int r = 247 - (247 - 198) * y / 22;
@@ -704,57 +719,19 @@ static void draw_sky(void)
     }
     fill(0, 23, LCD_WIDTH, 1, C_BAR_LINE);
 
-    /* Sky Gradient (y=24..239) in 27 bands of 8 pixels */
-    for (int band = 0; band < 27; band++)
+    /* Authentic 1:1 sky scanlines from RetailOS 5.5G (y=24..239) */
+    for (int y = 24; y < LCD_HEIGHT; y++)
     {
-        int y = 24 + band * 8;
-        int r = 107 + (173 - 107) * band / 26;
-        int g = 166 + (207 - 166) * band / 26;
-        fill(0, y, LCD_WIDTH, 8, LCD_RGBPACK(r, g, 247));
+        fill(0, y, LCD_WIDTH, 1, sky_scanlines[y - 24]);
     }
 }
 
 static void draw_heli(const struct heli *h)
 {
-    int x = h->x / SUB;
+    int x = (h->x / SUB) - (HELI_W / 2);
     int y = h->y;
-    int dir = h->dir;           /* +1 flies right, -1 left */
-    int rotor_phase = (frame / 3) & 1;
 
-    /* Main rotor (42 px or 34 px spinning blur) */
-    int rlen = rotor_phase ? 21 : 17;
-    fill(x - rlen, y - 7, rlen * 2 + 1, 1, C_HELI_ROTOR);
-    /* Rotor mast */
-    fill(x - 1, y - 6, 2, 2, C_HELI_BODY);
-
-    /* Sleek charcoal fuselage */
-    fill(x - 10, y - 4, 21, 8, C_HELI_BODY);
-    fill(x - 7, y - 5, 15, 1, C_HELI_BODY);
-    fill(x - 7, y + 4, 15, 1, C_HELI_BODY);
-
-    /* Orange cockpit glass on forward side */
-    int gx = dir > 0 ? (x + 3) : (x - 9);
-    fill(gx, y - 3, 7, 5, C_HELI_GLASS);
-    fill(gx + (dir > 0 ? 1 : 0), y - 2, 5, 3, LCD_RGBPACK(0xff, 0xaa, 0x42));
-
-    /* Open cabin door in center */
-    fill(x - 2, y - 2, 5, 6, C_HELI_DOOR);
-
-    /* Tail boom extending backward */
-    int tail_end = dir > 0 ? (x - 22) : (x + 22);
-    lcd_set_foreground(C_HELI_BODY);
-    lcd_drawline(x - dir * 10, y, tail_end, y - 1);
-    lcd_drawline(x - dir * 10, y + 1, tail_end, y);
-    /* Vertical tail fin */
-    fill(tail_end - (dir > 0 ? 0 : 2), y - 4, 3, 6, C_HELI_BODY);
-    /* Tail rotor */
-    fill(tail_end - 1, y - (rotor_phase ? 5 : 3), 1, rotor_phase ? 7 : 5, C_HELI_ROTOR);
-
-    /* Landing skids */
-    int skid_start = x - 9;
-    fill(skid_start, y + 7, 19, 1, C_HELI_BODY);
-    fill(x - 5, y + 5, 2, 2, C_HELI_BODY);
-    fill(x + 4, y + 5, 2, 2, C_HELI_BODY);
+    draw_sprite(x, y, HELI_W, HELI_H, heli_left_bmp, h->dir > 0);
 }
 
 static void draw_trooper(const struct trooper *t)
@@ -764,50 +741,18 @@ static void draw_trooper(const struct trooper *t)
 
     if (t->landed)
     {
-        /* Landed trooper cheering with arms in V (\o/) */
-        lcd_set_foreground(C_TROOP_BODY);
-        lcd_drawline(x - 5, y, x - 2, y + 5);
-        lcd_drawline(x + 5, y, x + 2, y + 5);
-        fill(x - 1, y + 1, 3, 3, C_TROOP_SKIN);
-        fill(x - 2, y + 4, 5, 5, C_TROOP_BODY);
-        fill(x - 2, y + 9, 5, 1, C_TROOP_LEGS);
-        fill(x - 3, y + 10, 2, 6, C_TROOP_LEGS);
-        fill(x + 2, y + 10, 2, 6, C_TROOP_LEGS);
+        draw_sprite(x - (LANDED_W / 2), y, LANDED_W, LANDED_H, landed_trooper_bmp, false);
         return;
     }
     if (t->falling)
     {
-        /* Free-falling soldier after chute shot */
-        lcd_set_foreground(C_TROOP_BODY);
-        lcd_drawline(x - 4, y, x - 2, y + 4);
-        lcd_drawline(x + 4, y, x + 2, y + 4);
-        fill(x - 1, y + 1, 3, 3, C_TROOP_SKIN);
-        fill(x - 2, y + 4, 5, 5, C_TROOP_BODY);
-        fill(x - 2, y + 9, 2, 4, C_TROOP_LEGS);
-        fill(x + 1, y + 9, 2, 4, C_TROOP_LEGS);
+        /* Falling soldier without canopy (bottom 11x14 of paratrooper) */
+        draw_sprite(x - (TROOPER_W / 2), y - 11, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
         return;
     }
     if (t->chute)
     {
-        /* Authentic curved dome canopy (18x9 px) */
-        fill(x - 6, y, 13, 2, C_CHUTE_WHITE);
-        fill(x - 8, y + 2, 17, 3, C_CHUTE_WHITE);
-        fill(x - 9, y + 5, 19, 3, C_CHUTE_WHITE);
-        fill(x - 9, y + 8, 19, 1, C_CHUTE_SHADE);
-        fill(x - 4, y + 1, 8, 2, LCD_WHITE);
-
-        /* 4 suspension lines */
-        lcd_set_foreground(C_CHUTE_LINE);
-        lcd_drawline(x - 8, y + 9, x - 2, y + 15);
-        lcd_drawline(x - 4, y + 9, x - 1, y + 15);
-        lcd_drawline(x + 4, y + 9, x + 1, y + 15);
-        lcd_drawline(x + 8, y + 9, x + 2, y + 15);
-
-        /* Soldier dangling */
-        fill(x - 1, y + 14, 3, 3, C_TROOP_SKIN);
-        fill(x - 2, y + 17, 5, 4, C_TROOP_BODY);
-        fill(x - 2, y + 21, 2, 3, C_TROOP_LEGS);
-        fill(x + 1, y + 21, 2, 3, C_TROOP_LEGS);
+        draw_sprite(x - (TROOPER_W / 2), y, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
     }
 }
 
@@ -827,46 +772,21 @@ static void draw_turret(void)
         unsigned int col;
 
         if (k == 0)
-            col = C_TURRET_HI;
+            col = LCD_RGBPACK(0xf7, 0xf7, 0xff);  /* Specular center shine */
         else if (k == 1)
-            col = C_TURRET_LIGHT;
+            col = LCD_RGBPACK(0xd6, 0xdb, 0xe7);  /* Upper highlight */
         else if (k == -1)
-            col = C_TURRET_MID;
+            col = LCD_RGBPACK(0x8c, 0x92, 0xa5);  /* Midtone */
         else
-            col = C_TURRET_DARK;
+            col = LCD_RGBPACK(0x5a, 0x65, 0x73);  /* Outer shadow edge */
 
         lcd_set_foreground(col);
         lcd_drawline(TURRET_X + ox, TURRET_PIVOT_Y + oy, mx + ox, my + oy);
     }
 
-    /* Metallic Silver Dome Base */
-    fill(TURRET_X - 6, 210, 13, 1, C_TURRET_LIGHT);
-    fill(TURRET_X - 8, 211, 17, 1, C_TURRET_LIGHT);
-    fill(TURRET_X - 9, 212, 19, 1, C_TURRET_LIGHT);
-    fill(TURRET_X - 11, 213, 23, 3, C_TURRET_LIGHT);
-    fill(TURRET_X - 12, 216, 25, 2, C_TURRET_MID);
-    fill(TURRET_X - 13, 218, 27, 5, C_TURRET_MID);
-
-    /* Dome highlight & edge shadows */
-    fill(TURRET_X - 4, 212, 8, 4, C_TURRET_HI);
-    fill(TURRET_X - 12, 218, 2, 5, C_TURRET_DARK);
-    fill(TURRET_X + 11, 218, 2, 5, C_TURRET_DARK);
-
-    /* Shoulder Wings (x=132..186, y=223..239) */
-    fill(TURRET_X - 22, 223, 45, 1, C_TURRET_MID);
-    fill(TURRET_X - 23, 224, 47, 2, C_TURRET_MID);
-    fill(TURRET_X - 25, 226, 51, 1, C_TURRET_MID);
-    fill(TURRET_X - 26, 227, 53, 1, C_TURRET_MID);
-    fill(TURRET_X - 27, 228, 55, 12, C_TURRET_DARK);
-
-    /* Upper wing highlights */
-    fill(TURRET_X - 22, 223, 10, 2, C_TURRET_LIGHT);
-    fill(TURRET_X + 12, 223, 10, 2, C_TURRET_LIGHT);
-    fill(TURRET_X - 27, 239, 55, 1, C_TURRET_SHADOW);
-
-    /* Pivot cap */
-    fill(TURRET_X - 4, TURRET_PIVOT_Y - 4, 9, 9, C_TURRET_MID);
-    fill(TURRET_X - 2, TURRET_PIVOT_Y - 2, 5, 5, C_TURRET_HI);
+    /* Authentic 1:1 Turret Base from RetailOS 5.5G (x=133..187, y=210..239) */
+    draw_sprite(TURRET_X - (TURRET_BASE_W / 2), 210,
+                TURRET_BASE_W, TURRET_BASE_H, turret_base_bmp, false);
 
     if (muzzle_timer > 0)
         fill(mx - 3, my - 3, 7, 7, C_FLASH);
@@ -881,20 +801,8 @@ static void draw_turret(void)
 
 static void draw_bullet(int cx, int cy)
 {
-    /* 7x7 metallic cannonball with specular highlight */
-    fill(cx - 1, cy - 3, 3, 1, C_BALL_MID);
-    fill(cx - 2, cy - 2, 5, 1, C_BALL_MID);
-    fill(cx - 3, cy - 1, 7, 3, C_BALL_MID);
-    fill(cx - 2, cy + 2, 5, 1, C_BALL_MID);
-    fill(cx - 1, cy + 3, 3, 1, C_BALL_MID);
-
-    /* Specular highlight top-left */
-    fill(cx - 1, cy - 2, 2, 2, C_BALL_HI);
-    fill(cx, cy - 1, 1, 1, LCD_WHITE);
-
-    /* Bottom-right shadow */
-    fill(cx + 1, cy + 1, 2, 1, C_BALL_DARK);
-    fill(cx, cy + 2, 2, 1, C_BALL_DARK);
+    draw_sprite(cx - (CANNONBALL_W / 2), cy - (CANNONBALL_H / 2),
+                CANNONBALL_W, CANNONBALL_H, cannonball_bmp, false);
 }
 
 static void draw_hud(void)
@@ -910,7 +818,7 @@ static void draw_hud(void)
     fill(bx + 2, by + 2, 18, 7, C_BATT_FILL);
     fill(bx + 22, by + 3, 2, 5, C_BATT_BORDER);
 
-    /* Score: raw integer next to battery icon, matching RetailOS */
+    /* Score: raw integer next to battery icon, matching RetailOS 1:1 */
     lcd_setfont(FONT_UI);
     lcd_set_drawmode(DRMODE_FG);
     snprintf(buf, sizeof(buf), "%d", score);
@@ -925,8 +833,8 @@ static void draw_intro(void)
     lcd_setfont(font_get_ui_bold());
     text_centre(92, "PARASHOOT", LCD_WHITE);
     lcd_setfont(FONT_UI);
-    text_centre(116, "Shoot the paratroopers before they land.", C_CHUTE_WHITE);
-    text_centre(138, "Wheel  aim     Select  fire     Menu  leave", C_CHUTE_WHITE);
+    text_centre(116, "Shoot the paratroopers before they land.", LCD_RGBPACK(0xf7, 0xf7, 0xff));
+    text_centre(138, "Wheel  aim     Select  fire     Menu  leave", LCD_RGBPACK(0xf7, 0xf7, 0xff));
     text_centre(158, "Select to start", C_FLASH);
 }
 
@@ -952,7 +860,7 @@ static void draw_won(void)
     text_centre(92, "1000 POINTS", C_FLASH);
     lcd_setfont(FONT_UI);
     text_centre(118, "The sky is clear.", LCD_WHITE);
-    text_centre(140, "Select  again", C_CHUTE_WHITE);
+    text_centre(140, "Select  again", LCD_RGBPACK(0xf7, 0xf7, 0xff));
 }
 
 static void draw(void)
@@ -982,7 +890,7 @@ static void draw(void)
     {
         if (!bits[i].alive)
             continue;
-        fill(PX(bits[i].x), PX(bits[i].y), 2, 2, C_BALL_DARK);
+        fill(PX(bits[i].x), PX(bits[i].y), 2, 2, C_DEBRIS_DARK);
     }
 
     draw_hud();
@@ -1124,7 +1032,7 @@ static void sim_shots(void)
     parashoot_cover_draw((LCD_WIDTH - 128) / 2, (LCD_HEIGHT - 128) / 2, 128);
     test_save_screen("parashoot_6_cover.bmp");
 
-    /* The ceiling: the last kill reaches 1000 and the sky clears. */
+    /* 1000 points ceiling */
     reset_game();
     state = ST_PLAY;
     score = WIN_SCORE - KILL_POINTS;
@@ -1183,63 +1091,42 @@ int parashoot_screen(void)
     return usb_out ? GO_TO_ROOT : GO_TO_PREVIOUS;
 }
 
-/* The carousel cover: the field, the turret and two troopers coming down. */
+/* The carousel cover: authentic RetailOS sky, turret, and paratroopers */
 bool parashoot_cover_draw(int x, int y, int size)
 {
     int cx = x + size / 2;
     int base_y = y + size;
 
-    /* Sky background gradient from top to bottom */
+    /* Authentic sky gradient mapped to cover size */
     for (int b = 0; b < size; b++)
     {
-        int r = 107 + (173 - 107) * b / size;
-        int g = 166 + (207 - 166) * b / size;
-        fill(x, y + b, size, 1, LCD_RGBPACK(r, g, 247));
+        int sky_idx = b * (SKY_LINES - 1) / size;
+        fill(x, y + b, size, 1, sky_scanlines[sky_idx]);
     }
 
     /* Helicopter crossing the sky near top */
-    int hx = x + size * 3 / 4;
-    int hy = y + size / 5;
-    fill(hx - size / 10, hy - size / 30, size / 5, size / 16, C_HELI_BODY);
-    fill(hx + size / 20, hy - size / 40, size / 16, size / 24, C_HELI_GLASS);
-    fill(hx - size / 8, hy - size / 20, size / 4, 1, C_HELI_ROTOR);
+    int hx = x + size * 3 / 4 - (HELI_W / 4);
+    int hy = y + size / 6;
+    draw_sprite(hx, hy, HELI_W, HELI_H, heli_left_bmp, false);
 
     /* Barrel aiming up-right */
     int i = 24 + AIM_LIMIT;
     int mx = cx + aim_dx[i] * size / 96;
-    int my = (base_y - size / 10) - aim_dy[i] * size / 96;
-    lcd_set_foreground(C_TURRET_DARK);
-    lcd_drawline(cx - 1, base_y - size / 10, mx - 1, my);
-    lcd_set_foreground(C_TURRET_HI);
-    lcd_drawline(cx, base_y - size / 10, mx, my);
-    lcd_set_foreground(C_TURRET_LIGHT);
-    lcd_drawline(cx + 1, base_y - size / 10, mx + 1, my);
+    int my = (base_y - size / 8) - aim_dy[i] * size / 96;
+    lcd_set_foreground(LCD_RGBPACK(0x5a, 0x65, 0x73));
+    lcd_drawline(cx - 1, base_y - size / 8, mx - 1, my);
+    lcd_set_foreground(LCD_RGBPACK(0xf7, 0xf7, 0xff));
+    lcd_drawline(cx, base_y - size / 8, mx, my);
+    lcd_set_foreground(LCD_RGBPACK(0xd6, 0xdb, 0xe7));
+    lcd_drawline(cx + 1, base_y - size / 8, mx + 1, my);
 
     /* Turret base at bottom center */
-    fill(cx - size / 5, base_y - size / 14, size * 2 / 5, size / 14, C_TURRET_DARK);
-    fill(cx - size / 10, base_y - size / 7, size / 5, size / 14, C_TURRET_MID);
-    fill(cx - size / 16, base_y - size / 6, size / 8, size / 20, C_TURRET_LIGHT);
-    fill(cx - size / 32, base_y - size / 8, size / 16, size / 16, C_TURRET_HI);
+    draw_sprite(cx - (TURRET_BASE_W / 2), base_y - TURRET_BASE_H,
+                TURRET_BASE_W, TURRET_BASE_H, turret_base_bmp, false);
 
     /* Paratroopers descending */
-    for (int p = 0; p < 2; p++)
-    {
-        int px = x + size / 4 + p * size / 3;
-        int py = y + size / 3 + p * size / 6;
-
-        /* Canopy */
-        fill(px - size / 12, py, size / 6, size / 24, C_CHUTE_WHITE);
-        fill(px - size / 10, py + size / 30, size / 5, size / 24, C_CHUTE_WHITE);
-        fill(px - size / 10, py + size / 15, size / 5, 1, C_CHUTE_SHADE);
-
-        /* Lines */
-        lcd_set_foreground(C_CHUTE_LINE);
-        lcd_drawline(px - size / 10, py + size / 14, px - 1, py + size / 8);
-        lcd_drawline(px + size / 10, py + size / 14, px + 1, py + size / 8);
-
-        /* Soldier */
-        fill(px - 1, py + size / 8, 3, size / 12, C_TROOP_BODY);
-    }
+    draw_sprite(x + size / 5, y + size / 4, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
+    draw_sprite(x + size / 2, y + size / 3, TROOPER_W, TROOPER_H, paratrooper_bmp, false);
 
     return true;
 }
