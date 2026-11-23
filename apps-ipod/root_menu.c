@@ -1715,7 +1715,7 @@ static int root_menu_setup_screens(void)
         new_screen = GO_TO_N64;
     else if (getenv("ROCKBOX_AUTO_DOOM") || getenv("ROCKBOX_AUTO_GAMES")
              || getenv("ROCKBOX_AUTO_UNDERTALE")
-             || getenv("ROCKBOX_AUTO_PARASHOOT") || getenv("ROCKBOX_WIKI"))
+             || getenv("ROCKBOX_AUTO_PARASHOOT") || getenv("ROCKBOX_AUTO_PARACHUTE") || getenv("ROCKBOX_WIKI"))
         new_screen = GO_TO_GAMES;
     else
 #endif
@@ -1736,7 +1736,7 @@ static int root_menu_setup_screens(void)
     else if (new_screen == GO_TO_MUSIC_QUIZ)
         new_screen = GO_TO_DBBROWSER;
 #ifdef SIMULATOR
-    else if (!getenv("ROCKBOX_AUTO_DOOM") && !getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && !getenv("ROCKBOX_AUTO_UNDERTALE") && !getenv("ROCKBOX_AUTO_PARASHOOT") && !getenv("ROCKBOX_WIKI") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO))
+    else if (!getenv("ROCKBOX_AUTO_DOOM") && !getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && !getenv("ROCKBOX_AUTO_UNDERTALE") && !getenv("ROCKBOX_AUTO_PARASHOOT") && !getenv("ROCKBOX_AUTO_PARACHUTE") && !getenv("ROCKBOX_WIKI") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO))
         new_screen = GO_TO_ROOT;
 #else
     else if (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO)

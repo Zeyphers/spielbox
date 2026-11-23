@@ -172,7 +172,7 @@ static const struct native_game native_games[] = {
     { "Space Rocks", "spacerocks", NULL, 0, 0, spacerocks_screen, NULL, NULL },
     { "SuperDom", "superdom", NULL, 0, 0, superdom_screen, NULL, NULL },
     { "Pac-Man", "pacman", NULL, 0, 0, pacbox_screen, NULL, NULL },
-    { "Parashoot", "parashoot", NULL, 0, 0, parashoot_screen,
+    { "Parachute", "parachute", NULL, 0, 0, parashoot_screen,
       parashoot_cover_draw, NULL },
 };
 
@@ -1001,12 +1001,12 @@ int games_screen(void)
         if (getenv("DOOM_RUN"))
             exit(0);
     }
-    if (getenv("ROCKBOX_AUTO_PARASHOOT"))
+    if (getenv("ROCKBOX_AUTO_PARASHOOT") || getenv("ROCKBOX_AUTO_PARACHUTE"))
     {
-        game_options_begin("parashoot");
+        game_options_begin("parachute");
         parashoot_screen();
         fprintf(stderr, "PARASHOOT: returned to Games\n");
-        if (getenv("PARASHOOT_RUN"))
+        if (getenv("PARASHOOT_RUN") || getenv("PARACHUTE_RUN"))
             exit(0);
     }
     if (getenv("ROCKBOX_AUTO_UNDERTALE"))

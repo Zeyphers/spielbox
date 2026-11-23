@@ -60,7 +60,7 @@
 
 #define MAX_HELI        4
 #define MAX_TROOP       14
-#define MAX_BULLET      8
+#define MAX_BULLET      4
 #define MAX_DEBRIS      48
 
 /* Positions are 1/16 pixel for smooth subpixel physics */
@@ -158,6 +158,7 @@ static int spawn_timer;
 static int over_timer;
 static int flash_timer;
 static int muzzle_timer;
+static int fire_cooldown;
 static bool turret_hit;
 static bool usb_out;
 static unsigned int seed;
@@ -287,6 +288,9 @@ static void end_game(bool hit)
 
 static void fire(void)
 {
+    if (fire_cooldown > 0)
+        return;
+
     int i = aim + AIM_LIMIT;
     int mx = TURRET_X + aim_dx[i];
     int my = TURRET_PIVOT_Y - aim_dy[i];
@@ -305,6 +309,7 @@ static void fire(void)
         b->alive = true;
         score_add(-SHOT_COST);
         muzzle_timer = 3;
+        fire_cooldown = 7;  /* Authentic firing cadence: cap rapid spamming */
         return;
     }
 }
@@ -590,6 +595,7 @@ static void reset_game(void)
     flash_timer = 0;
     muzzle_timer = 0;
     turret_hit = false;
+    fire_cooldown = 0;
     spawn_timer = 20;
     seed = 0x51a7c0deu;
     state = ST_INTRO;
@@ -603,6 +609,8 @@ static void step(void)
         muzzle_timer--;
     if (flash_timer > 0)
         flash_timer--;
+    if (fire_cooldown > 0)
+        fire_cooldown--;
 
     if (state == ST_OVER)
     {
@@ -836,7 +844,7 @@ static void draw_intro(void)
     fill(0, 183, LCD_WIDTH, 1, LCD_RGBPACK(0x42, 0x49, 0x5a));
 
     lcd_setfont(font_get_ui_bold());
-    text_centre(78, "PARASHOOT", LCD_WHITE);
+    text_centre(78, "PARACHUTE", LCD_WHITE);
     lcd_setfont(FONT_UI);
     text_centre(104, "Shoot the paratroopers before they land.", LCD_RGBPACK(0xf7, 0xf7, 0xff));
     text_centre(128, "Wheel  aim     Select  fire     Menu  leave", LCD_RGBPACK(0xf7, 0xf7, 0xff));
