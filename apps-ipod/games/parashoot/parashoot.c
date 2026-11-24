@@ -30,6 +30,7 @@
 #include "lcd.h"
 #include "font.h"
 #include "backlight.h"
+#include "button.h"
 #include "root_menu.h"
 #include "input/action.h"
 #include "system/activity.h"
@@ -411,7 +412,7 @@ static void move_bullets(void)
                 tr->chute = false;
                 tr->falling = true;
                 tr->vy = 65; /* ~4 px/frame free-fall */
-                tr->y += 10 * SUB; /* Canopy pops off; soldier stays at exact same y */
+                tr->y += 9 * SUB; /* soldier sprite starts one row above the hands */
                 kills++;
                 score_add(KILL_POINTS);
                 spent = true;
@@ -533,7 +534,7 @@ static void move_troopers(void)
             {
                 t->chute = true;
                 t->vy = 5;  /* Chute opens! Slow floating descent */
-                t->y -= 10 * SUB; /* Canopy deploys upward above soldier */
+                t->y -= 9 * SUB;  /* Canopy deploys upward above soldier */
             }
         }
 
@@ -722,7 +723,8 @@ static void text_centre(int y, const char *s, unsigned int colour)
     text((LCD_WIDTH - w) / 2, y, s, colour);
 }
 
-/* Fast span-based 16-bit transparent sprite blitter */
+/* RGB565 sprite blitter, 0x0000 transparent. Writes the framebuffer
+ * directly: one lcd_fillrect per pixel run was the game's main frame cost. */
 static void draw_sprite(int x, int y, int w, int h, const unsigned short *bmp, bool flip_h)
 {
     for (int r = 0; r < h; r++)
@@ -731,41 +733,16 @@ static void draw_sprite(int x, int y, int w, int h, const unsigned short *bmp, b
         if (py < 0 || py >= LCD_HEIGHT)
             continue;
 
-        int span_start = -1;
-        unsigned short span_col = 0;
-        int span_len = 0;
+        fb_data *dst = FBADDR(0, py);
+        const unsigned short *src = bmp + r * w;
 
         for (int c = 0; c < w; c++)
         {
             int px = x + (flip_h ? (w - 1 - c) : c);
-            unsigned short col = bmp[r * w + c];
 
-            if (col != 0 && px >= 0 && px < LCD_WIDTH)
-            {
-                if (span_len > 0 && col == span_col && !flip_h)
-                {
-                    span_len++;
-                }
-                else
-                {
-                    if (span_len > 0)
-                        fill(span_start, py, span_len, 1, span_col);
-                    span_start = px;
-                    span_col = col;
-                    span_len = 1;
-                }
-            }
-            else
-            {
-                if (span_len > 0)
-                {
-                    fill(span_start, py, span_len, 1, span_col);
-                    span_len = 0;
-                }
-            }
+            if (src[c] != 0 && px >= 0 && px < LCD_WIDTH)
+                dst[px] = src[c];
         }
-        if (span_len > 0)
-            fill(span_start, py, span_len, 1, span_col);
     }
 }
 
@@ -826,15 +803,16 @@ static void draw_turret(void)
     int dx = aim_dx[i];
     int dy = aim_dy[i];
 
-    int M = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-    if (M == 0)
-        M = 1;
+    /* Shaded barrel: 5 parallel lines stepped along one axis only, so
+     * adjacent lines always touch (diagonal offsets leave see-through gaps). */
+    bool steep = abs(dy) >= abs(dx);
+    int sx = steep ? 1 : 0;
+    int sy = steep ? 0 : (dx >= 0 ? 1 : -1);
 
-    /* 3D Shaded Metallic Barrel: 5 parallel lines offset perpendicularly with no collapsing */
     for (int k = -2; k <= 2; k++)
     {
-        int ox = (k * dy * 2 + (k * dy >= 0 ? M : -M)) / (2 * M);
-        int oy = (k * dx * 2 + (k * dx >= 0 ? M : -M)) / (2 * M);
+        int ox = k * sx;
+        int oy = k * sy;
         unsigned int col;
 
         if (k == 0)
@@ -850,13 +828,9 @@ static void draw_turret(void)
         lcd_drawline(TURRET_X + ox, TURRET_PIVOT_Y + oy, mx + ox, my + oy);
     }
 
-    /* Muzzle collar: crisp perpendicular cap at nozzle tip keeping nozzle uniform 5px thickness */
-    int ox_l = (-2 * dy * 2 + (-2 * dy >= 0 ? M : -M)) / (2 * M);
-    int oy_l = (-2 * dx * 2 + (-2 * dx >= 0 ? M : -M)) / (2 * M);
-    int ox_r = ( 2 * dy * 2 + ( 2 * dy >= 0 ? M : -M)) / (2 * M);
-    int oy_r = ( 2 * dx * 2 + ( 2 * dx >= 0 ? M : -M)) / (2 * M);
+    /* Muzzle cap across the five line ends */
     lcd_set_foreground(LCD_RGBPACK(0x5a, 0x65, 0x73));
-    lcd_drawline(mx + ox_l, my + oy_l, mx + ox_r, my + oy_r);
+    lcd_drawline(mx - 2 * sx, my - 2 * sy, mx + 2 * sx, my + 2 * sy);
 
     /* Authentic 1:1 Turret Base from RetailOS 5.5G (x=133..187, y=210..239) */
     draw_sprite(TURRET_X - (TURRET_BASE_W / 2), 210,
@@ -1184,6 +1158,15 @@ int parashoot_screen(void)
         }
         if (!run)
             break;
+        if ((button_status() & (BUTTON_SELECT | BUTTON_MENU))
+            == (BUTTON_SELECT | BUTTON_MENU))
+        {
+            /* let go first, or the Menu release backs out of the Games menu too */
+            while (button_status() != BUTTON_NONE)
+                sleep(HZ / 50);
+            button_clear_queue();
+            break;
+        }
         step();
         draw();
         lcd_update();
