@@ -78,13 +78,8 @@ static inline void Collision_spriteMargins(Sprite* spr, GMLReal* marginL, GMLRea
 }
 
 // Computes the axis-aligned bounding box for an instance using its collision sprite
-static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst) {
+static inline InstanceBBox Collision_computeBBoxFresh(Runner* runner, Instance* inst, Sprite* spr) {
     InstanceBBox ret;
-    Sprite* spr = Collision_getSprite(runner->dataWin, inst);
-    if (spr == nullptr) {
-        ZERO_STRUCT(ret);
-        return ret;
-    }
 
     VM_BBOX_SOFT(runner, bbox_calls);
     /* Converted only on the two paths that use them: the integer paths
@@ -253,6 +248,55 @@ static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst)
     ret.right = right;
     ret.top = top;
     ret.bottom = bottom;
+    ret.valid = true;
+    return ret;
+}
+
+static inline uint32_t Collision_floatBits(float f) {
+    union { float f; uint32_t u; } b = { f };
+    return b.u;
+}
+
+/* The box depends only on the values in bboxMemo (a sprite's margins are
+ * fixed once loaded), and a frame asks for a bullet's box several times, in
+ * soft float on the iPod. Bits are compared, so -0 and NaN key exactly. */
+static inline InstanceBBox Collision_computeBBox(Runner* runner, Instance* inst) {
+    InstanceBBox ret;
+    Sprite* spr = Collision_getSprite(runner->dataWin, inst);
+    if (spr == nullptr) {
+        ZERO_STRUCT(ret);
+        return ret;
+    }
+    uint32_t x = Collision_floatBits(inst->x), y = Collision_floatBits(inst->y);
+    uint32_t xs = Collision_floatBits(inst->imageXscale);
+    uint32_t ys = Collision_floatBits(inst->imageYscale);
+    uint32_t angle = Collision_floatBits(inst->imageAngle);
+    if (inst->bboxMemo.spr != spr || inst->bboxMemo.x != x ||
+        inst->bboxMemo.y != y || inst->bboxMemo.xs != xs ||
+        inst->bboxMemo.ys != ys || inst->bboxMemo.angle != angle ||
+        inst->bboxMemo.bboxMode != spr->bboxMode ||
+        inst->bboxMemo.originX != spr->originX ||
+        inst->bboxMemo.originY != spr->originY) {
+        ret = Collision_computeBBoxFresh(runner, inst, spr);
+        inst->bboxMemo.spr = spr;
+        inst->bboxMemo.x = x;
+        inst->bboxMemo.y = y;
+        inst->bboxMemo.xs = xs;
+        inst->bboxMemo.ys = ys;
+        inst->bboxMemo.angle = angle;
+        inst->bboxMemo.bboxMode = spr->bboxMode;
+        inst->bboxMemo.originX = spr->originX;
+        inst->bboxMemo.originY = spr->originY;
+        inst->bboxMemo.left = ret.left;
+        inst->bboxMemo.right = ret.right;
+        inst->bboxMemo.top = ret.top;
+        inst->bboxMemo.bottom = ret.bottom;
+        return ret;
+    }
+    ret.left = inst->bboxMemo.left;
+    ret.right = inst->bboxMemo.right;
+    ret.top = inst->bboxMemo.top;
+    ret.bottom = inst->bboxMemo.bottom;
     ret.valid = true;
     return ret;
 }

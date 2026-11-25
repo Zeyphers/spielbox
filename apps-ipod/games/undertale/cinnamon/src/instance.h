@@ -73,6 +73,13 @@ struct Instance {
     bool angleTrigValid;
     float angleTrigKey;
     GMLReal angleCos, angleSin;
+    /* The last collision box and what it was computed from (collision.h). */
+    struct {
+        const void* spr;
+        uint32_t x, y, xs, ys, angle, bboxMode;
+        int32_t originX, originY;
+        GMLReal left, right, top, bottom;
+    } bboxMemo;
 
     // Path following state
     int32_t pathIndex;           // -1 = no path active
