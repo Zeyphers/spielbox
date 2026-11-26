@@ -69,7 +69,12 @@ typedef struct {
      * looked, 1 no, 2 yes. */
     uint8_t solid;
     uint16_t solidRgb;
+    /* A new number each time the texels are filled, so (texture, gen)
+     * names the same texels for as long as it is loaded. */
+    uint32_t gen;
 } SWTexture;
+
+static uint32_t s_texGen;
 
 /* A page keeps independently loaded regions. A draw whose rect is outside
  * the current crop takes its own slot instead of evicting the region other
@@ -1587,6 +1592,7 @@ static bool swLoadCache(SWRenderer* r, uint32_t pageId, SWTexture* t) {
     t->cropX = 0;
     t->cropY = 0;
     t->loaded = true;
+    t->gen = ++s_texGen;
     t->bytes = need;
     t->lastUse = ++r->useCounter;
     r->textureBytes += need;
@@ -1724,6 +1730,7 @@ static bool swLoadCacheRect(SWRenderer* r, uint32_t pageId,
     t->cropX = sx;
     t->cropY = sy;
     t->loaded = true;
+    t->gen = ++s_texGen;
     t->bytes = need;
     t->lastUse = ++r->useCounter;
     r->textureBytes += need;
@@ -1961,6 +1968,7 @@ static bool swEnsureTextureInto(SWRenderer* r, int32_t pageId, SWTexture* t,
     t->cropX = 0;
     t->cropY = 0;
     t->loaded = true;
+    t->gen = ++s_texGen;
     t->bytes = need;
     t->lastUse = ++r->useCounter;
     r->textureBytes += need;
@@ -2256,10 +2264,54 @@ static const uint32_t s_coverRecip[17] = {
 
 static uint32_t s_coverInvKey[64], s_coverInvVal[64];
 
-static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
-                           int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
-                           int32_t uStart, int32_t uStep, int32_t v,
-                           int32_t vStep, uint8_t drawA) {
+/* A coverage draw's colours and coverages, by its source texels and sample
+ * positions: a battle redraws the same half-size sprites every frame. A draw
+ * is recorded the second time it is seen, so a moving sprite costs nothing.
+ * Up to 64 draws of at most SW_COVER_MAX_AREA pixels, 768 KB. */
+#define SW_COVER_MEMO 64
+typedef struct {
+    const SWTexture* tex;
+    uint32_t gen;
+    int32_t sx0, sy0, sx1, sy1, uStart, uStep, v, vStep, w, h;
+    uint16_t* rgb;              /* w * h colours, then w * h coverages */
+} SWCoverMemo;
+static SWCoverMemo s_coverMemo[SW_COVER_MEMO];
+
+/* The memo is forgotten, not freed, when the heap it lives in is new. */
+static void swCoverMemoReset(bool release) {
+    for (int32_t i = 0; release && i < SW_COVER_MEMO; i++)
+        free(s_coverMemo[i].rgb);
+    memset(s_coverMemo, 0, sizeof s_coverMemo);
+}
+
+static inline void swCoverPut(uint16_t* dstRgb, uint8_t* dstAlpha,
+                              int32_t dstIdx, uint16_t s, uint32_t cover,
+                              uint8_t drawA) {
+    uint32_t a = drawA == 255 ? cover : swDiv255(cover * drawA);
+    if (a == 0) return;
+    if (a == 255) {
+        dstRgb[dstIdx] = s;
+        if (dstAlpha) dstAlpha[dstIdx] = 255;
+        return;
+    }
+    uint16_t d = dstRgb[dstIdx];
+    uint32_t invA = 255u - a;
+    dstRgb[dstIdx] = swBlendFast(s, d, a);
+    if (dstAlpha) {
+        int32_t da = dstAlpha[dstIdx];
+        int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
+        dstAlpha[dstIdx] = (uint8_t) (oa > 255 ? 255 : oa);
+    }
+}
+
+/* The sampling loop: draws each pixel, or with record stores its colour and
+ * coverage instead. Built once each way, so the drawing loop carries no test
+ * for it. */
+static inline __attribute__((always_inline)) void swCoverLoop(
+        SWTarget* t, const SWTexture* tex, int32_t ix0, int32_t ix1,
+        int32_t iy0, int32_t iy1, int32_t uStart, int32_t uStep, int32_t v,
+        int32_t vStep, uint8_t drawA, bool record, uint16_t* recRgb,
+        uint8_t* recCover) {
     const int32_t texW = tex->w;
     const int32_t texH = tex->h;
     const int32_t dstW = t->w;
@@ -2355,25 +2407,99 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
                            (int32_t) (((sumB + sumA / 2) * inv) >> 32));
             }
 blend:;
-            uint32_t a = drawA == 255 ? cover : swDiv255(cover * drawA);
-            if (a == 0) continue;
-            int32_t dstIdx = y * dstW + x;
+            if (record) {
+                int32_t k = (y - iy0) * (ix1 - ix0) + (x - ix0);
 
-            if (a == 255) {
-                dstRgb[dstIdx] = s;
-                if (dstAlpha) dstAlpha[dstIdx] = 255;
-                continue;
-            }
-            uint16_t d = dstRgb[dstIdx];
-            uint32_t invA = 255u - a;
-            dstRgb[dstIdx] = swBlendFast(s, d, a);
-            if (dstAlpha) {
-                int32_t da = dstAlpha[dstIdx];
-                int32_t oa = (int32_t) a + (int32_t) swDiv255((uint32_t) (da * invA));
-                dstAlpha[dstIdx] = (uint8_t) (oa > 255 ? 255 : oa);
+                recRgb[k] = s;
+                recCover[k] = (uint8_t) cover;
+            } else {
+                swCoverPut(dstRgb, dstAlpha, y * dstW + x, s, cover, drawA);
             }
         }
     }
+}
+
+static void __attribute__((noinline)) swCoverDraw(
+        SWTarget* t, const SWTexture* tex, int32_t ix0, int32_t ix1,
+        int32_t iy0, int32_t iy1, int32_t uStart, int32_t uStep, int32_t v,
+        int32_t vStep, uint8_t drawA) {
+    swCoverLoop(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v, vStep, drawA,
+                false, NULL, NULL);
+}
+
+static void __attribute__((noinline)) swCoverRecord(
+        SWTarget* t, const SWTexture* tex, int32_t ix0, int32_t ix1,
+        int32_t iy0, int32_t iy1, int32_t uStart, int32_t uStep, int32_t v,
+        int32_t vStep, uint16_t* recRgb, uint8_t* recCover) {
+    swCoverLoop(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v, vStep, 255,
+                true, recRgb, recCover);
+}
+
+static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
+                           int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
+                           int32_t uStart, int32_t uStep, int32_t v,
+                           int32_t vStep, uint8_t drawA) {
+    const int32_t dstW = t->w;
+    uint16_t* dstRgb = t->rgb;
+    uint8_t* dstAlpha = t->alpha;
+    int32_t w = ix1 - ix0, h = iy1 - iy0;
+
+    if (tex->loaded && w > 0 && h > 0) {
+        uint32_t hash = (uint32_t) (uintptr_t) tex * 31u ^ tex->gen * 7u ^
+                        (uint32_t) uStart * 13u ^ (uint32_t) v * 17u ^
+                        (uint32_t) s_srcRect.x0 * 19u ^
+                        (uint32_t) s_srcRect.y0 * 23u ^
+                        (uint32_t) (w * 29 + h);
+        SWCoverMemo* m = &s_coverMemo[(hash ^ hash >> 6 ^ hash >> 12) &
+                                      (SW_COVER_MEMO - 1)];
+
+        bool same = m->tex == tex && m->gen == tex->gen &&
+            m->uStart == uStart && m->v == v && m->w == w && m->h == h &&
+            m->uStep == uStep && m->vStep == vStep &&
+            m->sx0 == s_srcRect.x0 && m->sy0 == s_srcRect.y0 &&
+            m->sx1 == s_srcRect.x1 && m->sy1 == s_srcRect.y1;
+
+        if (!same) {
+            free(m->rgb);
+            m->rgb = NULL;
+            m->tex = tex;
+            m->gen = tex->gen;
+            m->sx0 = s_srcRect.x0;
+            m->sy0 = s_srcRect.y0;
+            m->sx1 = s_srcRect.x1;
+            m->sy1 = s_srcRect.y1;
+            m->uStart = uStart;
+            m->uStep = uStep;
+            m->v = v;
+            m->vStep = vStep;
+            m->w = w;
+            m->h = h;
+        } else if (!m->rgb) {
+            m->rgb = (uint16_t*) swCacheMalloc((size_t) (w * h) * 3u);
+            if (!m->rgb)
+                ut_heap_clear_oom();
+            else {
+                memset(m->rgb + w * h, 0, (size_t) (w * h));
+                swCoverRecord(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v,
+                              vStep, m->rgb, (uint8_t*) (m->rgb + w * h));
+            }
+        }
+        if (m->rgb && same) {
+            const uint16_t* src = m->rgb;
+            const uint8_t* cov = (const uint8_t*) (m->rgb + w * h);
+
+            for (int32_t y = iy0; y < iy1; y++) {
+                int32_t dstIdx = y * dstW + ix0;
+
+                for (int32_t k = 0; k < w; k++, src++, cov++)
+                    if (*cov)
+                        swCoverPut(dstRgb, dstAlpha, dstIdx + k, *src, *cov,
+                                   drawA);
+            }
+            return;
+        }
+    }
+    swCoverDraw(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v, vStep, drawA);
 }
 
 /* Pixels that took the 1:1 row copy below rather than the sampling loop, so
@@ -8064,6 +8190,7 @@ static SWTexture* swWideTexture(const SWTexture* t, int32_t srcX0,
     wt->cropX = t->cropX;
     wt->cropY = t->cropY;
     wt->loaded = true;
+    wt->gen = ++s_texGen;
     s_wide[(s_wideNext - 1) & 1].src = t;
     s_wide[(s_wideNext - 1) & 1].srcRgb = t->rgb;
     s_wide[(s_wideNext - 1) & 1].srcX0 = srcX0;
@@ -9087,6 +9214,7 @@ static void swDestroy(Renderer* renderer) {
     }
     swTileCacheReset(&r->tileCache);
     swWideReset(true);
+    swCoverMemoReset(true);
     free(r->fanCache);
     free(r->host.rgb);
     free(r->host.alpha);
@@ -9103,6 +9231,7 @@ Renderer* SWRenderer_create(void) {
     if (!r) return nullptr;
 
     swWideReset(false);
+    swCoverMemoReset(false);
 
     r->base.vtable = &swVtable;
     swVtable.init = swInit;
