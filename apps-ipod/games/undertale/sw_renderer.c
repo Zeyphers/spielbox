@@ -1241,6 +1241,8 @@ static void* swCacheMalloc(size_t size)
     return p;
 }
 
+static bool swCoverMemoRelease(void);
+
 // The heap calls this when an allocation cannot be met. A tile cache costs a
 // rebuild from the room's tiles; a texture page costs a disk read and a
 // decode, so the caches go first and a page only when none is left.
@@ -1249,6 +1251,10 @@ static bool swReleaseCachePage(void)
     SWRenderer* r = s_cacheOwner;
 
     if (r == nullptr || s_cacheAllocDepth > 0) return false;
+    if (swCoverMemoRelease()) {
+        logInfo("SW: Dropped coverage memo under memory pressure\n");
+        return true;
+    }
     if (!r->tileCacheBusy && swTileCacheHasBuffers(&r->tileCache)) {
         size_t bytes = swTileCacheBufferBytes(&r->tileCache);
 
@@ -2267,8 +2273,9 @@ static uint32_t s_coverInvKey[64], s_coverInvVal[64];
 /* A coverage draw's colours and coverages, by its source texels and sample
  * positions: a battle redraws the same half-size sprites every frame. A draw
  * is recorded the second time it is seen, so a moving sprite costs nothing.
- * Up to 64 draws of at most SW_COVER_MAX_AREA pixels, 768 KB. */
-#define SW_COVER_MEMO 64
+ * Up to 256 draws of at most SW_COVER_MAX_AREA pixels, 3 MB, given back
+ * first when the heap runs short. */
+#define SW_COVER_MEMO 256
 typedef struct {
     const SWTexture* tex;
     uint32_t gen;
@@ -2282,6 +2289,16 @@ static void swCoverMemoReset(bool release) {
     for (int32_t i = 0; release && i < SW_COVER_MEMO; i++)
         free(s_coverMemo[i].rgb);
     memset(s_coverMemo, 0, sizeof s_coverMemo);
+}
+
+static bool swCoverMemoRelease(void) {
+    for (int32_t i = 0; i < SW_COVER_MEMO; i++) {
+        if (s_coverMemo[i].rgb) {
+            swCoverMemoReset(true);
+            return true;
+        }
+    }
+    return false;
 }
 
 static inline void swCoverPut(uint16_t* dstRgb, uint8_t* dstAlpha,
