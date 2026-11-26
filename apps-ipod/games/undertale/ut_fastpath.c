@@ -9,8 +9,9 @@
  * side effect for every other case, leaving the interpreter to run.
  *
  * obj_vaporized_new's Draw is an enemy turning to dust: each frame it reads
- * up to four rows of a run-length string and creates a particle per run.
- * The native version makes the same builtin calls in the same order.
+ * up to four rows of a run-length string and creates its particles. The
+ * native version makes fewer, larger ones: one per 8-cell-wide column of
+ * the rows it reads.
  *
  * obj_snowfloor's Draw is room_tundra_snowpuzz's 400 snow dots, drawn and
  * pushed natively.
@@ -913,36 +914,6 @@ static RValue vap_call(VMContext *ctx, BuiltinFunc fn, RValue *args,
     return r;
 }
 
-#define UT_VAP_MAX_BLOCKS 160
-
-/* A vapor's cloud is capped in total blocks, not rows: the real object
- * starts drawing partway through its sprite, so a row cutoff can remove
- * every particle. */
-static bool vap_block_allowed(Instance *self)
-{
-    static struct { int32_t id; int32_t used; } q[8];
-    static int next;
-    int slot = -1, freeSlot = -1;
-
-    for (int32_t i = 0; i < 8; i++)
-    {
-        if (q[i].id == self->instanceId && q[i].used > 0)
-            slot = i;
-        else if (q[i].used == 0 && freeSlot < 0)
-            freeSlot = i;
-    }
-    if (slot < 0)
-    {
-        slot = freeSlot >= 0 ? freeSlot : (next++ & 7);
-        q[slot].id = self->instanceId;
-        q[slot].used = 0;
-    }
-    if (q[slot].used >= UT_VAP_MAX_BLOCKS)
-        return false;
-    q[slot].used++;
-    return true;
-}
-
 static void vap_create(VMContext *ctx, GMLReal x, GMLReal y, RValue *out)
 {
     RValue args[3];
@@ -956,6 +927,87 @@ static void vap_create(VMContext *ctx, GMLReal x, GMLReal y, RValue *out)
         *out = r;
     else
         RValue_free(&r);
+}
+
+/* The dust of one frame's rows: a block per UT_VAP_TILE-cell-wide column
+ * of them, sized to the cells it covers. A cell is one 2 px particle of
+ * the game's own table. */
+#define UT_VAP_TILE 8
+#define UT_VAP_TILES 32 /* 256 cells, wider than any vapor table */
+
+struct vap_tile
+{
+    int16_t x0, x1, y0, y1; /* cells and lines; empty while x1 < x0 */
+};
+
+static void vap_tile_add(struct vap_tile *t, int32_t cell, int32_t n,
+                         int32_t line)
+{
+    int32_t end = cell + n - 1;
+
+    while (cell <= end && cell / UT_VAP_TILE < UT_VAP_TILES)
+    {
+        struct vap_tile *b = &t[cell / UT_VAP_TILE];
+        int32_t next = (cell / UT_VAP_TILE + 1) * UT_VAP_TILE;
+        int32_t last = next - 1 < end ? next - 1 : end;
+
+        if (b->x1 < b->x0)
+        {
+            b->x0 = cell;
+            b->y0 = line;
+        }
+        else if (cell < b->x0)
+            b->x0 = cell;
+        if (last > b->x1)
+            b->x1 = last;
+        b->y1 = line;
+        cell = next;
+    }
+}
+
+/* Creates the tiles' blocks, as the game creates its own run blocks:
+ * obj_whtpxlgrav scaled to cover them, then its user event 0. */
+static void vap_tile_emit(VMContext *ctx, Instance *self, GMLReal x,
+                          GMLReal y, struct vap_tile *t)
+{
+    int32_t i;
+
+    for (i = 0; i < UT_VAP_TILES; i++)
+    {
+        RValue blk;
+        Instance *b;
+
+        if (t[i].x1 < t[i].x0)
+            continue;
+        vap_create(ctx, x + t[i].x0 * 2, y + t[i].y0 * 2, &blk);
+        Instance_setSelfVar(self, s_vv_blk, blk);
+        b = VM_findInstanceByTarget(ctx, RValue_toInt32(blk));
+        if (b != NULL && b->active)
+        {
+            Instance *saved = ctx->currentInstance;
+            Instance *saved_other = ctx->otherInstance;
+            RValue arg = RValue_makeInt32(0);
+            RValue r;
+
+            VMBuiltins_setVariable(ctx, b, BUILTIN_VAR_IMAGE_XSCALE,
+                                   "image_xscale",
+                                   RValue_makeReal(t[i].x1 - t[i].x0 + 1),
+                                   -1);
+            VMBuiltins_setVariable(ctx, b, BUILTIN_VAR_IMAGE_YSCALE,
+                                   "image_yscale",
+                                   RValue_makeReal(t[i].y1 - t[i].y0 + 1),
+                                   -1);
+            ctx->otherInstance = saved;
+            Instance_syncSpeed(b);
+            ctx->currentInstance = b;
+            r = vap_call(ctx, s_b_event_user, &arg, 1);
+            RValue_free(&r);
+            ctx->currentInstance = saved;
+            ctx->otherInstance = saved_other;
+        }
+        t[i].x0 = 0;
+        t[i].x1 = -1;
+    }
 }
 
 /* The rows this frame reads, checked without side effects: ASCII, and
@@ -994,6 +1046,7 @@ static bool vap_native(VMContext *ctx, RValue *result)
     GMLReal x, y, line, wd, spec, myread;
     int32_t row;
     char mychar = '0';
+    struct vap_tile tiles[UT_VAP_TILES];
 
     if (self == NULL || ctx->runner == NULL || ctx->runner->renderer == NULL)
         return false;
@@ -1053,6 +1106,11 @@ static bool vap_native(VMContext *ctx, RValue *result)
         return true;
 
     spec = vap_self(self, s_vv_spec);
+    for (int32_t i = 0; i < UT_VAP_TILES; i++)
+    {
+        tiles[i].x0 = 0;
+        tiles[i].x1 = -1;
+    }
     for (row = 0; row < 4; row++)
     {
         GMLReal ww = 0.0;
@@ -1078,46 +1136,10 @@ static bool vap_native(VMContext *ctx, RValue *result)
             renderer->drawColor = 0xFFFFFF;
             if (c >= 39 && c <= 82)
             {
-                /* One scaled block per run instead of a particle per 2 px:
-                 * the same white coverage with far fewer instances. */
                 if (spec == 0)
                 {
-                    if (vap_block_allowed(self))
-                    {
-                        RValue blk;
-                        Instance *b;
-
-                        vap_create(ctx, x + ww, y + line * 2, &blk);
-                        Instance_setSelfVar(self, s_vv_blk, blk);
-                        b = VM_findInstanceByTarget(ctx, RValue_toInt32(blk));
-                        if (b != NULL && b->active)
-                        {
-                            Instance *saved = ctx->currentInstance;
-                            Instance *saved_other = ctx->otherInstance;
-                            RValue arg = RValue_makeInt32(0);
-                            RValue r;
-
-                            VMBuiltins_setVariable(ctx, b,
-                                                   BUILTIN_VAR_IMAGE_XSCALE,
-                                                   "image_xscale",
-                                                   RValue_makeReal(c - 40), -1);
-                            buf[0] = mychar;
-                            buf[1] = '\0';
-                            Instance_setSelfVar(self, s_vv_ww,
-                                                RValue_makeReal(ww));
-                            Instance_setSelfVar(self, s_vv_myread,
-                                                RValue_makeReal(myread));
-                            Instance_setSelfVar(self, s_vv_mychar,
-                                RValue_makeOwnedString(safeStrdup(buf)));
-                            ctx->otherInstance = saved;
-                            Instance_syncSpeed(b);
-                            ctx->currentInstance = b;
-                            r = vap_call(ctx, s_b_event_user, &arg, 1);
-                            RValue_free(&r);
-                            ctx->currentInstance = saved;
-                            ctx->otherInstance = saved_other;
-                        }
-                    }
+                    vap_tile_add(tiles, (int32_t) ww / 2, c - 40,
+                                 (int32_t) line);
                     ww += (GMLReal) (c - 40) * 2;
                 }
                 else
@@ -1147,6 +1169,7 @@ static bool vap_native(VMContext *ctx, RValue *result)
         {
             RValue r;
 
+            vap_tile_emit(ctx, self, x, y, tiles);
             Instance_setSelfVar(self, s_vv_finishedreading,
                                 RValue_makeInt32(1));
             r = vap_call(ctx, s_b_destroy, NULL, 0);
@@ -1156,6 +1179,7 @@ static bool vap_native(VMContext *ctx, RValue *result)
         VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_ALARM, "alarm",
             RValue_makeReal(1 + vap_self(self, s_vv_myvapor)), 0);
     }
+    vap_tile_emit(ctx, self, x, y, tiles);
     return true;
 }
 
