@@ -3763,6 +3763,49 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
         if (uStep == -65536 && vStep == 65536 && mask && w > 0 &&
             iy1 > iy0 && u0 < texW && u0 - (w - 1) >= 0 && v0 >= 0 &&
             v0 + (iy1 - iy0) <= texH) {
+            /* A sprite drawn whole and again: its remembered runs, each
+             * copied backwards. Pixel k shows texel u0 - k. */
+            if (s_srcRect.valid && s_srcRect.x0 >= 0 && s_srcRect.y0 >= 0 &&
+                s_srcRect.x1 < texW && s_srcRect.y1 < texH &&
+                u0 - (w - 1) >= s_srcRect.x0 && u0 <= s_srcRect.x1 &&
+                v0 >= s_srcRect.y0 && v0 + (iy1 - iy0) - 1 <= s_srcRect.y1) {
+                const int32_t sx0 = s_srcRect.x0, sy0 = s_srcRect.y0;
+                const uint32_t* rows = swRunMemoGet(tex, sx0, sy0,
+                                                    s_srcRect.x1,
+                                                    s_srcRect.y1);
+
+                if (rows) {
+                    const uint16_t* runs = (const uint16_t*)
+                        (rows + (s_srcRect.y1 - sy0 + 2));
+
+                    for (int32_t y = iy0; y < iy1; y++) {
+                        int32_t ty = v0 + (y - iy0);
+                        const uint16_t* src = srcRgb + (size_t) ty * texW;
+                        uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
+                        uint8_t* dstA = dstAlpha
+                            ? dstAlpha + (size_t) y * dstW + ix0 : NULL;
+
+                        for (uint32_t k = rows[ty - sy0]; k < rows[ty - sy0 + 1];
+                             k++) {
+                            int32_t a = sx0 + runs[2 * k];
+                            int32_t b = sx0 + runs[2 * k + 1];
+                            const uint16_t* sp;
+                            uint16_t* d;
+                            uint16_t* e;
+
+                            if (a < u0 - (w - 1)) a = u0 - (w - 1);
+                            if (b > u0 + 1) b = u0 + 1;
+                            if (a >= b) continue;
+                            sp = src + b - 1;
+                            d = dst + (u0 - (b - 1));
+                            for (e = d + (b - a); d < e;) *d++ = *sp--;
+                            if (dstA) memset(dstA + (u0 - (b - 1)), 255,
+                                             (size_t) (b - a));
+                        }
+                    }
+                    return;
+                }
+            }
             for (int32_t y = iy0; y < iy1; y++) {
                 int32_t idx = (v0 + (y - iy0)) * texW + u0;
                 uint16_t* dst = dstRgb + (size_t) y * dstW + ix0;
@@ -3913,11 +3956,15 @@ static struct {
     uint8_t** rows;
 } s_pal;
 
+/* Counts palette resets: a colour's index means another colour after one. */
+static uint32_t s_palEpoch;
+
 static void swPalReset(bool release) {
     for (int32_t i = 0; release && s_pal.rows && i < s_pal.h; i++)
         free(s_pal.rows[i]);
     if (release) free(s_pal.rows);
     memset(&s_pal, 0, sizeof s_pal);
+    s_palEpoch++;
 }
 
 static bool swPalRelease(void) {
@@ -4049,6 +4096,32 @@ static __attribute__((noinline)) void swMaskTintRow(
     }
 }
 
+/* Each channel's result from a texel's and the target's, a table per
+ * channel for one tint and alpha: 6 KB, built only when a draw needs whole
+ * tables (Asriel's wings use their palette's rows of them). */
+typedef struct {
+    bool valid, built;
+    uint32_t a, gen;
+    uint8_t tr[32], tg[64], tb[32];
+    uint8_t r[32 * 32], g[64 * 64], b[32 * 32];
+} SWTintTables;
+static SWTintTables s_tintTables;
+
+static void swTintTablesBuild(SWTintTables* k) {
+    const uint32_t a = k->a, ia = 255u - a;
+
+    if (k->built) return;
+    for (uint32_t sv = 0; sv < 32; sv++)
+        for (uint32_t dv = 0; dv < 32; dv++) {
+            k->r[sv << 5 | dv] = (uint8_t) swDiv255(k->tr[sv] * a + dv * ia);
+            k->b[sv << 5 | dv] = (uint8_t) swDiv255(k->tb[sv] * a + dv * ia);
+        }
+    for (uint32_t sv = 0; sv < 64; sv++)
+        for (uint32_t dv = 0; dv < 64; dv++)
+            k->g[sv << 6 | dv] = (uint8_t) swDiv255(k->tg[sv] * a + dv * ia);
+    k->built = true;
+}
+
 /* One row of a tinted opaque masked draw. Out of line, so the loop keeps
  * its state in registers: most of a sprite's rect is clear texels. Sprites
  * are drawn in flat colours, so a texel repeating the one before reuses its
@@ -4106,7 +4179,6 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
         const uint8_t* tb = cs->b;
         uint16_t* dstRgb = t->rgb;
         uint32_t last = 0x10000u, tinted = 0;
-
         for (int32_t y = iy0; y < iy1; y++) {
             int32_t ty = v >> 16;
             if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -4164,41 +4236,32 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
          * pixel. */
         if (srcA == NULL && srcMask != NULL) {
             const uint32_t a = swDiv255(255u * drawA), ia = 255u - a;
-            /* Each channel's result from the texel's and the target's, a
-             * table per channel for this tint and alpha: 6 KB, built once
-             * for the draws that share them (Asriel's six wings a frame). */
-            static struct {
-                bool valid;
-                uint32_t a;
-                uint8_t tr[32], tg[64], tb[32];
-                uint8_t r[32 * 32], g[64 * 64], b[32 * 32];
-            } k;
+            SWTintTables* const kp = &s_tintTables;
 
             if (a == 0) return;
-            if (!k.valid || k.a != a || memcmp(k.tr, tr, 32) != 0 ||
-                memcmp(k.tg, tg, 64) != 0 || memcmp(k.tb, tb, 32) != 0) {
-                for (uint32_t sv = 0; sv < 32; sv++)
-                    for (uint32_t dv = 0; dv < 32; dv++) {
-                        k.r[sv << 5 | dv] =
-                            (uint8_t) swDiv255(tr[sv] * a + dv * ia);
-                        k.b[sv << 5 | dv] =
-                            (uint8_t) swDiv255(tb[sv] * a + dv * ia);
-                    }
-                for (uint32_t sv = 0; sv < 64; sv++)
-                    for (uint32_t dv = 0; dv < 64; dv++)
-                        k.g[sv << 6 | dv] =
-                            (uint8_t) swDiv255(tg[sv] * a + dv * ia);
-                memcpy(k.tr, tr, 32);
-                memcpy(k.tg, tg, 64);
-                memcpy(k.tb, tb, 32);
-                k.a = a;
-                k.valid = true;
+            if (!kp->valid || kp->a != a || memcmp(kp->tr, tr, 32) != 0 ||
+                memcmp(kp->tg, tg, 64) != 0 || memcmp(kp->tb, tb, 32) != 0) {
+                memcpy(kp->tr, tr, 32);
+                memcpy(kp->tg, tg, 64);
+                memcpy(kp->tb, tb, 32);
+                kp->a = a;
+                kp->valid = true;
+                kp->built = false;
+                kp->gen++;
             }
             /* blk[c] is palette colour c's block for swPalTintRow, made as
-             * the palette meets each colour. */
+             * the palette meets each colour: the rows of the tables its
+             * channels pick, kept while the tint, alpha and palette are. */
             static uint8_t blk[SW_PAL_MAX + 1][128];
-            int32_t nb = 0;
+            static int32_t nb;
+            static uint32_t blkGen, blkEpoch;
             const bool pal = ix1 - ix0 >= 64 && swPalTake(tex);
+
+            if (blkGen != kp->gen || blkEpoch != s_palEpoch) {
+                blkGen = kp->gen;
+                blkEpoch = s_palEpoch;
+                nb = 0;
+            }
             for (int32_t y = iy0; y < iy1; y++, v += vStep) {
                 int32_t ty = v >> 16;
                 if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -4216,27 +4279,36 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                         for (; nb < s_pal.n; nb++) {
                             uint32_t sv = s_pal.pal[nb];
                             uint8_t* b = blk[nb + 1];
+                            uint32_t sr = tr[sv >> 11] * a;
+                            uint32_t sg = tg[(sv >> 5) & 63] * a;
+                            uint32_t sb = tb[sv & 31] * a;
 
-                            memcpy(b, k.r + ((sv >> 11) << 5), 32);
-                            memcpy(b + 32, k.g + (((sv >> 5) & 63) << 6), 64);
-                            memcpy(b + 96, k.b + ((sv & 31) << 5), 32);
+                            for (uint32_t dv = 0; dv < 32; dv++) {
+                                b[dv] = (uint8_t) swDiv255(sr + dv * ia);
+                                b[96 + dv] = (uint8_t) swDiv255(sb + dv * ia);
+                            }
+                            for (uint32_t dv = 0; dv < 64; dv++)
+                                b[32 + dv] = (uint8_t) swDiv255(sg + dv * ia);
                         }
-                        if (s_pal.other)
+                        if (s_pal.other) {
+                            swTintTablesBuild(kp);
                             swPalTintRowOther(dst, (int32_t) (end - dst),
                                               cls + (u >> 16),
                                               srcRgb + srcBase + (u >> 16),
-                                              uStep >> 16, blk[0], k.r, k.g,
-                                              k.b);
-                        else
+                                              uStep >> 16, blk[0], kp->r,
+                                              kp->g, kp->b);
+                        } else
                             swPalTintRow(dst, (int32_t) (end - dst),
                                          cls + (u >> 16), uStep >> 16, blk[0]);
                         continue;
                     }
+                    swTintTablesBuild(kp);
                     swMaskTintRow(dst, (int32_t) (end - dst), srcRgb,
                                   srcMask, srcBase + (u >> 16), uStep >> 16,
-                                  k.r, k.g, k.b);
+                                  kp->r, kp->g, kp->b);
                     continue;
                 }
+                swTintTablesBuild(kp);
                 for (; dst < end; u += uStep, dst++) {
                     int32_t idx = srcBase + (u >> 16);
                     uint32_t s, d;
@@ -4244,11 +4316,11 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                     if (!((srcMask[idx >> 3] >> (idx & 7)) & 1)) continue;
                     s = srcRgb[idx];
                     d = *dst;
-                    *dst = (uint16_t) ((uint32_t) k.r[(s >> 11) << 5 |
+                    *dst = (uint16_t) ((uint32_t) kp->r[(s >> 11) << 5 |
                                                     (d >> 11)] << 11 |
-                                       (uint32_t) k.g[((s >> 5) & 63) << 6 |
+                                       (uint32_t) kp->g[((s >> 5) & 63) << 6 |
                                                     ((d >> 5) & 63)] << 5 |
-                                       k.b[(s & 31) << 5 | (d & 31)]);
+                                       kp->b[(s & 31) << 5 | (d & 31)]);
                 }
             }
             return;
