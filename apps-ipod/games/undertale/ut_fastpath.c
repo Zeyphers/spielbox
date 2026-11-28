@@ -3326,6 +3326,224 @@ static void border_init(VMContext *ctx)
     ut_log("UNDERTALE: fastpath battle-board border draw (native)\n");
 }
 
+/* ---- obj_iceteeth Draw ---------------------------------------------- */
+
+/* Snowdin's ice teeth, a column every 5 px across the board, each frame:
+ *     draw_set_color(c_white);
+ *     for (i = 0; global.idealborder[0] + i * 5 < global.idealborder[1];
+ *          i += 1) {
+ *         toothyy[i] = y + sin(seed + i * factor) * 30;
+ *         toothxx[i] += toothspeed;
+ *         if (toothxx[i] > b[1]) toothxx[i] = b[0];
+ *         if (toothxx[i] < b[0]) toothxx[i] = b[0];
+ *         if (toothyy[i] > b[2])
+ *             draw_line(toothxx[i], b[2], toothxx[i], toothyy[i]);
+ *         if (toothyy[i] + toothdist < b[3])
+ *             draw_line(toothxx[i], b[3], toothxx[i], toothyy[i] + toothdist);
+ *         if (collision_line(toothxx[i], b[2], toothxx[i], toothyy[i] - 3,
+ *                            obj_heart, 0, 1)) event_user(1);
+ *         if (collision_line(toothxx[i], b[3], toothxx[i],
+ *                            toothyy[i] + toothdist + 3, obj_heart, 0, 1))
+ *             event_user(1);
+ *     }
+ *     toothdist -= vspeed * 2.15;
+ *     if (toothspeed < 2.4) toothspeed += 0.08;
+ * (b is global.idealborder.) About 250 interpreted ops a tooth, 13 ms a
+ * frame on the iPod. The native makes the same calls with the VM's
+ * arithmetic when both arrays are the instance's own and already hold a
+ * number for every tooth; anything else goes to the interpreter. User
+ * event 1 hurts the player and touches none of these values. */
+#define UT_ICE_SCRIPT "gml_Object_obj_iceteeth_Draw_0"
+#define UT_ICE_LENGTH 1180u
+#define UT_ICE_MAX 1024
+
+static int32_t s_ice_code = -1, s_ice_ideal, s_ice_i, s_ice_seed;
+static int32_t s_ice_factor, s_ice_xx, s_ice_yy, s_ice_speed, s_ice_dist;
+static int16_t s_ice_vspeed;
+static BuiltinFunc s_ice_color, s_ice_sin, s_ice_line, s_ice_coll;
+static BuiltinFunc s_ice_event;
+
+/* The VM's Mul of two numbers. */
+static RValue ice_mul(RValue a, RValue b)
+{
+    if (a.type == RVALUE_INT32 && b.type == RVALUE_INT32)
+        return RValue_makeInt32((int32_t) ((uint32_t) a.int32 *
+                                           (uint32_t) b.int32));
+    return RValue_makeReal(RValue_toReal(a) * RValue_toReal(b));
+}
+
+/* An instance array the native may write in place, with a number in each
+ * of its first n slots. */
+static GMLArray *ice_array(Instance *self, int32_t var, int32_t n)
+{
+    RValue v = Instance_getSelfVar(self, var);
+    GMLArray *arr;
+
+    if (v.type != RVALUE_ARRAY || v.array == NULL)
+        return NULL;
+    arr = v.array;
+    if (arr->refCount != 1 || arr->owner == NULL)
+        return NULL;
+    for (int32_t i = 0; i < n; i++)
+    {
+        RValue *slot = GMLArray_slot(arr, i);
+
+        if (slot == NULL || !fp_is_number(*slot))
+            return NULL;
+    }
+    return arr;
+}
+
+static void ice_line(VMContext *ctx, BuiltinFunc fn, RValue x0, RValue y0,
+                     RValue x1, RValue y1, int32_t extra)
+{
+    RValue args[7], r;
+
+    args[0] = x0;
+    args[1] = y0;
+    args[2] = x1;
+    args[3] = y1;
+    if (extra)
+    {
+        args[4] = RValue_makeInt32(744);
+        args[5] = RValue_makeInt32(0);
+        args[6] = RValue_makeInt32(1);
+    }
+    r = vap_call(ctx, fn, args, extra ? 7 : 4);
+    if (extra && RValue_toBool(r))
+    {
+        RValue arg = RValue_makeInt32(1), e;
+
+        e = vap_call(ctx, s_ice_event, &arg, 1);
+        RValue_free(&e);
+    }
+    RValue_free(&r);
+}
+
+static bool ice_native(VMContext *ctx, RValue *result)
+{
+    Instance *self = ctx->currentInstance;
+    Instance *global = ctx->globalScopeInstance;
+    RValue ideal, b[4], y, seed, factor, speed, dist, vspeed, i, r;
+    GMLArray *xa, *ya;
+    int32_t n = 0;
+
+    *result = RValue_makeUndefined();
+    if (self == NULL || global == NULL)
+        return false;
+    ideal = Instance_getSelfVar(global, s_ice_ideal);
+    if (ideal.type != RVALUE_ARRAY || ideal.array == NULL)
+        return false;
+    for (int32_t k = 0; k < 4; k++)
+    {
+        RValue *slot = GMLArray_slot(ideal.array, k);
+
+        if (slot == NULL || !fp_is_number(*slot))
+            return false;
+        b[k] = *slot;
+    }
+    seed = Instance_getSelfVar(self, s_ice_seed);
+    factor = Instance_getSelfVar(self, s_ice_factor);
+    speed = Instance_getSelfVar(self, s_ice_speed);
+    dist = Instance_getSelfVar(self, s_ice_dist);
+    if (!fp_is_number(seed) || !fp_is_number(factor) ||
+        !fp_is_number(speed) || !fp_is_number(dist))
+        return false;
+    i = RValue_makeInt32(0);
+    while (snow_cmp(snow_add(b[0], ice_mul(i, RValue_makeInt32(5))), b[1]) < 0)
+    {
+        if (++n > UT_ICE_MAX)
+            return false;
+        i = snow_add(i, RValue_makeInt32(1));
+    }
+    xa = ice_array(self, s_ice_xx, n);
+    ya = ice_array(self, s_ice_yy, n);
+    if (xa == NULL || ya == NULL || xa == ya)
+        return false;
+    y = VMBuiltins_getVariable(ctx, self, s_wf_y, "y", -1);
+    if (!fp_is_number(y))
+    {
+        RValue_free(&y);
+        return false;
+    }
+
+    r = RValue_makeInt32(16777215);
+    r = vap_call(ctx, s_ice_color, &r, 1);
+    RValue_free(&r);
+    i = RValue_makeInt32(0);
+    for (int32_t k = 0; k < n; k++)
+    {
+        RValue *xx = GMLArray_slot(xa, k), *yy = GMLArray_slot(ya, k);
+        RValue s;
+
+        Instance_setSelfVar(self, s_ice_i, i);
+        s = snow_add(seed, ice_mul(i, factor));
+        s = vap_call(ctx, s_ice_sin, &s, 1);
+        RValue_free(yy);
+        *yy = snow_add(y, ice_mul(s, RValue_makeInt32(30)));
+        RValue_free(&s);
+        *xx = snow_add(*xx, speed);
+        if (snow_cmp(*xx, b[1]) > 0)
+            *xx = b[0];
+        if (snow_cmp(*xx, b[0]) < 0)
+            *xx = b[0];
+        if (snow_cmp(*yy, b[2]) > 0)
+            ice_line(ctx, s_ice_line, *xx, b[2], *xx, *yy, 0);
+        if (snow_cmp(snow_add(*yy, dist), b[3]) < 0)
+            ice_line(ctx, s_ice_line, *xx, b[3], *xx, snow_add(*yy, dist), 0);
+        ice_line(ctx, s_ice_coll, *xx, b[2], *xx,
+                 snow_sub(*yy, RValue_makeInt32(3)), 1);
+        ice_line(ctx, s_ice_coll, *xx, b[3], *xx,
+                 snow_add(snow_add(*yy, dist), RValue_makeInt32(3)), 1);
+        i = snow_add(i, RValue_makeInt32(1));
+    }
+    Instance_setSelfVar(self, s_ice_i, i);
+    RValue_free(&y);
+
+    vspeed = VMBuiltins_getVariable(ctx, self, s_ice_vspeed, "vspeed", -1);
+    Instance_setSelfVar(self, s_ice_dist,
+                        snow_sub(Instance_getSelfVar(self, s_ice_dist),
+                                 ice_mul(vspeed,
+                                         RValue_makeReal((GMLReal) 2.15))));
+    RValue_free(&vspeed);
+    speed = Instance_getSelfVar(self, s_ice_speed);
+    if (snow_cmp(speed, RValue_makeReal((GMLReal) 2.4)) < 0)
+        Instance_setSelfVar(self, s_ice_speed,
+                            snow_add(speed, RValue_makeReal((GMLReal) 0.08)));
+    return true;
+}
+
+static void ice_init(VMContext *ctx)
+{
+    int32_t code = fp_find_code(ctx, UT_ICE_SCRIPT);
+
+    s_ice_code = -1;
+    s_ice_ideal = fp_var(ctx, "idealborder");
+    s_ice_i = vap_var(ctx, "i");
+    s_ice_seed = vap_var(ctx, "seed");
+    s_ice_factor = vap_var(ctx, "factor");
+    s_ice_xx = vap_var(ctx, "toothxx");
+    s_ice_yy = vap_var(ctx, "toothyy");
+    s_ice_speed = vap_var(ctx, "toothspeed");
+    s_ice_dist = vap_var(ctx, "toothdist");
+    s_ice_vspeed = (int16_t) VMBuiltins_resolveBuiltinVarId("vspeed");
+    s_ice_color = VM_findBuiltin(ctx, "draw_set_color");
+    s_ice_sin = VM_findBuiltin(ctx, "sin");
+    s_ice_line = VM_findBuiltin(ctx, "draw_line");
+    s_ice_coll = VM_findBuiltin(ctx, "collision_line");
+    s_ice_event = VM_findBuiltin(ctx, "event_user");
+    if (code < 0 || ctx->dataWin->code.entries[code].length != UT_ICE_LENGTH ||
+        s_ice_ideal < 0 || s_ice_i < 0 || s_ice_seed < 0 ||
+        s_ice_factor < 0 || s_ice_xx < 0 || s_ice_yy < 0 ||
+        s_ice_speed < 0 || s_ice_dist < 0 ||
+        s_ice_vspeed == BUILTIN_VAR_UNKNOWN || s_ice_color == NULL ||
+        s_ice_sin == NULL || s_ice_line == NULL || s_ice_coll == NULL ||
+        s_ice_event == NULL || s_wf_y == BUILTIN_VAR_UNKNOWN)
+        return;
+    s_ice_code = code;
+    ut_log("UNDERTALE: fastpath ice teeth (native)\n");
+}
+
 /* ---- control_update ------------------------------------------------- */
 
 /* The game's three buttons, every frame from obj_time's Begin Step:
@@ -4948,6 +5166,7 @@ void ut_fastpath_init(VMContext *ctx)
     pollen_init(ctx);
     trail_init(ctx);
     border_init(ctx);
+    ice_init(ctx);
     ctrl_init(ctx);
 
     for (i = 0; i < ctx->dataWin->code.count; i++)
@@ -5076,6 +5295,8 @@ bool ut_fastpath_try_execute(VMContext *ctx, int32_t code_index,
         return trail_native(ctx, result);
     if (code_index >= 0 && code_index == s_border_code)
         return border_native(ctx, result);
+    if (code_index >= 0 && code_index == s_ice_code)
+        return ice_native(ctx, result);
     if (code_index >= 0 && code_index == s_ctrl_code)
         return ctrl_native(ctx, result);
     if (code_index >= 0 && code_index == s_pollen_code)
