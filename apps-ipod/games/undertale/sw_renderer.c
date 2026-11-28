@@ -387,12 +387,6 @@ static inline uint16_t swRGB565FromBGR(uint32_t color) {
     return swPack((int32_t)(BGR_R(color) >> 3), (int32_t)(BGR_G(color) >> 2), (int32_t)(BGR_B(color) >> 3));
 }
 
-static inline uint8_t swAlphaByte(float a) {
-    if (a <= 0.0f) return 0;
-    if (a >= 1.0f) return 255;
-    return (uint8_t)(a * 255.0f + 0.5f);
-}
-
 static inline int32_t swClampi(int32_t v, int32_t lo, int32_t hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
@@ -409,25 +403,60 @@ static inline uint32_t swFloatBits(float v) {
     return bits.u;
 }
 
+/* The float compares, from the bits: each is a software call on the ARM.
+ * Exact, NaN and -0 included; c in swAbsLess is a positive constant. */
+static inline bool swAbsLess(float v, float c) {
+    return (swFloatBits(v) & 0x7fffffffu) < swFloatBits(c);
+}
+
+static inline bool swFloatIsNaN(float v) {
+    return (swFloatBits(v) & 0x7fffffffu) > 0x7f800000u;
+}
+
+/* Ordered like the floats, with -0 and +0 equal. */
+static inline int32_t swFloatKey(float v) {
+    uint32_t b = swFloatBits(v);
+
+    return b >> 31 ? -(int32_t) (b & 0x7fffffffu) : (int32_t) b;
+}
+
+static inline bool swFLt(float a, float b) {
+    return !swFloatIsNaN(a) && !swFloatIsNaN(b) && swFloatKey(a) < swFloatKey(b);
+}
+
+static inline bool swFLe(float a, float b) {
+    return !swFloatIsNaN(a) && !swFloatIsNaN(b) && swFloatKey(a) <= swFloatKey(b);
+}
+
+static inline bool swFGt(float a, float b) { return swFLt(b, a); }
+
+static inline bool swFGe(float a, float b) { return swFLe(b, a); }
+
+static inline uint8_t swAlphaByte(float a) {
+    if (swFLe(a, 0.0f)) return 0;
+    if (swFGe(a, 1.0f)) return 255;
+    return (uint8_t)(a * 255.0f + 0.5f);
+}
+
 /* The projection leaves a few 1e-5 artifacts in transforms that are meant to
  * be axis-aligned integers. Snap those once per view, not once per draw. */
 static inline bool swFloatNearZero(float v)
 {
-    return swAbsf(v) < 0.0001f;
+    return swAbsLess(v, 0.0001f);
 }
 
 static inline bool swFloatNearOne(float v)
 {
-    return swAbsf(v - 1.0f) < 0.0001f;
+    return swAbsLess(v - 1.0f, 0.0001f);
 }
 
 static inline bool swFloatNearInt(float v, int32_t* out)
 {
-    int32_t r = (int32_t) (v + (v >= 0.0f ? 0.5f : -0.5f));
+    int32_t r = (int32_t) (v + (swFGe(v, 0.0f) ? 0.5f : -0.5f));
     float d = v - (float) r;
 
-    if (d < 0.0f) d = -d;
-    if (d > 0.001f) return false;
+    if (swFLt(d, 0.0f)) d = -d;
+    if (swFGt(d, 0.001f)) return false;
     *out = r;
     return true;
 }
@@ -4126,12 +4155,12 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
 
     float dx = p1x - p0x;
     float dy = p3y - p0y;
-    if (swAbsf(dx) < 1e-6f || swAbsf(dy) < 1e-6f) return;
+    if (swAbsLess(dx, 1e-6f) || swAbsLess(dy, 1e-6f)) return;
 
-    float minX = p0x < p1x ? p0x : p1x;
-    float maxX = p0x > p1x ? p0x : p1x;
-    float minY = p0y < p3y ? p0y : p3y;
-    float maxY = p0y > p3y ? p0y : p3y;
+    float minX = swFLt(p0x, p1x) ? p0x : p1x;
+    float maxX = swFGt(p0x, p1x) ? p0x : p1x;
+    float minY = swFLt(p0y, p3y) ? p0y : p3y;
+    float maxY = swFGt(p0y, p3y) ? p0y : p3y;
 
     int32_t ix0 = (int32_t) ceilf(minX - 0.5f);
     int32_t ix1 = (int32_t) ceilf(maxX - 0.5f);
@@ -4152,10 +4181,10 @@ static void swDrawTextureQuadAxis(SWRenderer* r, SWTarget* t, const SWTexture* t
     float uStartF = u0 + ((float) ix0 + 0.5f - p0x) * uStepF;
     float vStartF = v0 + ((float) iy0 + 0.5f - p0y) * vStepF;
 
-    int32_t uStep = (int32_t)(uStepF * 65536.0f + (uStepF >= 0.0f ? 0.5f : -0.5f));
-    int32_t vStep = (int32_t)(vStepF * 65536.0f + (vStepF >= 0.0f ? 0.5f : -0.5f));
-    int32_t uStart = (int32_t)(uStartF * 65536.0f + (uStartF >= 0.0f ? 0.5f : -0.5f));
-    int32_t v = (int32_t)(vStartF * 65536.0f + (vStartF >= 0.0f ? 0.5f : -0.5f));
+    int32_t uStep = (int32_t)(uStepF * 65536.0f + (swFGe(uStepF, 0.0f) ? 0.5f : -0.5f));
+    int32_t vStep = (int32_t)(vStepF * 65536.0f + (swFGe(vStepF, 0.0f) ? 0.5f : -0.5f));
+    int32_t uStart = (int32_t)(uStartF * 65536.0f + (swFGe(uStartF, 0.0f) ? 0.5f : -0.5f));
+    int32_t v = (int32_t)(vStartF * 65536.0f + (swFGe(vStartF, 0.0f) ? 0.5f : -0.5f));
 
     SWColorState cs;
     swColorStateInit(&cs, color, alpha);
@@ -4948,13 +4977,17 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
     float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
     Matrix4f_transformPoint(&r->drawTransform, x0, y0, &p0x, &p0y);
     Matrix4f_transformPoint(&r->drawTransform, x1, y1, &p1x, &p1y);
-    Matrix4f_transformPoint(&r->drawTransform, x2, y2, &p2x, &p2y);
     Matrix4f_transformPoint(&r->drawTransform, x3, y3, &p3x, &p3y);
 
-    bool axisAligned = swAbsf(r->drawTransform.m[1]) < 1e-4f && swAbsf(r->drawTransform.m[4]) < 1e-4f;
+    /* |m| < 1e-4f from the bits (1e-4f is 0x38d1b717): a compare is a
+     * software call. */
+    bool axisAligned =
+        (swFloatBits(r->drawTransform.m[1]) & 0x7fffffffu) < 0x38d1b717u &&
+        (swFloatBits(r->drawTransform.m[4]) & 0x7fffffffu) < 0x38d1b717u;
     if (axisAligned && !multiColor) {
         swDrawTextureQuadAxis(r, t, tex, u0, v0, u1, v1, p0x, p0y, p1x, p1y, p3x, p3y, c1, alpha);
     } else {
+        Matrix4f_transformPoint(&r->drawTransform, x2, y2, &p2x, &p2y);
         swDrawTextureQuadAffine(r, t, tex, u0, v0, u1, v1,
                                 p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y,
                                 c1, c2, c3, c4, alpha, multiColor);
@@ -6398,6 +6431,19 @@ static inline bool swFloatFinite(float v)
     return (swFloatBits(v) & 0x7f800000u) != 0x7f800000u;
 }
 
+/* v == 0.0f and v > 0.0f from the bits: a compare is a software call. */
+static inline bool swFloatZero(float v)
+{
+    return (swFloatBits(v) & 0x7fffffffu) == 0;
+}
+
+static inline bool swFloatPositive(float v)
+{
+    uint32_t b = swFloatBits(v);
+
+    return b != 0 && b <= 0x7f800000u;
+}
+
 /* x - (+-0): differs from x only as -0 - -0, which is +0. */
 static inline float swSubZero(float x, uint32_t zeroNeg)
 {
@@ -6547,19 +6593,21 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
     TexturePageItem* tpag;
     SWTexture* tex;
     if (!swResolveTexture(r, tpagIndex, &tpag, &tex)) return;
-    if (xscale == 0.0f || yscale == 0.0f) return;
+    if (swFloatZero(xscale) || swFloatZero(yscale)) return;
 
-    float targetW = (float) tpag->targetWidth;
-    float targetH = (float) tpag->targetHeight;
-    if (targetW <= 0.0f) targetW = (float) tpag->sourceWidth;
-    if (targetH <= 0.0f) targetH = (float) tpag->sourceHeight;
+    int32_t tw = tpag->targetWidth, th = tpag->targetHeight;
+    if (tw <= 0) tw = tpag->sourceWidth;
+    if (th <= 0) th = tpag->sourceHeight;
+    float targetW = (float) tw;
+    float targetH = (float) th;
+    const bool unrotated = swFloatZero(angleDeg);
 
     float lx0 = (float) tpag->targetX - originX;
     float ly0 = (float) tpag->targetY - originY;
     float lx1 = lx0 + targetW;
     float ly1 = ly0 + targetH;
 
-    if (angleDeg == 0.0f && xscale > 0.0f && yscale > 0.0f &&
+    if (unrotated && swFloatPositive(xscale) && swFloatPositive(yscale) &&
         r->bubbleCount < SW_MAX_BUBBLES && swHalfScale(r) &&
         swIsBubble(r, renderer->dataWin, tpagIndex)) {
         SWBubble* b = &r->bubbles[r->bubbleCount++];
@@ -6573,14 +6621,14 @@ static void swDrawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y
     // All four corners share the rotation, so take the trigonometry once.
     float c = 1.0f;
     float s = 0.0f;
-    if (angleDeg != 0.0f) {
+    if (!unrotated) {
         float angleRad = -angleDeg * ((float) M_PI / 180.0f);
         c = cosf(angleRad);
         s = sinf(angleRad);
     }
 
     float p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y;
-    if (angleDeg == 0.0f && swFloatFinite(x) && swFloatFinite(y) &&
+    if (unrotated && swFloatFinite(x) && swFloatFinite(y) &&
         swFloatFinite(xscale) && swFloatFinite(yscale) &&
         swFloatFinite(originX) && swFloatFinite(originY)) {
         float p[8];
