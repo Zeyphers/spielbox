@@ -1972,6 +1972,7 @@ static bool ember_native(VMContext *ctx, RValue *result)
     Instance *self = ctx->currentInstance;
     RValue goal, size, siner, gg, rr, vv, r;
     GMLReal a, x, y, t;
+    float st, ct;
 
     *result = RValue_makeUndefined();
     if (self == NULL)
@@ -2011,9 +2012,10 @@ static bool ember_native(VMContext *ctx, RValue *result)
     siner = snow_add(siner, RValue_makeInt32(1));
     Instance_setSelfVar(self, s_ember_siner, siner);
     t = RValue_toReal(siner) / RValue_toReal(gg);
-    x = vap_get(ctx, self, s_wf_x, "x") + GMLReal_sin(t) * RValue_toReal(rr);
+    ut_sincosf(t, &st, &ct);
+    x = vap_get(ctx, self, s_wf_x, "x") + st * RValue_toReal(rr);
     VMBuiltins_setVariable(ctx, self, s_wf_x, "x", RValue_makeReal(x), -1);
-    y = vap_get(ctx, self, s_wf_y, "y") + GMLReal_cos(t) * RValue_toReal(vv);
+    y = vap_get(ctx, self, s_wf_y, "y") + ct * RValue_toReal(vv);
     VMBuiltins_setVariable(ctx, self, s_wf_y, "y", RValue_makeReal(y), -1);
     return true;
 }
