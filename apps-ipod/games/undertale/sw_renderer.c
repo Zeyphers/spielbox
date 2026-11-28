@@ -2326,6 +2326,73 @@ static inline void swCoverPut(uint16_t* dstRgb, uint8_t* dstAlpha,
     }
 }
 
+/* The mean colour and coverage of the texels a pixel at u covers in the
+ * texel rows given, for a pixel whose own texel is clear: 0 when it draws
+ * nothing. */
+static uint32_t __attribute__((noinline)) swCoverMean(
+        const SWTexture* tex, const int32_t* rows, int32_t nrows, int32_t u,
+        int32_t uStep, int32_t bx0, int32_t bx1, uint16_t* sOut) {
+    const int32_t texW = tex->w;
+    int32_t cols[4];
+    int32_t ncols = swCoverTexels(u, uStep, bx0, bx1, cols);
+    uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0, n = 0;
+
+    /* Most clear pixels cover only clear texels, and then draw nothing: one
+     * pass of loads finds that. */
+    if (tex->alpha != NULL) {
+        uint32_t any = 0;
+
+        for (int32_t j = 0; j < nrows; j++) {
+            const uint8_t* ar = tex->alpha + rows[j] * texW;
+
+            for (int32_t i = 0; i < ncols; i++) any |= ar[cols[i]];
+        }
+        if (any == 0) return 0;
+    } else if (tex->mask != NULL) {
+        uint32_t any = 0;
+
+        for (int32_t j = 0; j < nrows; j++) {
+            for (int32_t i = 0; i < ncols; i++) {
+                int32_t idx = rows[j] * texW + cols[i];
+
+                any |= (uint32_t) tex->mask[idx >> 3] >> (idx & 7);
+            }
+        }
+        if ((any & 1u) == 0) return 0;
+    }
+    for (int32_t j = 0; j < nrows; j++) {
+        for (int32_t i = 0; i < ncols; i++) {
+            int32_t idx = rows[j] * texW + cols[i];
+            uint32_t ta = swTextureAlpha(tex, idx);
+
+            n++;
+            if (ta == 0) continue;
+            uint16_t c = tex->rgb[idx];
+            sumA += ta;
+            sumR += ((c >> 11) & 31) * ta;
+            sumG += ((c >> 5) & 63) * ta;
+            sumB += (c & 31) * ta;
+        }
+    }
+    if (n == 0 || sumA == 0) return 0;
+    /* x / sumA is (x * inv) >> 32, exact for every x and sumA a 4x4 window
+     * reaches. Few sums recur, so the division is cached. */
+    {
+        uint32_t slot = sumA & 63u;
+
+        if (s_coverInvKey[slot] != sumA) {
+            s_coverInvKey[slot] = sumA;
+            s_coverInvVal[slot] = 0xFFFFFFFFu / sumA;
+        }
+        uint64_t inv = (uint64_t) s_coverInvVal[slot] + 1u;
+
+        *sOut = swPack((int32_t) (((sumR + sumA / 2) * inv) >> 32),
+                       (int32_t) (((sumG + sumA / 2) * inv) >> 32),
+                       (int32_t) (((sumB + sumA / 2) * inv) >> 32));
+        return (sumA + n / 2) * s_coverRecip[n] >> 16;
+    }
+}
+
 /* The sampling loop: draws each pixel, or with record stores its colour and
  * coverage instead. Built once each way, so the drawing loop carries no test
  * for it. */
@@ -2354,9 +2421,6 @@ static inline __attribute__((always_inline)) void swCoverLoop(
 
         if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
         for (int32_t x = ix0; x < ix1; x++, u += uStep) {
-            int32_t cols[4];
-            int32_t ncols;
-            uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0, n = 0;
             int32_t tx = u >> 16;
 
             if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
@@ -2370,65 +2434,12 @@ static inline __attribute__((always_inline)) void swCoverLoop(
                 if (ta != 0) {
                     cover = ta;
                     s = tex->rgb[idx];
-                    goto blend;
+                } else {
+                    cover = swCoverMean(tex, rows, nrows, u, uStep, bx0, bx1,
+                                        &s);
+                    if (cover == 0) continue;
                 }
             }
-            ncols = swCoverTexels(u, uStep, bx0, bx1, cols);
-            /* Most clear pixels cover only clear texels, and then draw
-             * nothing: one pass of loads finds that. */
-            if (tex->alpha != NULL) {
-                uint32_t any = 0;
-
-                for (int32_t j = 0; j < nrows; j++) {
-                    const uint8_t* ar = tex->alpha + rows[j] * texW;
-
-                    for (int32_t i = 0; i < ncols; i++) any |= ar[cols[i]];
-                }
-                if (any == 0) continue;
-            } else if (tex->mask != NULL) {
-                uint32_t any = 0;
-
-                for (int32_t j = 0; j < nrows; j++) {
-                    for (int32_t i = 0; i < ncols; i++) {
-                        int32_t idx = rows[j] * texW + cols[i];
-
-                        any |= (uint32_t) tex->mask[idx >> 3] >> (idx & 7);
-                    }
-                }
-                if ((any & 1u) == 0) continue;
-            }
-            for (int32_t j = 0; j < nrows; j++) {
-                for (int32_t i = 0; i < ncols; i++) {
-                    int32_t idx = rows[j] * texW + cols[i];
-                    uint32_t ta = swTextureAlpha(tex, idx);
-
-                    n++;
-                    if (ta == 0) continue;
-                    uint16_t c = tex->rgb[idx];
-                    sumA += ta;
-                    sumR += ((c >> 11) & 31) * ta;
-                    sumG += ((c >> 5) & 63) * ta;
-                    sumB += (c & 31) * ta;
-                }
-            }
-            if (n == 0 || sumA == 0) continue;
-            /* x / sumA is (x * inv) >> 32, exact for every x and sumA a 4x4
-             * window reaches. Few sums recur, so the division is cached. */
-            {
-                uint32_t slot = sumA & 63u;
-
-                if (s_coverInvKey[slot] != sumA) {
-                    s_coverInvKey[slot] = sumA;
-                    s_coverInvVal[slot] = 0xFFFFFFFFu / sumA;
-                }
-                uint64_t inv = (uint64_t) s_coverInvVal[slot] + 1u;
-
-                cover = (sumA + n / 2) * s_coverRecip[n] >> 16;
-                s = swPack((int32_t) (((sumR + sumA / 2) * inv) >> 32),
-                           (int32_t) (((sumG + sumA / 2) * inv) >> 32),
-                           (int32_t) (((sumB + sumA / 2) * inv) >> 32));
-            }
-blend:;
             if (record) {
                 int32_t k = (y - iy0) * (ix1 - ix0) + (x - ix0);
 
@@ -2441,10 +2452,88 @@ blend:;
     }
 }
 
+/* One row of swCoverLoop drawn onto a target without alpha, for one kind
+ * of texture: the loop's state stays in registers. */
+static inline __attribute__((always_inline)) void swCoverRowKind(
+        uint16_t* dst, int32_t n, const SWTexture* tex, int32_t ty,
+        const int32_t* rows, int32_t nrows, int32_t u, int32_t uStep,
+        int32_t bx0, int32_t bx1, uint32_t drawA, bool alpha) {
+    const int32_t texW = tex->w;
+    const int32_t base = ty * texW;
+    const uint16_t* srow = tex->rgb + base;
+    const uint8_t* arow = alpha ? tex->alpha + base : NULL;
+    const uint8_t* mask = tex->mask;
+
+    for (uint16_t* end = dst + n; dst < end; dst++, u += uStep) {
+        int32_t tx = u >> 16;
+        uint32_t cover;
+        uint16_t s;
+
+        if (tx < 0) tx = 0; else if (tx >= texW) tx = texW - 1;
+        if (alpha)
+            cover = arow[tx];
+        else
+            cover = (mask[(base + tx) >> 3] >> ((base + tx) & 7)) & 1 ? 255
+                                                                      : 0;
+        if (cover != 0) {
+            s = srow[tx];
+        } else {
+            cover = swCoverMean(tex, rows, nrows, u, uStep, bx0, bx1, &s);
+            if (cover == 0) continue;
+        }
+        if (drawA != 255) {
+            cover = swDiv255(cover * drawA);
+            if (cover == 0) continue;
+        }
+        *dst = cover == 255 ? s : swBlendFast(s, *dst, cover);
+    }
+}
+
+static void __attribute__((noinline)) swCoverRowA(
+        uint16_t* dst, int32_t n, const SWTexture* tex, int32_t ty,
+        const int32_t* rows, int32_t nrows, int32_t u, int32_t uStep,
+        int32_t bx0, int32_t bx1, uint32_t drawA) {
+    swCoverRowKind(dst, n, tex, ty, rows, nrows, u, uStep, bx0, bx1, drawA,
+                   true);
+}
+
+static void __attribute__((noinline)) swCoverRowM(
+        uint16_t* dst, int32_t n, const SWTexture* tex, int32_t ty,
+        const int32_t* rows, int32_t nrows, int32_t u, int32_t uStep,
+        int32_t bx0, int32_t bx1, uint32_t drawA) {
+    swCoverRowKind(dst, n, tex, ty, rows, nrows, u, uStep, bx0, bx1, drawA,
+                   false);
+}
+
 static void __attribute__((noinline)) swCoverDraw(
         SWTarget* t, const SWTexture* tex, int32_t ix0, int32_t ix1,
         int32_t iy0, int32_t iy1, int32_t uStart, int32_t uStep, int32_t v,
         int32_t vStep, uint8_t drawA) {
+    if (t->alpha == NULL) {
+        const int32_t texW = tex->w;
+        const int32_t texH = tex->h;
+        int32_t bx0 = s_srcRect.x0 < 0 ? 0 : s_srcRect.x0;
+        int32_t bx1 = s_srcRect.x1 >= texW ? texW - 1 : s_srcRect.x1;
+        int32_t by0 = s_srcRect.y0 < 0 ? 0 : s_srcRect.y0;
+        int32_t by1 = s_srcRect.y1 >= texH ? texH - 1 : s_srcRect.y1;
+
+        for (int32_t y = iy0; y < iy1; y++, v += vStep) {
+            int32_t rows[4];
+            int32_t nrows = swCoverTexels(v, vStep, by0, by1, rows);
+            int32_t ty = v >> 16;
+            uint16_t* dst = t->rgb + y * t->w + ix0;
+
+            if (nrows == 0) continue;
+            if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
+            if (tex->alpha)
+                swCoverRowA(dst, ix1 - ix0, tex, ty, rows, nrows, uStart,
+                            uStep, bx0, bx1, drawA);
+            else
+                swCoverRowM(dst, ix1 - ix0, tex, ty, rows, nrows, uStart,
+                            uStep, bx0, bx1, drawA);
+        }
+        return;
+    }
     swCoverLoop(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v, vStep, drawA,
                 false, NULL, NULL);
 }
@@ -2455,6 +2544,23 @@ static void __attribute__((noinline)) swCoverRecord(
         int32_t vStep, uint16_t* recRgb, uint8_t* recCover) {
     swCoverLoop(t, tex, ix0, ix1, iy0, iy1, uStart, uStep, v, vStep, 255,
                 true, recRgb, recCover);
+}
+
+/* One row of a recorded coverage draw onto a target without alpha:
+ * swCoverPut's result, with the loop's state in registers. */
+static void __attribute__((noinline)) swCoverReplayRow(
+        uint16_t* dst, const uint16_t* src, const uint8_t* cov, int32_t n,
+        uint32_t drawA) {
+    for (const uint8_t* end = cov + n; cov < end; cov++, src++, dst++) {
+        uint32_t a = *cov;
+
+        if (a == 0) continue;
+        if (drawA != 255) {
+            a = swDiv255(a * drawA);
+            if (a == 0) continue;
+        }
+        *dst = a == 255 ? *src : swBlendFast(*src, *dst, a);
+    }
 }
 
 static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
@@ -2513,6 +2619,12 @@ static void swDrawCoverage(SWTarget* t, const SWTexture* tex,
             for (int32_t y = iy0; y < iy1; y++) {
                 int32_t dstIdx = y * dstW + ix0;
 
+                if (dstAlpha == NULL) {
+                    swCoverReplayRow(dstRgb + dstIdx, src, cov, w, drawA);
+                    src += w;
+                    cov += w;
+                    continue;
+                }
                 for (int32_t k = 0; k < w; k++, src++, cov++)
                     if (*cov)
                         swCoverPut(dstRgb, dstAlpha, dstIdx + k, *src, *cov,
@@ -3444,7 +3556,10 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                         uint16_t* d = dst + i + k;
                         const uint16_t* sp = src + i + k;
 
-                        for (int32_t j = 0; j < len; j++) d[j] = sp[j];
+                        if (len >= 8)
+                            memcpy(d, sp, (size_t) len * sizeof(uint16_t));
+                        else
+                            for (int32_t j = 0; j < len; j++) d[j] = sp[j];
                         if (dstA) memset(dstA + i + k, 255, (size_t) len);
                         bits &= ~(((1u << len) - 1u) << k);
                     }
@@ -3748,6 +3863,34 @@ static __attribute__((noinline)) void swMaskTintRow(
     }
 }
 
+/* One row of a tinted opaque masked draw. Out of line, so the loop keeps
+ * its state in registers: most of a sprite's rect is clear texels. Sprites
+ * are drawn in flat colours, so a texel repeating the one before reuses its
+ * tinted colour; *last starts at 0x10000, which no texel is. */
+static void __attribute__((noinline)) swTintMaskRow(
+        uint16_t* dst, int32_t n, const uint16_t* srcRgb, const uint8_t* mask,
+        int32_t srcBase, int32_t u, int32_t uStep, const uint8_t* tr,
+        const uint8_t* tg, const uint8_t* tb, uint32_t* lastp,
+        uint32_t* tintedp) {
+    uint32_t last = *lastp, tinted = *tintedp;
+    uint16_t* end = dst + n;
+
+    for (; dst < end; dst++, u += uStep) {
+        int32_t idx = srcBase + (u >> 16);
+        uint32_t src;
+
+        if (!((mask[idx >> 3] >> (idx & 7)) & 1)) continue;
+        src = srcRgb[idx];
+        if (src != last) {
+            last = src;
+            tinted = swPack(tr[src >> 11], tg[(src >> 5) & 63], tb[src & 31]);
+        }
+        *dst = (uint16_t) tinted;
+    }
+    *lastp = last;
+    *tintedp = tinted;
+}
+
 static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                                            const SWTexture* tex,
                                            int32_t ix0, int32_t ix1,
@@ -3776,6 +3919,7 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
         const uint8_t* tg = cs->g;
         const uint8_t* tb = cs->b;
         uint16_t* dstRgb = t->rgb;
+        uint32_t last = 0x10000u, tinted = 0;
 
         for (int32_t y = iy0; y < iy1; y++) {
             int32_t ty = v >> 16;
@@ -3785,15 +3929,8 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
             int32_t dstIdx = y * dstW + ix0;
 
             if (srcMask && !t->alpha) {
-                for (int32_t x = ix0; x < ix1; x++, u += uStep, dstIdx++) {
-                    int32_t idx = srcBase + (u >> 16);
-                    uint32_t src;
-
-                    if (!((srcMask[idx >> 3] >> (idx & 7)) & 1)) continue;
-                    src = srcRgb[idx];
-                    dstRgb[dstIdx] = swPack(tr[src >> 11], tg[(src >> 5) & 63],
-                                            tb[src & 31]);
-                }
+                swTintMaskRow(dstRgb + dstIdx, ix1 - ix0, srcRgb, srcMask,
+                              srcBase, u, uStep, tr, tg, tb, &last, &tinted);
                 v += vStep;
                 continue;
             }
