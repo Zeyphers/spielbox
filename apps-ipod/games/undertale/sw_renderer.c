@@ -4061,10 +4061,45 @@ static inline __attribute__((always_inline)) void swPalTintRowImpl(
     }
 }
 
+/* One texel of palette colour c over target pixel d, as swPalTintRowImpl
+ * draws it. */
+static inline __attribute__((always_inline)) uint32_t swPalPx(
+    const uint8_t* blk, uint32_t c, uint32_t d) {
+    const uint8_t* b = blk + (c << 7);
+
+    return (uint32_t) b[d >> 11] << 11 |
+           (uint32_t) b[32 + ((d >> 5) & 63)] << 5 | b[96 + (d & 31)];
+}
+
+/* swPalTintRowImpl without SW_PAL_OTHER texels, two pixels a test: one
+ * test passes over two clear texels. step is a constant in the wings'
+ * copies. */
+static inline __attribute__((always_inline)) void swPalTintRowPairs(
+    uint16_t* dst, int32_t n, const uint8_t* cls, int32_t step,
+    const uint8_t* blk) {
+    uint16_t* const end = dst + n;
+
+    for (; dst + 1 < end; dst += 2, cls += 2 * step) {
+        uint32_t c0 = cls[0], c1 = cls[step];
+
+        if ((c0 | c1) == 0) continue;
+        if (c0 != 0) dst[0] = (uint16_t) swPalPx(blk, c0, dst[0]);
+        if (c1 != 0) dst[1] = (uint16_t) swPalPx(blk, c1, dst[1]);
+    }
+    if (dst < end && *cls != 0)
+        *dst = (uint16_t) swPalPx(blk, *cls, *dst);
+}
+
 static __attribute__((noinline)) void swPalTintRow(
     uint16_t* dst, int32_t n, const uint8_t* cls, int32_t step,
     const uint8_t* blk) {
-    swPalTintRowImpl(dst, n, cls, NULL, step, blk, NULL, NULL, NULL, false);
+    if (step == 2)
+        swPalTintRowPairs(dst, n, cls, 2, blk);
+    else if (step == -2)
+        swPalTintRowPairs(dst, n, cls, -2, blk);
+    else
+        swPalTintRowImpl(dst, n, cls, NULL, step, blk, NULL, NULL, NULL,
+                         false);
 }
 
 static __attribute__((noinline)) void swPalTintRowOther(
@@ -4179,6 +4214,20 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
         const uint8_t* tb = cs->b;
         uint16_t* dstRgb = t->rgb;
         uint32_t last = 0x10000u, tinted = 0;
+        /* A sprite drawn whole and again, as Asgore's trident is: only the
+         * pixels over its remembered runs of shown texels are visited. */
+        const uint32_t* rows = NULL;
+        const uint16_t* runs = NULL;
+        const int32_t sx0 = s_srcRect.x0, sy0 = s_srcRect.y0;
+
+        if (srcMask && !t->alpha && uStep > 0 && s_srcRect.valid &&
+            sx0 >= 0 && sy0 >= 0 && s_srcRect.x1 < texW &&
+            s_srcRect.y1 < texH && (uStart >> 16) >= sx0 &&
+            (uLast >> 16) <= s_srcRect.x1) {
+            rows = swRunMemoGet(tex, sx0, sy0, s_srcRect.x1, s_srcRect.y1);
+            if (rows) runs = (const uint16_t*) (rows + (s_srcRect.y1 - sy0 + 2));
+        }
+
         for (int32_t y = iy0; y < iy1; y++) {
             int32_t ty = v >> 16;
             if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -4186,6 +4235,28 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
             int32_t u = uStart;
             int32_t dstIdx = y * dstW + ix0;
 
+            if (rows && ty >= sy0 && ty <= s_srcRect.y1) {
+                const int32_t n = ix1 - ix0;
+
+                /* Pixel k shows texel (u + k * uStep) >> 16: a run [a, b)
+                 * covers pixels from the first k reaching a to the first
+                 * reaching b. */
+                for (uint32_t k = rows[ty - sy0]; k < rows[ty - sy0 + 1];
+                     k++) {
+                    int32_t ka = ((sx0 + runs[2 * k]) << 16) - u;
+                    int32_t kb = ((sx0 + runs[2 * k + 1]) << 16) - u;
+
+                    ka = ka <= 0 ? 0 : (ka + uStep - 1) / uStep;
+                    kb = kb <= 0 ? 0 : (kb + uStep - 1) / uStep;
+                    if (kb > n) kb = n;
+                    if (ka < kb)
+                        swTintMaskRow(dstRgb + dstIdx + ka, kb - ka, srcRgb,
+                                      srcMask, srcBase, u + ka * uStep,
+                                      uStep, tr, tg, tb, &last, &tinted);
+                }
+                v += vStep;
+                continue;
+            }
             if (srcMask && !t->alpha) {
                 swTintMaskRow(dstRgb + dstIdx, ix1 - ix0, srcRgb, srcMask,
                               srcBase, u, uStep, tr, tg, tb, &last, &tinted);
