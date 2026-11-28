@@ -1242,6 +1242,7 @@ static void* swCacheMalloc(size_t size)
 }
 
 static bool swCoverMemoRelease(void);
+static bool swPalRelease(void);
 
 // The heap calls this when an allocation cannot be met. A tile cache costs a
 // rebuild from the room's tiles; a texture page costs a disk read and a
@@ -1253,6 +1254,10 @@ static bool swReleaseCachePage(void)
     if (r == nullptr || s_cacheAllocDepth > 0) return false;
     if (swCoverMemoRelease()) {
         logInfo("SW: Dropped coverage memo under memory pressure\n");
+        return true;
+    }
+    if (swPalRelease()) {
+        logInfo("SW: Dropped palette rows under memory pressure\n");
         return true;
     }
     if (!r->tileCacheBusy && swTileCacheHasBuffers(&r->tileCache)) {
@@ -3588,6 +3593,139 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
     }
 }
 
+/* A masked texture of few colours, as Asriel's wings are, a byte a texel:
+ * 0 where the mask hides it, 1 + its place in pal for the first
+ * SW_PAL_MAX colours met, SW_PAL_OTHER for any other. One texture at a
+ * time, taken on its second wide draw in a row so two textures drawn in
+ * turn do not rebuild it each draw; a row is made the first time it is
+ * drawn, and all are given back when the heap runs short. */
+#define SW_PAL_MAX 15
+#define SW_PAL_OTHER 255
+static struct {
+    const SWTexture* tex;
+    uint32_t gen;
+    const SWTexture* seen;
+    uint32_t seenGen;
+    int32_t n, h;
+    bool other;                 /* a texel has been SW_PAL_OTHER */
+    uint16_t pal[SW_PAL_MAX];
+    uint8_t** rows;
+} s_pal;
+
+static void swPalReset(bool release) {
+    for (int32_t i = 0; release && s_pal.rows && i < s_pal.h; i++)
+        free(s_pal.rows[i]);
+    if (release) free(s_pal.rows);
+    memset(&s_pal, 0, sizeof s_pal);
+}
+
+static bool swPalRelease(void) {
+    if (!s_pal.rows) return false;
+    swPalReset(true);
+    return true;
+}
+
+/* Whether a wide draw of t may use palette rows: from its second in a
+ * row on, while the heap has room. */
+static bool swPalTake(const SWTexture* t) {
+    bool again;
+
+    if (s_pal.rows && s_pal.tex == t && s_pal.gen == t->gen) return true;
+    again = s_pal.seen == t && s_pal.seenGen == t->gen;
+    swPalReset(true);
+    s_pal.seen = t;
+    s_pal.seenGen = t->gen;
+    if (!again) return false;
+    s_pal.rows = (uint8_t**) swCacheMalloc((size_t) t->h * sizeof(uint8_t*));
+    if (!s_pal.rows) return false;
+    memset(s_pal.rows, 0, (size_t) t->h * sizeof(uint8_t*));
+    s_pal.tex = t;
+    s_pal.gen = t->gen;
+    s_pal.h = t->h;
+    return true;
+}
+
+/* Row ty of the taken texture t as palette bytes, or NULL when the heap has
+ * no room for it. */
+static const uint8_t* swPalRow(const SWTexture* t, int32_t ty) {
+    if (!s_pal.rows[ty]) {
+        uint8_t* row = (uint8_t*) swCacheMalloc((size_t) t->w);
+        int32_t base = ty * t->w, last = 0;
+
+        if (!row) return NULL;
+        for (int32_t x = 0; x < t->w; x++) {
+            int32_t idx = base + x;
+            uint16_t c = t->rgb[idx];
+            int32_t k;
+
+            if (!((t->mask[idx >> 3] >> (idx & 7)) & 1)) {
+                row[x] = 0;
+                continue;
+            }
+            if (last < s_pal.n && s_pal.pal[last] == c) {
+                row[x] = (uint8_t) (last + 1);
+                continue;
+            }
+            for (k = 0; k < s_pal.n && s_pal.pal[k] != c; k++) {}
+            if (k == s_pal.n && k < SW_PAL_MAX) s_pal.pal[s_pal.n++] = c;
+            if (k < s_pal.n) {
+                row[x] = (uint8_t) (k + 1);
+                last = k;
+            } else {
+                row[x] = SW_PAL_OTHER;
+                s_pal.other = true;
+            }
+        }
+        s_pal.rows[ty] = row;
+    }
+    return s_pal.rows[ty];
+}
+
+/* swMaskTintRow from palette bytes: each colour's three channel rows of the
+ * tables are one 128-byte block of blk, red, green then blue, so a shown
+ * texel is a byte and three lookups. An SW_PAL_OTHER texel, which only a
+ * texture of more colours than the palette has, goes through the tables as
+ * swMaskTintRow does; other is false when there is none. */
+static inline __attribute__((always_inline)) void swPalTintRowImpl(
+    uint16_t* dst, int32_t n, const uint8_t* cls, const uint16_t* src,
+    int32_t step, const uint8_t* blk, const uint8_t* tr, const uint8_t* tg,
+    const uint8_t* tb, bool other) {
+    uint16_t* const end = dst + n;
+
+    for (; dst < end; dst++, cls += step, src += step) {
+        uint32_t c = *cls, d, sv;
+        const uint8_t* b;
+
+        if (c == 0) continue;
+        d = *dst;
+        if (other && c == SW_PAL_OTHER) {
+            sv = *src;
+            *dst = (uint16_t) ((uint32_t) tr[(sv >> 11) << 5 | (d >> 11)] << 11 |
+                               (uint32_t) tg[((sv >> 5) & 63) << 6 |
+                                             ((d >> 5) & 63)] << 5 |
+                               tb[(sv & 31) << 5 | (d & 31)]);
+            continue;
+        }
+        b = blk + (c << 7);
+        *dst = (uint16_t) ((uint32_t) b[d >> 11] << 11 |
+                           (uint32_t) b[32 + ((d >> 5) & 63)] << 5 |
+                           b[96 + (d & 31)]);
+    }
+}
+
+static __attribute__((noinline)) void swPalTintRow(
+    uint16_t* dst, int32_t n, const uint8_t* cls, int32_t step,
+    const uint8_t* blk) {
+    swPalTintRowImpl(dst, n, cls, NULL, step, blk, NULL, NULL, NULL, false);
+}
+
+static __attribute__((noinline)) void swPalTintRowOther(
+    uint16_t* dst, int32_t n, const uint8_t* cls, const uint16_t* src,
+    int32_t step, const uint8_t* blk, const uint8_t* tr, const uint8_t* tg,
+    const uint8_t* tb) {
+    swPalTintRowImpl(dst, n, cls, src, step, blk, tr, tg, tb, true);
+}
+
 /* One row of a masked texture, tinted and see-through, step texels a
  * pixel from texel idx: each shown texel's channels and the target's index
  * a table per channel. Its own function, so it stays in registers. */
@@ -3733,6 +3871,11 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                 k.a = a;
                 k.valid = true;
             }
+            /* blk[c] is palette colour c's block for swPalTintRow, made as
+             * the palette meets each colour. */
+            static uint8_t blk[SW_PAL_MAX + 1][128];
+            int32_t nb = 0;
+            const bool pal = ix1 - ix0 >= 64 && swPalTake(tex);
             for (int32_t y = iy0; y < iy1; y++, v += vStep) {
                 int32_t ty = v >> 16;
                 if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -3744,6 +3887,28 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                 /* A whole number of texels a pixel, as the wings' two: the
                  * texel and its mask bit step by it, no fraction to carry. */
                 if ((uStep & 0xFFFF) == 0 && (u & 0xFFFF) == 0) {
+                    const uint8_t* cls = pal ? swPalRow(tex, ty) : NULL;
+
+                    if (cls) {
+                        for (; nb < s_pal.n; nb++) {
+                            uint32_t sv = s_pal.pal[nb];
+                            uint8_t* b = blk[nb + 1];
+
+                            memcpy(b, k.r + ((sv >> 11) << 5), 32);
+                            memcpy(b + 32, k.g + (((sv >> 5) & 63) << 6), 64);
+                            memcpy(b + 96, k.b + ((sv & 31) << 5), 32);
+                        }
+                        if (s_pal.other)
+                            swPalTintRowOther(dst, (int32_t) (end - dst),
+                                              cls + (u >> 16),
+                                              srcRgb + srcBase + (u >> 16),
+                                              uStep >> 16, blk[0], k.r, k.g,
+                                              k.b);
+                        else
+                            swPalTintRow(dst, (int32_t) (end - dst),
+                                         cls + (u >> 16), uStep >> 16, blk[0]);
+                        continue;
+                    }
                     swMaskTintRow(dst, (int32_t) (end - dst), srcRgb,
                                   srcMask, srcBase + (u >> 16), uStep >> 16,
                                   k.r, k.g, k.b);
@@ -9232,6 +9397,7 @@ static void swDestroy(Renderer* renderer) {
     swTileCacheReset(&r->tileCache);
     swWideReset(true);
     swCoverMemoReset(true);
+    swPalReset(true);
     free(r->fanCache);
     free(r->host.rgb);
     free(r->host.alpha);
@@ -9249,6 +9415,7 @@ Renderer* SWRenderer_create(void) {
 
     swWideReset(false);
     swCoverMemoReset(false);
+    swPalReset(false);
 
     r->base.vtable = &swVtable;
     swVtable.init = swInit;
@@ -9507,7 +9674,7 @@ bool SWRenderer_drawSpritePartRows(Renderer* renderer, int32_t spriteIndex,
                                    int32_t height, float x, float y, int32_t n,
                                    int32_t count, float step) {
     SWRenderer* r = swRenderer(renderer);
-    int32_t dy, ref = -1;
+    int32_t dy = 0, ref = -1;
     bool copy;
     float yy = y;
 
