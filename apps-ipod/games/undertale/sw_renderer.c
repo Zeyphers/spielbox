@@ -4478,7 +4478,7 @@ static const SWAxisStep* swAxisStepLookup(SWAxisStep* cache, int32_t d,
 {
     uint32_t h = (uint32_t) dScreen ^ (uint32_t) (dScreen >> 32) ^
                  (uint32_t) d;
-    SWAxisStep* e = &cache[(h ^ (h >> 8) ^ (h >> 16)) & 7u];
+    SWAxisStep* e = &cache[(h ^ (h >> 8) ^ (h >> 16)) & 127u];
     float stepF;
 
     if (e->d == d && e->dScreen == dScreen) return e;
@@ -4509,8 +4509,10 @@ static int swDrawTextureQuadAxisFixed(SWRenderer* r, const SWTexture* tex,
                                       uint8_t alpha)
 {
     /* An axis's step depends only on its two extents, and the bullets of a
-     * storm cycle through a few of them as their positions round. */
-    static SWAxisStep uSteps[8], vSteps[8];
+     * storm cycle through a few of them as their positions round. Asgore's
+     * ninety embers each keep a size of their own, so the cache holds that
+     * many. */
+    static SWAxisStep uSteps[128], vSteps[128];
     const SWAxisStep* us;
     const SWAxisStep* vs;
     const float* m = r->drawTransform.m;
@@ -6468,8 +6470,21 @@ static bool swIsBubble(SWRenderer* r, DataWin* dw, int32_t tpagIndex) {
 
 static bool swHalfScale(const SWRenderer* r) {
     const Matrix4f* m = &r->drawTransform;
-    return swAbsf(m->m[0] - 0.5f) < 1e-4f && swAbsf(m->m[5] - 0.5f) < 1e-4f &&
-           swAbsf(m->m[1]) < 1e-4f && swAbsf(m->m[4]) < 1e-4f;
+    /* Asked for every sprite, of a transform that changes once a view:
+     * the answer is kept by the four values' bits. */
+    static uint32_t key[4];
+    static bool known, half;
+    uint32_t k[4] = { swFloatBits(m->m[0]), swFloatBits(m->m[5]),
+                      swFloatBits(m->m[1]), swFloatBits(m->m[4]) };
+
+    if (!known || memcmp(k, key, sizeof k) != 0) {
+        memcpy(key, k, sizeof k);
+        known = true;
+        half = swAbsf(m->m[0] - 0.5f) < 1e-4f &&
+               swAbsf(m->m[5] - 0.5f) < 1e-4f &&
+               swAbsf(m->m[1]) < 1e-4f && swAbsf(m->m[4]) < 1e-4f;
+    }
+    return half;
 }
 
 /* A float's bits as an int in the same order, for comparing without
