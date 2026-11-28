@@ -2585,6 +2585,35 @@ static void __attribute__((noinline)) swCoverRecord(
 static void __attribute__((noinline)) swCoverReplayRow(
         uint16_t* dst, const uint16_t* src, const uint8_t* cov, int32_t n,
         uint32_t drawA) {
+    /* At full alpha a run of whole coverage is a copy. */
+    if (drawA == 255) {
+        const uint8_t* const end = cov + n;
+
+        while (cov < end) {
+            uint32_t a = *cov;
+
+            if (a == 255) {
+                const uint8_t* run = cov;
+                int32_t len;
+
+                do cov++; while (cov < end && *cov == 255);
+                len = (int32_t) (cov - run);
+                if (len >= 8) {
+                    memcpy(dst, src, (size_t) len * sizeof(uint16_t));
+                    dst += len;
+                    src += len;
+                } else {
+                    for (; len > 0; len--) *dst++ = *src++;
+                }
+                continue;
+            }
+            if (a != 0) *dst = swBlendFast(*src, *dst, a);
+            cov++;
+            src++;
+            dst++;
+        }
+        return;
+    }
     for (const uint8_t* end = cov + n; cov < end; cov++, src++, dst++) {
         uint32_t a = *cov;
 
@@ -3158,7 +3187,7 @@ static __attribute__((noinline)) void swCopyAlphaRow(
  * 1:1 copy of it is then a memcpy a run. A rect's runs are found the second
  * time it is drawn, for up to SW_RUN_MEMO rects, and given back first when
  * the heap runs short. */
-#define SW_RUN_MEMO 16
+#define SW_RUN_MEMO 64
 typedef struct {
     const SWTexture* tex;
     uint32_t gen;
@@ -3189,16 +3218,21 @@ static bool swRunMemoRelease(void) {
 static const uint32_t* swRunMemoGet(const SWTexture* tex, int32_t x0,
                                     int32_t y0, int32_t x1, int32_t y1) {
     static uint32_t next;
+    uint32_t hash = (uint32_t) (uintptr_t) tex * 31u ^ (uint32_t) x0 * 7u ^
+                    (uint32_t) y0 * 13u ^ (uint32_t) x1 * 17u ^
+                    (uint32_t) y1 * 19u;
+    /* Four slots a rect may use, so a frame's rects rarely push out one
+     * another; a new rect takes them in turn. */
+    SWRunMemo* set = &s_runMemo[((hash ^ hash >> 7 ^ hash >> 14) &
+                                 (SW_RUN_MEMO / 4 - 1)) * 4];
     SWRunMemo* m = NULL;
     const int32_t texW = tex->w;
     const uint8_t* mask = tex->mask;
     uint32_t n = 0;
     uint16_t* runs;
 
-    /* A battle draws about ten such rects a frame, so all slots are
-     * searched; a new rect takes the slots in turn. */
-    for (int32_t i = 0; i < SW_RUN_MEMO; i++) {
-        SWRunMemo* e = &s_runMemo[i];
+    for (int32_t i = 0; i < 4; i++) {
+        SWRunMemo* e = &set[i];
 
         if (e->tex == tex && e->gen == tex->gen && e->x0 == x0 &&
             e->y0 == y0 && e->x1 == x1 && e->y1 == y1) {
@@ -3207,7 +3241,7 @@ static const uint32_t* swRunMemoGet(const SWTexture* tex, int32_t x0,
         }
     }
     if (m == NULL) {
-        m = &s_runMemo[next++ % SW_RUN_MEMO];
+        m = &set[next++ & 3];
         free(m->rows);
         m->rows = NULL;
         m->tex = tex;
