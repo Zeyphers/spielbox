@@ -2926,6 +2926,8 @@ static void removeDestroyedFromLayers(Runner* runner) {
     }
 }
 
+#define UT_CLEANUP_MARKS 4096
+
 void Runner_cleanupDestroyedInstances(Runner* runner) {
     int32_t count = (int32_t) arrlen(runner->instances);
     bool anyDestroyed = false;
@@ -2938,11 +2940,46 @@ void Runner_cleanupDestroyedInstances(Runner* runner) {
     if (!anyDestroyed) return;
 
     // A dust cloud can destroy hundreds of instances in one frame; each list
-    // is swept once instead of searched once per instance.
-    uint32_t objectCount = runner->dataWin->objt.count;
-    repeat(objectCount, i) {
-        removeDestroyedFromList(&runner->instancesByObject[i]);
-        removeDestroyedFromList(&runner->instancesByExactObject[i]);
+    // is swept once instead of searched once per instance. Only the lists of
+    // a destroyed instance's object and its ancestors can hold it, so those
+    // are the ones swept; a game with more objects than the marks hold
+    // sweeps them all.
+    DataWin* dataWin = runner->dataWin;
+    uint32_t objectCount = dataWin->objt.count;
+    static uint8_t marks[UT_CLEANUP_MARKS];
+    static uint16_t marked[UT_CLEANUP_MARKS];
+    int32_t markedCount = 0;
+
+    if (objectCount > UT_CLEANUP_MARKS) {
+        repeat(objectCount, i) {
+            removeDestroyedFromList(&runner->instancesByObject[i]);
+            removeDestroyedFromList(&runner->instancesByExactObject[i]);
+        }
+    } else {
+        repeat(count, i) {
+            Instance* inst = runner->instances[i];
+            int32_t obj = inst->objectIndex;
+            int32_t depth = 0;
+
+            if (!inst->destroyed) continue;
+            if (obj >= 0 && objectCount > (uint32_t) obj) {
+                if (marks[obj] == 0) marked[markedCount++] = (uint16_t) obj;
+                marks[obj] |= 2;
+            }
+            while (obj >= 0 && objectCount > (uint32_t) obj && 32 > depth) {
+                if (marks[obj] == 0) marked[markedCount++] = (uint16_t) obj;
+                marks[obj] |= 1;
+                obj = dataWin->objt.objects[obj].parentId;
+                depth++;
+            }
+        }
+        repeat(markedCount, k) {
+            int32_t obj = marked[k];
+
+            if (marks[obj] & 1) removeDestroyedFromList(&runner->instancesByObject[obj]);
+            if (marks[obj] & 2) removeDestroyedFromList(&runner->instancesByExactObject[obj]);
+            marks[obj] = 0;
+        }
     }
     removeDestroyedFromLayers(runner);
     SpatialGrid_removeDestroyedInstances(runner->spatialGrid);
