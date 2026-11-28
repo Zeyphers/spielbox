@@ -320,6 +320,9 @@ typedef struct SWRenderer {
     bool tileCacheBuildTried;
     bool tileCacheBusy;
     bool tileCacheOverride;
+    /* The draw in progress may join the pending wing layers (s_wing), so
+     * swFlushFill leaves them pending. */
+    bool wingHold;
     /* Battle speech bubbles: which texture items are bubble sprites, and the
      * bubbles drawn this frame. */
     uint8_t* bubbleTpags;
@@ -901,12 +904,15 @@ static void swFlushFillHoles(SWRenderer* r) {
     }
 }
 
+static void swWingFlush(SWRenderer* r);
+
 static void swFlushFill(SWRenderer* r) {
     SWTarget* t = r->fillTarget;
     const SWPendingFill* f = r->fills;
     int32_t n = r->fillCount, y0, y1;
     bool sameColumns = true;
 
+    if (!r->wingHold) swWingFlush(r);
     if (!r->fillPending) return;
     if (r->fillHoled) {
         swFlushFillHoles(r);
@@ -1224,6 +1230,9 @@ static SWTexture* swPageSlot(SWRenderer* r, uint32_t pageId) {
 static bool swEvictOldestExcept(SWRenderer* r, uint32_t keepId,
                                 const SWTexture* keepCrop, const char* why) {
     uint32_t oldestPage = 0;
+
+    /* Pending wing layers still read their texture. */
+    swWingFlush(r);
     uint32_t oldestUse = UINT32_MAX;
     SWTexture* oldest = nullptr;
 
@@ -4191,6 +4200,124 @@ static void swTintTablesBuild(SWTintTables* k) {
     k->built = true;
 }
 
+/* Palette colour c's block for swPalTintRow is s_blk[c]: the rows of the
+ * tint tables its channels pick, made as the palette meets each colour and
+ * kept while the tint, alpha and palette are. */
+static uint8_t s_blk[SW_PAL_MAX + 1][128];
+static int32_t s_blkN;
+static uint32_t s_blkGen, s_blkEpoch;
+
+static void swPalBlocks(const SWTintTables* k) {
+    const uint32_t a = k->a, ia = 255u - a;
+
+    if (s_blkGen != k->gen || s_blkEpoch != s_palEpoch) {
+        s_blkGen = k->gen;
+        s_blkEpoch = s_palEpoch;
+        s_blkN = 0;
+    }
+    for (; s_blkN < s_pal.n; s_blkN++) {
+        uint32_t sv = s_pal.pal[s_blkN];
+        uint8_t* b = s_blk[s_blkN + 1];
+        uint32_t sr = k->tr[sv >> 11] * a;
+        uint32_t sg = k->tg[(sv >> 5) & 63] * a;
+        uint32_t sb = k->tb[sv & 31] * a;
+
+        for (uint32_t dv = 0; dv < 32; dv++) {
+            b[dv] = (uint8_t) swDiv255(sr + dv * ia);
+            b[96 + dv] = (uint8_t) swDiv255(sb + dv * ia);
+        }
+        for (uint32_t dv = 0; dv < 64; dv++)
+            b[32 + dv] = (uint8_t) swDiv255(sg + dv * ia);
+    }
+}
+
+/* What a sprite draw was asked for, and the state it was asked under. */
+typedef struct {
+    const SWTexture* tex;
+    uint32_t gen;
+    int32_t du;
+    uint32_t v0, v1, x[8], c[4];
+    uint32_t alpha, multi, flags;
+    int32_t clip[4], target;
+    Matrix4f m;
+} SWQuadSig;
+static SWQuadSig s_quadSig;
+
+/* Asriel's wings: three images of one tint and alpha drawn over the same
+ * rect each side. A whole-wing draw is held here and the next ones over
+ * the same pixels join it, so each pixel is read and written once for all
+ * of them; anything else that uses the pixels draws them first
+ * (swFlushFill, swEvictOldestExcept). */
+#define SW_WING_LAYERS 3
+static struct {
+    bool pending;
+    SWQuadSig sig;
+    SWTarget* t;
+    const SWTexture* tex;
+    uint32_t gen, tintGen;
+    int32_t ix0, ix1, iy0, iy1, v, vStep, uStep;
+    int32_t n;
+    int32_t u[SW_WING_LAYERS];
+} s_wing;
+
+/* The wing layers over one row, one after another: the row stays in the
+ * data cache for all of them, where whole layers one after another would
+ * each read the rect from memory again. */
+static void swPalTintLayers(uint16_t* dst, int32_t n, const uint8_t* cls,
+                            const int32_t* u, int32_t layers, int32_t step,
+                            const uint8_t* blk) {
+    for (int32_t i = 0; i < layers; i++)
+        swPalTintRow(dst, n, cls + (u[i] >> 16), step, blk);
+}
+
+/* Draws the pending wing layers, a row at a time: each row as the draws
+ * would have drawn it, one after another. */
+static void swWingFlush(SWRenderer* r) {
+    SWTintTables* const kp = &s_tintTables;
+    const SWTexture* tex = s_wing.tex;
+    SWTarget* t = s_wing.t;
+    int32_t v = s_wing.v, n = s_wing.ix1 - s_wing.ix0;
+    int32_t st = s_wing.uStep >> 16;
+    bool pal;
+
+    if (!s_wing.pending) return;
+    s_wing.pending = false;
+    /* An eviction while the rows are built must not take this texture. */
+    ((SWTexture*) tex)->lastUse = ++r->useCounter;
+    pal = s_pal.rows != NULL && s_pal.tex == tex && s_pal.gen == tex->gen;
+    for (int32_t y = s_wing.iy0; y < s_wing.iy1; y++, v += s_wing.vStep) {
+        int32_t ty = v >> 16;
+        if (ty < 0) ty = 0; else if (ty >= tex->h) ty = tex->h - 1;
+        int32_t srcBase = ty * tex->w;
+        uint16_t* dst = t->rgb + y * t->w + s_wing.ix0;
+        const uint8_t* cls = pal ? swPalRow(tex, ty) : NULL;
+
+        if (cls) {
+            swPalBlocks(kp);
+            if (s_pal.other) {
+                swTintTablesBuild(kp);
+                for (int32_t i = 0; i < s_wing.n; i++)
+                    swPalTintRowOther(dst, n, cls + (s_wing.u[i] >> 16),
+                                      tex->rgb + srcBase +
+                                          (s_wing.u[i] >> 16),
+                                      st, s_blk[0], kp->r, kp->g, kp->b);
+            } else if (s_wing.n > 1) {
+                swPalTintLayers(dst, n, cls, s_wing.u, s_wing.n, st,
+                                s_blk[0]);
+            } else {
+                swPalTintRow(dst, n, cls + (s_wing.u[0] >> 16), st,
+                             s_blk[0]);
+            }
+            continue;
+        }
+        swTintTablesBuild(kp);
+        for (int32_t i = 0; i < s_wing.n; i++)
+            swMaskTintRow(dst, n, tex->rgb, tex->mask,
+                          srcBase + (s_wing.u[i] >> 16), st, kp->r, kp->g,
+                          kp->b);
+    }
+}
+
 /* One row of a tinted opaque masked draw. Out of line, so the loop keeps
  * its state in registers: most of a sprite's rect is clear texels. Sprites
  * are drawn in flat colours, so a texel repeating the one before reuses its
@@ -4230,6 +4357,20 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
     int32_t texH = tex->h;
     int32_t dstW = t->w;
     int32_t uLast = uStart + (ix1 - ix0 - 1) * uStep;
+
+    /* A draw that cannot reach the wing route below draws after the
+     * pending layers, so they go first. */
+    if (r->wingHold &&
+        !(cs->alpha != 255 && cs->alpha != 0 && !cs->white && !t->alpha &&
+          r->blendEnabled && r->blendMode == bm_normal && !r->fogEnabled &&
+          !r->alphaTestEnabled && r->colorWriteR && r->colorWriteG &&
+          r->colorWriteB && r->colorWriteA &&
+          (uStart >> 16) >= 0 && (uStart >> 16) < texW &&
+          (uLast >> 16) >= 0 && (uLast >> 16) < texW &&
+          tex->alpha == NULL && tex->mask != NULL)) {
+        r->wingHold = false;
+        swWingFlush(r);
+    }
 
     /* A tinted opaque draw with the normal blend and every sample inside a
      * row, as coloured text is: an opaque texel blends to its tinted colour
@@ -4340,9 +4481,11 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
          * blends at the one alpha, and the texture kind is not asked per
          * pixel. */
         if (srcA == NULL && srcMask != NULL) {
-            const uint32_t a = swDiv255(255u * drawA), ia = 255u - a;
+            const uint32_t a = swDiv255(255u * drawA);
             SWTintTables* const kp = &s_tintTables;
 
+            /* The tables below are the pending layers' until they draw. */
+            if (!r->wingHold) swWingFlush(r);
             if (a == 0) return;
             if (!kp->valid || kp->a != a || memcmp(kp->tr, tr, 32) != 0 ||
                 memcmp(kp->tg, tg, 64) != 0 || memcmp(kp->tb, tb, 32) != 0) {
@@ -4354,19 +4497,44 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                 kp->built = false;
                 kp->gen++;
             }
-            /* blk[c] is palette colour c's block for swPalTintRow, made as
-             * the palette meets each colour: the rows of the tables its
-             * channels pick, kept while the tint, alpha and palette are. */
-            static uint8_t blk[SW_PAL_MAX + 1][128];
-            static int32_t nb;
-            static uint32_t blkGen, blkEpoch;
             const bool pal = ix1 - ix0 >= 64 && swPalTake(tex);
 
-            if (blkGen != kp->gen || blkEpoch != s_palEpoch) {
-                blkGen = kp->gen;
-                blkEpoch = s_palEpoch;
-                nb = 0;
+            /* Whole wings go to the pending layers (s_wing), the next
+             * ones drawn over the same pixels joining them. */
+            if (pal && !s_pal.other && (uStep & 0xFFFF) == 0 &&
+                (uStart & 0xFFFF) == 0) {
+                if (r->wingHold && s_wing.pending && s_wing.t == t &&
+                    s_wing.tex == tex && s_wing.gen == tex->gen &&
+                    s_wing.ix0 == ix0 && s_wing.ix1 == ix1 &&
+                    s_wing.iy0 == iy0 && s_wing.iy1 == iy1 &&
+                    s_wing.v == v && s_wing.vStep == vStep &&
+                    s_wing.uStep == uStep && s_wing.tintGen == kp->gen &&
+                    s_wing.n < SW_WING_LAYERS) {
+                    s_wing.u[s_wing.n++] = uStart;
+                    r->wingHold = false;
+                    return;
+                }
+                r->wingHold = false;
+                swWingFlush(r);
+                s_wing.sig = s_quadSig;
+                s_wing.pending = true;
+                s_wing.t = t;
+                s_wing.tex = tex;
+                s_wing.gen = tex->gen;
+                s_wing.ix0 = ix0;
+                s_wing.ix1 = ix1;
+                s_wing.iy0 = iy0;
+                s_wing.iy1 = iy1;
+                s_wing.v = v;
+                s_wing.vStep = vStep;
+                s_wing.uStep = uStep;
+                s_wing.tintGen = kp->gen;
+                s_wing.n = 1;
+                s_wing.u[0] = uStart;
+                return;
             }
+            r->wingHold = false;
+            swWingFlush(r);
             for (int32_t y = iy0; y < iy1; y++, v += vStep) {
                 int32_t ty = v >> 16;
                 if (ty < 0) ty = 0; else if (ty >= texH) ty = texH - 1;
@@ -4381,30 +4549,18 @@ static void swDrawTextureQuadAxisColorLoop(SWRenderer* r, SWTarget* t,
                     const uint8_t* cls = pal ? swPalRow(tex, ty) : NULL;
 
                     if (cls) {
-                        for (; nb < s_pal.n; nb++) {
-                            uint32_t sv = s_pal.pal[nb];
-                            uint8_t* b = blk[nb + 1];
-                            uint32_t sr = tr[sv >> 11] * a;
-                            uint32_t sg = tg[(sv >> 5) & 63] * a;
-                            uint32_t sb = tb[sv & 31] * a;
-
-                            for (uint32_t dv = 0; dv < 32; dv++) {
-                                b[dv] = (uint8_t) swDiv255(sr + dv * ia);
-                                b[96 + dv] = (uint8_t) swDiv255(sb + dv * ia);
-                            }
-                            for (uint32_t dv = 0; dv < 64; dv++)
-                                b[32 + dv] = (uint8_t) swDiv255(sg + dv * ia);
-                        }
+                        swPalBlocks(kp);
                         if (s_pal.other) {
                             swTintTablesBuild(kp);
                             swPalTintRowOther(dst, (int32_t) (end - dst),
                                               cls + (u >> 16),
                                               srcRgb + srcBase + (u >> 16),
-                                              uStep >> 16, blk[0], kp->r,
+                                              uStep >> 16, s_blk[0], kp->r,
                                               kp->g, kp->b);
                         } else
                             swPalTintRow(dst, (int32_t) (end - dst),
-                                         cls + (u >> 16), uStep >> 16, blk[0]);
+                                         cls + (u >> 16), uStep >> 16,
+                                         s_blk[0]);
                         continue;
                     }
                     swTintTablesBuild(kp);
@@ -5259,7 +5415,7 @@ static bool swDrawTextureQuadAxisFast(SWRenderer* r, const SWTexture* tex,
                                          ix0, iy0, ix1, iy1, color, alpha);
 }
 
-static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
+static void swDrawTextureQuadBody(SWRenderer* r, const SWTexture* tex,
                               float u0, float v0, float u1, float v1,
                               float x0, float y0, float x1, float y1,
                               float x2, float y2, float x3, float y3,
@@ -5327,6 +5483,70 @@ static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
                                 c1, c2, c3, c4, alpha, multiColor);
     }
     s_srcRect.valid = false;
+}
+
+/* swDrawTextureQuadBody, with the call's signature kept for the wing
+ * layers: a draw asked for exactly as the pending wing was, its source x
+ * aside, may join it. */
+static void swDrawTextureQuad(SWRenderer* r, const SWTexture* tex,
+                              float u0, float v0, float u1, float v1,
+                              float x0, float y0, float x1, float y1,
+                              float x2, float y2, float x3, float y3,
+                              uint32_t c1, uint32_t c2, uint32_t c3, uint32_t c4,
+                              uint8_t alpha, bool multiColor) {
+    SWQuadSig* g = &s_quadSig;
+    int32_t iu0, iu1;
+
+    /* Only a tinted see-through draw can be a wing layer. */
+    g->tex = NULL;
+    if (tex && alpha != 255 && alpha != 0 && !multiColor &&
+        (c1 & 0xFFFFFFu) != 0xFFFFFFu && swFloatIsInt(u0, &iu0) &&
+        swFloatIsInt(u1, &iu1)) {
+        memset(g, 0, sizeof *g);
+        g->tex = tex;
+        g->gen = tex->gen;
+        g->du = iu1 - iu0;
+        g->v0 = swFloatBits(v0);
+        g->v1 = swFloatBits(v1);
+        g->x[0] = swFloatBits(x0);
+        g->x[1] = swFloatBits(y0);
+        g->x[2] = swFloatBits(x1);
+        g->x[3] = swFloatBits(y1);
+        g->x[4] = swFloatBits(x2);
+        g->x[5] = swFloatBits(y2);
+        g->x[6] = swFloatBits(x3);
+        g->x[7] = swFloatBits(y3);
+        g->c[0] = c1;
+        g->c[1] = c2;
+        g->c[2] = c3;
+        g->c[3] = c4;
+        g->alpha = alpha;
+        g->multi = multiColor;
+        g->flags = (uint32_t) r->blendEnabled | (uint32_t) r->fogEnabled << 1 |
+                   (uint32_t) r->alphaTestEnabled << 2 |
+                   (uint32_t) r->colorWriteR << 3 |
+                   (uint32_t) r->colorWriteG << 4 |
+                   (uint32_t) r->colorWriteB << 5 |
+                   (uint32_t) r->colorWriteA << 6 |
+                   (uint32_t) r->tileCacheOverride << 7 |
+                   (uint32_t) s_drawingText << 8 |
+                   (uint32_t) r->wvpValid << 9 |
+                   (uint32_t) r->blendMode << 16;
+        g->clip[0] = r->clipX0;
+        g->clip[1] = r->clipY0;
+        g->clip[2] = r->clipX1;
+        g->clip[3] = r->clipY1;
+        g->target = r->targetSurface;
+        g->m = r->drawTransform;
+        if (s_wing.pending && s_wing.sig.tex != NULL &&
+            memcmp(g, &s_wing.sig, sizeof *g) == 0)
+            r->wingHold = true;
+    }
+    swDrawTextureQuadBody(r, tex, u0, v0, u1, v1, x0, y0, x1, y1, x2, y2,
+                          x3, y3, c1, c2, c3, c4, alpha, multiColor);
+    r->wingHold = false;
+    /* A wing drawn by any other route has no signature to join. */
+    g->tex = NULL;
 }
 
 static void swDrawTextureTriangle(SWRenderer* r, const SWTexture* tex,
@@ -9930,6 +10150,7 @@ static void swDestroy(Renderer* renderer) {
     }
     swTileCacheReset(&r->tileCache);
     swWideReset(true);
+    s_wing.pending = false;
     swCoverMemoReset(true);
     swPalReset(true);
     swRunMemoReset(true);
@@ -9951,6 +10172,7 @@ Renderer* SWRenderer_create(void) {
     swWideReset(false);
     swCoverMemoReset(false);
     swPalReset(false);
+    s_wing.pending = false;
     swRunMemoReset(false);
 
     r->base.vtable = &swVtable;
