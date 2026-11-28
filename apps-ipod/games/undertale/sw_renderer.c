@@ -1272,6 +1272,7 @@ static void* swCacheMalloc(size_t size)
 
 static bool swCoverMemoRelease(void);
 static bool swPalRelease(void);
+static bool swRunMemoRelease(void);
 
 // The heap calls this when an allocation cannot be met. A tile cache costs a
 // rebuild from the room's tiles; a texture page costs a disk read and a
@@ -1287,6 +1288,10 @@ static bool swReleaseCachePage(void)
     }
     if (swPalRelease()) {
         logInfo("SW: Dropped palette rows under memory pressure\n");
+        return true;
+    }
+    if (swRunMemoRelease()) {
+        logInfo("SW: Dropped mask runs under memory pressure\n");
         return true;
     }
     if (!r->tileCacheBusy && swTileCacheHasBuffers(&r->tileCache)) {
@@ -3149,6 +3154,117 @@ static __attribute__((noinline)) void swCopyAlphaRow(
     }
 }
 
+/* The runs of shown texels in each row of a masked sprite's texel rect: a
+ * 1:1 copy of it is then a memcpy a run. A rect's runs are found the second
+ * time it is drawn, for up to SW_RUN_MEMO rects, and given back first when
+ * the heap runs short. */
+#define SW_RUN_MEMO 16
+typedef struct {
+    const SWTexture* tex;
+    uint32_t gen;
+    int32_t x0, y0, x1, y1;     /* inclusive */
+    bool tried;
+    /* y1 - y0 + 2 run indices, then the runs, start and end x - x0. */
+    uint32_t* rows;
+} SWRunMemo;
+static SWRunMemo s_runMemo[SW_RUN_MEMO];
+
+/* The memo is forgotten, not freed, when the heap it lives in is new. */
+static void swRunMemoReset(bool release) {
+    for (int32_t i = 0; release && i < SW_RUN_MEMO; i++)
+        free(s_runMemo[i].rows);
+    memset(s_runMemo, 0, sizeof s_runMemo);
+}
+
+static bool swRunMemoRelease(void) {
+    for (int32_t i = 0; i < SW_RUN_MEMO; i++) {
+        if (s_runMemo[i].rows) {
+            swRunMemoReset(true);
+            return true;
+        }
+    }
+    return false;
+}
+
+static const uint32_t* swRunMemoGet(const SWTexture* tex, int32_t x0,
+                                    int32_t y0, int32_t x1, int32_t y1) {
+    static uint32_t next;
+    SWRunMemo* m = NULL;
+    const int32_t texW = tex->w;
+    const uint8_t* mask = tex->mask;
+    uint32_t n = 0;
+    uint16_t* runs;
+
+    /* A battle draws about ten such rects a frame, so all slots are
+     * searched; a new rect takes the slots in turn. */
+    for (int32_t i = 0; i < SW_RUN_MEMO; i++) {
+        SWRunMemo* e = &s_runMemo[i];
+
+        if (e->tex == tex && e->gen == tex->gen && e->x0 == x0 &&
+            e->y0 == y0 && e->x1 == x1 && e->y1 == y1) {
+            m = e;
+            break;
+        }
+    }
+    if (m == NULL) {
+        m = &s_runMemo[next++ % SW_RUN_MEMO];
+        free(m->rows);
+        m->rows = NULL;
+        m->tex = tex;
+        m->gen = tex->gen;
+        m->x0 = x0;
+        m->y0 = y0;
+        m->x1 = x1;
+        m->y1 = y1;
+        m->tried = false;
+        return NULL;
+    }
+    if (m->rows || m->tried) return m->rows;
+    m->tried = true;
+    for (int32_t y = y0; y <= y1; y++) {
+        bool in = false;
+
+        for (int32_t x = x0; x <= x1; x++) {
+            int32_t idx = y * texW + x;
+            bool on = (mask[idx >> 3] >> (idx & 7)) & 1;
+
+            if (on && !in) n++;
+            in = on;
+        }
+    }
+    m->rows = (uint32_t*) swCacheMalloc((size_t) (y1 - y0 + 2) *
+                                        sizeof(uint32_t) +
+                                        (size_t) n * 2 * sizeof(uint16_t));
+    if (!m->rows) {
+        ut_heap_clear_oom();
+        return NULL;
+    }
+    runs = (uint16_t*) (m->rows + (y1 - y0 + 2));
+    n = 0;
+    for (int32_t y = y0; y <= y1; y++) {
+        int32_t x = x0;
+
+        m->rows[y - y0] = n;
+        while (x <= x1) {
+            int32_t idx = y * texW + x;
+
+            if (!((mask[idx >> 3] >> (idx & 7)) & 1)) {
+                x++;
+                continue;
+            }
+            runs[2 * n] = (uint16_t) (x - x0);
+            do {
+                x++;
+                idx++;
+            } while (x <= x1 && ((mask[idx >> 3] >> (idx & 7)) & 1));
+            runs[2 * n + 1] = (uint16_t) (x - x0);
+            n++;
+        }
+    }
+    m->rows[y1 - y0 + 1] = n;
+    return m->rows;
+}
+
 static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                                        int32_t ix0, int32_t ix1, int32_t iy0, int32_t iy1,
                                        int32_t uStart, int32_t uStep, int32_t v, int32_t vStep,
@@ -3540,6 +3656,47 @@ static void swDrawTextureQuadAxisWhite(SWTarget* t, const SWTexture* tex,
                     }
                 }
                 return;
+            }
+
+            /* A sprite drawn whole and again: its rows' runs, remembered. */
+            if (s_srcRect.valid && s_srcRect.x0 >= 0 && s_srcRect.y0 >= 0 &&
+                s_srcRect.x1 < texW && s_srcRect.y1 < texH &&
+                u0 >= s_srcRect.x0 && u0 + w - 1 <= s_srcRect.x1 &&
+                v0 >= s_srcRect.y0 && v0 + (iy1 - iy0) - 1 <= s_srcRect.y1) {
+                const int32_t sx0 = s_srcRect.x0, sy0 = s_srcRect.y0;
+                const uint32_t* rows = swRunMemoGet(tex, sx0, sy0,
+                                                    s_srcRect.x1,
+                                                    s_srcRect.y1);
+
+                if (rows) {
+                    const uint16_t* runs = (const uint16_t*)
+                        (rows + (s_srcRect.y1 - sy0 + 2));
+
+                    for (int32_t y = iy0; y < iy1; y++) {
+                        int32_t ty = v0 + (y - iy0);
+                        const uint16_t* src = srcRgb + (size_t) ty * texW;
+                        uint16_t* dst = dstRgb + (size_t) y * dstW + ix0 - u0;
+                        uint8_t* dstA = dstAlpha
+                            ? dstAlpha + (size_t) y * dstW + ix0 - u0 : NULL;
+
+                        for (uint32_t k = rows[ty - sy0]; k < rows[ty - sy0 + 1];
+                             k++) {
+                            int32_t a = sx0 + runs[2 * k];
+                            int32_t b = sx0 + runs[2 * k + 1];
+
+                            if (a < u0) a = u0;
+                            if (b > u0 + w) b = u0 + w;
+                            if (a >= b) continue;
+                            if (b - a >= 8)
+                                memcpy(dst + a, src + a,
+                                       (size_t) (b - a) * sizeof(uint16_t));
+                            else
+                                for (int32_t j = a; j < b; j++) dst[j] = src[j];
+                            if (dstA) memset(dstA + a, 255, (size_t) (b - a));
+                        }
+                    }
+                    return;
+                }
             }
 
             /* A wider row is read 24 mask bits at a time: an empty window
@@ -9598,6 +9755,7 @@ static void swDestroy(Renderer* renderer) {
     swWideReset(true);
     swCoverMemoReset(true);
     swPalReset(true);
+    swRunMemoReset(true);
     free(r->fanCache);
     free(r->host.rgb);
     free(r->host.alpha);
@@ -9616,6 +9774,7 @@ Renderer* SWRenderer_create(void) {
     swWideReset(false);
     swCoverMemoReset(false);
     swPalReset(false);
+    swRunMemoReset(false);
 
     r->base.vtable = &swVtable;
     swVtable.init = swInit;
