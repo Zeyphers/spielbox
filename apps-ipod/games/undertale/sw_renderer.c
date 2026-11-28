@@ -9507,17 +9507,18 @@ bool SWRenderer_drawSpritePartRows(Renderer* renderer, int32_t spriteIndex,
                                    int32_t height, float x, float y, int32_t n,
                                    int32_t count, float step) {
     SWRenderer* r = swRenderer(renderer);
-    const float* m = r->drawTransform.m;
-    int32_t dy, shift, ref = -1;
+    int32_t dy, ref = -1;
     bool copy;
     float yy = y;
 
     /* A copy is the one before it moved down a whole number of pixels when
      * the transform is a shift by whole pixels and the step and rows are
      * whole: then once one copy lands whole on the target, the rest are its
-     * rows, clipped as a draw would clip them. */
-    copy = m[1] == 0.0f && m[4] == 0.0f && m[5] == 1.0f &&
-           swFloatIsInt(m[13], &shift) && swFloatIsInt(step, &dy) && dy > 0 &&
+     * rows, clipped as a draw would clip them. A moving view leaves float
+     * noise in the shift (-313.00003), which lands every copy the same way,
+     * so the fast path's test for a whole shift is the one used. */
+    copy = r->axisFastValid && !r->axisFastScaled &&
+           swFloatIsInt(step, &dy) && dy > 0 &&
            dy >= height &&
            swSpriteRowsOpaque(renderer, spriteIndex, subimg, top, width,
                               height);
