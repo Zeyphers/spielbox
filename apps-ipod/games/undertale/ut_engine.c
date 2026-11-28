@@ -227,7 +227,8 @@ static const char *ut_button_text(const char *text)
             buf[out++] = *p++;
             continue;
         }
-        for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        /* Every token starts with '['. */
+        for (i = 0; *p == '[' && i < sizeof(map) / sizeof(map[0]); i++)
         {
             size_t from = strlen(map[i].from);
 
