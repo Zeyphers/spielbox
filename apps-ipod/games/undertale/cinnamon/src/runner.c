@@ -192,7 +192,6 @@ int32_t Runner_pushInstancesForTarget(Runner* runner, int32_t target) {
 // ===[ Event Execution ]===
 
 static void setVMInstanceContext(VMContext* vm, Instance* instance) {
-    if (instance != nullptr) Instance_syncSpeed(instance);
     vm->currentInstance = instance;
 }
 

@@ -2892,6 +2892,10 @@ static void unwindVMStack(VMContext* ctx, int32_t newStackTop) {
 }
 
 static RValue executeLoop(VMContext* ctx) {
+    /* Speed and direction are brought up to date here, not on entering an
+     * event: a native fast path reads them only through calls that do. */
+    if (ctx->currentInstance != nullptr)
+        Instance_syncSpeed((Instance*) ctx->currentInstance);
     // codeEnd and bytecodeBase are invariant for the lifetime of this executeLoop call, so let's hoist them to avoid the compiler emitting code to
     // reload the values at the end of every iteration.
     const uint32_t codeEnd = ctx->codeEnd;
@@ -4155,7 +4159,6 @@ bool VM_callNative(VMContext* ctx, VMNativeRun* run, Instance* instance) {
     uint32_t profileStart = 0;
     RValue result = RValue_makeUndefined();
 
-    Instance_syncSpeed(instance);
     ctx->currentInstance = instance;
 
 #ifdef SIMULATOR
