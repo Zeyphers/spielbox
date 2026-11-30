@@ -36,6 +36,7 @@
 #include "metadata/art_cache.h"
 #include "screens/covers/carousel.h"
 #include "screens/covers/album_covers.h"
+#include "skin/skin_engine.h"
 #include "screens/video/video_test.h"
 #include "games/games_menu.h"
 #include "games/game_options.h"
@@ -920,7 +921,10 @@ out:
         core_free(handle);
     }
     if (ret == CAROUSEL_LAUNCH)
+    {
         s_launch = g;
+        skin_inhibit_flush(true);   /* released by launch() */
+    }
     return ret;
 }
 
@@ -933,6 +937,7 @@ static int games_enter(int index)
 static int games_play(int index)
 {
     s_launch = index;
+    skin_inhibit_flush(true);   /* released by launch() */
     return CAROUSEL_LAUNCH;
 }
 
@@ -974,14 +979,23 @@ static int launch_game(int g)
     }
 }
 
+/* The carousel gives the theme back as it closes, and the theme repaints its
+ * menu at once: on the display that is a flash of the menu before the game.
+ * So the flush is held from the moment PLAY is chosen until the theme is off
+ * again, which drops the repaint unshown. */
 static int launch(int g)
 {
     int ret;
 
+    FOR_NB_SCREENS(i)
+        viewportmanager_theme_enable(i, false, NULL);
+    skin_inhibit_flush(false);
     game_options_begin(games[g].id);
     game_quit_arm();
     ret = launch_game(g);
     game_quit_disarm();
+    FOR_NB_SCREENS(i)
+        viewportmanager_theme_undo(i, false);
     return ret;
 }
 
