@@ -270,9 +270,9 @@ static void add_console(int console, int count, const char *prefix)
 
 static void build_games(void)
 {
-    mkdir(PS1_DIR);
+    /* PS1 and PSP games need engine files no release ships, so their
+     * folders are not made for the player: they list only once created. */
     mkdir(N64_DIR);
-    mkdir(PSP_DIR);
     ps1_scan();
     n64_scan();
     psp_scan();
