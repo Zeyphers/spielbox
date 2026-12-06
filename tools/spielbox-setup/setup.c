@@ -586,7 +586,7 @@ int main(int argc, char **argv)
            "  %s/*.ogg     its music (%d files)\n"
            "  %s/cache/    textures, built for the iPod\n"
            "  %s/save/     your saves, created when you first save\n"
-           "\nEject the iPod, then open Games > Native > Undertale.\n",
+           "\nEject the iPod, open Games and choose Undertale.\n",
            dest, data_name, dest, songs, dest, dest);
     finish(0);
     return 0;
