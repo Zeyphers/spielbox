@@ -1,11 +1,8 @@
 /***************************************************************************
  * GNU General Public License (version 2+)
  *
- * Parashoot: the iPod's Parachute, rebuilt for PodBox.
- *
- * Exact 1:1 rebuild of Apple's iPod click-wheel game Parachute from
- * retail 5.5G RetailOS (Chopper): exact sprites, exact palette, and
- * exact timings.
+ * Parashoot: a remake of the iPod's Parachute for Spielbox, with its own
+ * hand-drawn sprites and palette, timed to play like the original.
  *
  * Mechanics & Timings:
  *   - 30 FPS game loop (FRAME_TICKS = HZ / 30).
@@ -208,7 +205,7 @@ static void spawn_heli(int x, int y, int dir)
 
     h->x = x * SUB;
     h->y = y;
-    /* RetailOS calibrated speed from video: ~0.85..0.95 px/frame -> 14..16 subpixels/frame */
+    /* ~0.85..0.95 px/frame, as the original plays -> 14..16 subpixels/frame */
     h->vx = dir * (13 + rnd(3));
     h->drop = 80 + rnd(80);
     h->dir = dir;
@@ -285,7 +282,7 @@ static void kill_heli(struct heli *h)
     kills++;
     score_add(KILL_POINTS);
 
-    /* Authentic debris: 3-4 small distinct chunks carrying helicopter forward momentum */
+    /* Debris: 3-4 small distinct chunks carrying helicopter forward momentum */
     static const struct {
         unsigned char w, h;
         unsigned int color;
@@ -354,13 +351,13 @@ static void fire(void)
             continue;
         b->x = mx * SUB;
         b->y = my * SUB;
-        /* Authentic retail cannonball velocity measured from video: ~2.25 px/frame (36 subpixels/frame) */
+        /* Cannonball velocity: ~2.25 px/frame (36 subpixels/frame), as the original */
         b->vx = aim_dx[i] * 36 / BARREL_LEN;
         b->vy = -aim_dy[i] * 36 / BARREL_LEN;
         b->alive = true;
         score_add(-SHOT_COST);
         muzzle_timer = 3;
-        fire_cooldown = 7;  /* Authentic firing cadence: cap rapid spamming */
+        fire_cooldown = 7;  /* Firing cadence: cap rapid spamming */
         return;
     }
 }
@@ -758,7 +755,7 @@ static void draw_sky(void)
     }
     fill(0, 23, LCD_WIDTH, 1, C_BAR_LINE);
 
-    /* Authentic smooth sky: solid clear blue at top (y=24..134), smooth gradient to horizon */
+    /* Smooth sky: solid clear blue at top (y=24..134), smooth gradient to horizon */
     fill(0, 24, LCD_WIDTH, 110, sky_scanlines[0]);
     for (int y = 134; y < LCD_HEIGHT; y++)
     {
@@ -832,7 +829,7 @@ static void draw_turret(void)
     lcd_set_foreground(LCD_RGBPACK(0x5a, 0x65, 0x73));
     lcd_drawline(mx - 2 * sx, my - 2 * sy, mx + 2 * sx, my + 2 * sy);
 
-    /* Authentic 1:1 Turret Base from RetailOS 5.5G (x=133..187, y=210..239) */
+    /* Turret base (x=133..187, y=210..239) */
     draw_sprite(TURRET_X - (TURRET_BASE_W / 2), 210,
                 TURRET_BASE_W, TURRET_BASE_H, turret_base_bmp, false);
 
@@ -1178,13 +1175,13 @@ int parashoot_screen(void)
     return usb_out ? GO_TO_ROOT : GO_TO_PREVIOUS;
 }
 
-/* The carousel cover: authentic RetailOS sky, turret, and paratroopers */
+/* The carousel cover: sky, turret, and paratroopers */
 bool parashoot_cover_draw(int x, int y, int size)
 {
     int cx = x + size / 2;
     int base_y = y + size;
 
-    /* Authentic sky gradient mapped to cover size */
+    /* Sky gradient mapped to cover size */
     for (int b = 0; b < size; b++)
     {
         int sky_idx = b * (SKY_LINES - 1) / size;
