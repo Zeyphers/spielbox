@@ -1427,7 +1427,7 @@ static bool snow_native(VMContext *ctx, RValue *result)
     RValue box[4];
     GMLReal x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     int32_t kx, ky, kx0 = 0, ky0 = 0, kx1 = 0, ky1 = 0;
-    bool near, push = false, draw;
+    bool is_near, push = false, draw;
     int32_t xx, yy, i;
 
     *result = RValue_makeUndefined();
@@ -1472,14 +1472,14 @@ static bool snow_native(VMContext *ctx, RValue *result)
         }
     }
     snow_player_boxes(ctx);
-    near = snow_player_near(x0, y0, x1, y1);
+    is_near = snow_player_near(x0, y0, x1, y1);
 
     /* A dot can be pushed only if one is moving already or the player can
      * touch one. Then the player's moving and box must be numbers, and the
      * first push in this room, which sets global.flag[64], is the
      * interpreter's. */
     player = VM_findInstanceByTarget(ctx, UT_SNOW_PLAYER);
-    if (push || near)
+    if (push || is_near)
     {
         RValue moving, flag;
 
@@ -1540,7 +1540,7 @@ static bool snow_native(VMContext *ctx, RValue *result)
             }
             x = GMLArray_get(snowx.array, i);
             y = GMLArray_get(snowy.array, i);
-            if (near && snow_player_near(RValue_toReal(x), RValue_toReal(y),
+            if (is_near && snow_player_near(RValue_toReal(x), RValue_toReal(y),
                                          RValue_toReal(x), RValue_toReal(y)))
             {
                 args[0] = x;

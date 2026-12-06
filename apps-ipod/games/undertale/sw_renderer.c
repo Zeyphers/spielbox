@@ -1890,6 +1890,10 @@ static void swSaveCache(SWRenderer* r, uint32_t pageId, const SWTexture* t) {
     free(buf);
     if (fclose(f) != 0) ok = false;
 
+#ifdef _WIN32
+    /* Windows' rename will not replace a file; the setup tool runs there. */
+    if (ok) remove(path);
+#endif
     if (ok && rename(tmp, path) == 0) {
         logInfo("SW: Cached TXTR page %u (%u KB)\n", (unsigned) pageId,
                 (unsigned) ((SW_TXTR_HEADER_BYTES + rgbBytes + planeBytes) >> 10));

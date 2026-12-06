@@ -259,6 +259,8 @@ static int ut_isdigit(int c)
     return c >= '0' && c <= '9';
 }
 
+/* MinGW defines strtof inline; only the Windows setup tool builds there. */
+#ifndef _WIN32
 float strtof(const char *nptr, char **endptr)
 {
     const char *p = nptr;
@@ -322,6 +324,7 @@ float strtof(const char *nptr, char **endptr)
         *endptr = (char *)(any ? p : nptr);
     return sign * value;
 }
+#endif
 
 double atof(const char *nptr)
 {

@@ -1,0 +1,94 @@
+# Spielbox setup: copies a player's own Undertale onto an iPod running
+# Spielbox and builds the texture cache the iPod cannot build itself. It
+# links the same engine sources as the firmware, so the cache it writes is
+# the one the player reads.
+#
+#   make                                   this machine, out/spielbox-setup
+#   make OUT=out-win CC=x86_64-w64-mingw32-gcc EXE=.exe     Windows
+#   make OUT=out-linux CC=gcc              Linux (or inside a Docker gcc image)
+
+CC   ?= cc
+OUT  ?= out
+EXE  ?=
+
+CIN      := ../../apps-ipod/games/undertale/cinnamon
+UT       := ../../apps-ipod/games/undertale
+TREMOR   := ../../lib/rbcodec/codecs/libtremor
+CODECLIB := ../../lib/rbcodec/codecs/lib
+TLSF     := ../../lib/tlsf/src
+STB      := $(CIN)/vendor/stb
+
+DEFS := -DUSE_FLOAT_REALS -DNO_RVALUE_INT64 -DSTBI_NO_STDIO \
+        -DENABLE_WAD14 -DENABLE_WAD16 -DENABLE_WAD17 -DNO_STRINGS_H \
+        -D_GNU_SOURCE -DSIMULATOR
+
+INC := -Ishim -I$(UT) -I$(UT)/../.. -I$(TLSF) -I$(CIN)/src -I$(CIN)/src/image \
+       -I$(STB)/image -I$(STB)/ds -I$(CIN)/vendor/bzip2 \
+       -I$(CIN)/vendor/base64 -I$(CIN)/vendor/md5 -I$(CIN)/vendor/sha1 \
+       -I$(UT)/tremor_shim -I$(TREMOR) -I$(CODECLIB)
+
+CFLAGS := -std=gnu11 -O2 -Wall -Wno-unused-parameter -MMD -MP \
+          -fno-common -fno-strict-aliasing -fwrapv \
+          -fno-delete-null-pointer-checks \
+          $(DEFS) $(INC) -include $(UT)/ut_cinnamon_compat.h $(EXTRA_CFLAGS)
+CIN_CFLAGS := $(CFLAGS) -w
+TREMOR_CFLAGS := -std=gnu11 -O2 -w -I$(UT)/tremor_shim -I$(TREMOR) \
+                 -I$(CODECLIB) -include stdbool.h $(EXTRA_CFLAGS)
+
+CIN_SRCS := $(filter-out $(CIN)/src/log.c $(CIN)/src/gettime.c \
+              $(CIN)/src/data_win_print.c $(CIN)/src/overlay_file_system.c, \
+              $(wildcard $(CIN)/src/*.c) $(wildcard $(CIN)/src/image/*.c)) \
+            $(wildcard $(CIN)/vendor/bzip2/*.c) \
+            $(CIN)/vendor/base64/base64.c $(CIN)/vendor/md5/md5.c \
+            $(CIN)/vendor/sha1/sha1.c
+UT_SRCS := $(UT)/ut_engine.c $(UT)/ut_fastpath.c $(UT)/ut_compat.c $(UT)/ut_math.c \
+           $(UT)/ut_file_system.c $(UT)/ut_audio.c \
+           $(UT)/ut_audio_mem.c $(UT)/ut_ogg_alloc.c $(UT)/ut_stb_impl.c \
+           $(UT)/ut_harness.c $(UT)/sw_renderer.c
+TREMOR_SHIM := block codebook floor1 sharedbook
+TREMOR_SRCS := $(filter-out $(TREMOR)/oggmalloc.c $(TREMOR)/ctype.c \
+                   $(TREMOR_SHIM:%=$(TREMOR)/%.c), $(wildcard $(TREMOR)/*.c))
+
+OBJS := $(patsubst $(CIN)/%.c,$(OUT)/cin/%.o,$(CIN_SRCS)) \
+        $(patsubst $(UT)/%.c,$(OUT)/ut/%.o,$(UT_SRCS)) \
+        $(patsubst $(TREMOR)/%.c,$(OUT)/tr/%.o,$(TREMOR_SRCS)) \
+        $(TREMOR_SHIM:%=$(OUT)/tr/ut_%.o) \
+        $(OUT)/tr/ut_mdct.o $(OUT)/tr/ut_fft-ffmpeg.o $(OUT)/tr/mdct_lookup.o \
+        $(OUT)/tlsf/tlsf.o $(OUT)/heap_system.o $(OUT)/setup.o
+
+.PHONY: all clean
+all: $(OUT)/spielbox-setup$(EXE)
+
+$(OUT)/spielbox-setup$(EXE): $(OBJS)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) -lm $(EXTRA_LDFLAGS)
+
+$(OUT)/cin/%.o: $(CIN)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CIN_CFLAGS) -c $< -o $@
+$(OUT)/ut/%.o: $(UT)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(OUT)/tr/%.o: $(TREMOR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(TREMOR_CFLAGS) -c $< -o $@
+$(OUT)/tr/ut_%.o: $(UT)/tremor_shim/ut_%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(TREMOR_CFLAGS) -c $< -o $@
+$(OUT)/tr/mdct_lookup.o: $(CODECLIB)/mdct_lookup.c
+	@mkdir -p $(dir $@)
+	$(CC) $(TREMOR_CFLAGS) -include $(UT)/tremor_shim/mdct_pre.h -c $< -o $@
+# tlsf.c writes its corruption report with write(2) outside ROCKBOX.
+$(OUT)/tlsf/%.o: $(TLSF)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -include unistd.h -c $< -o $@
+$(OUT)/heap_system.o: shim/heap_system.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(OUT)/setup.o: setup.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+clean:
+	rm -rf out out-*
+
+-include $(OBJS:.o=.d)
