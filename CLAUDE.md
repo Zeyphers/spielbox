@@ -124,22 +124,6 @@ sentence you were proudest of.
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
 
-## Branches, backup and flashing
-
-`main` is what is on the iPod. Each game or app is built on its own branch in
-its own checkout (`podbox-<name>`, beside this one) and merged into `main`
-when it works. `origin` is the private `Zeyphers/podbox`; `upstream` is the
-PodBox repository this fork came from, read-only.
-
-- **Adding a game or an app**: `docs/podbox/adding-games-and-apps.md`.
-- **Backing up**: `scripts/backup.sh` pushes every branch and saves
-  uncommitted work as `wip/<branch>`. Run it before finishing a session.
-- **Flashing**: `scripts/flash.sh`, from `podbox-main` after
-  `./build-hw.sh ipod6g`, with the iPod mounted.
-
-The workspace's own `CLAUDE.md`, one level up, says where everything else
-lives.
-
 ## Project Overview
 
 PodBox is a fork of Rockbox, the open-source replacement firmware for

@@ -64,9 +64,7 @@ void test_save_screen(const char *filename)
     if (dir && *dir)
         snprintf(fullpath, sizeof(fullpath), "%s/%s", dir, filename);
     else
-        snprintf(fullpath, sizeof(fullpath),
-                 "~/spielbox/podbox-psp/.build/psp/shots/%s",
-                 filename);
+        snprintf(fullpath, sizeof(fullpath), "shots/%s", filename);
     FILE *f = fopen(fullpath, "wb");
     if (!f) return;
     int w = LCD_WIDTH, h = LCD_HEIGHT;
