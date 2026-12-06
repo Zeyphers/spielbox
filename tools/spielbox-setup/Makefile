@@ -6,6 +6,9 @@
 #   make                                   this machine, out/spielbox-setup
 #   make OUT=out-win CC=x86_64-w64-mingw32-gcc EXE=.exe     Windows
 #   make OUT=out-linux CC=gcc              Linux (or inside a Docker gcc image)
+#
+# A static Linux build adds EXTRA_LDFLAGS="-static -Wl,--allow-multiple-definition":
+# the engine's own exit() and abort() have to win over libc.a's.
 
 CC   ?= cc
 OUT  ?= out
