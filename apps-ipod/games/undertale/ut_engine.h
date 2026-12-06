@@ -38,6 +38,9 @@ bool ut_engine_draws_discarded(struct Renderer *renderer);
 int ut_engine_prebuild_cache(const char *dir);
 #endif
 
+/* Set by the player's launcher: show the credits splash before the game. */
+extern int ut_show_splash;
+
 /* Implemented by undertale.c, outside the localised object. */
 void ut_present_frame(const uint16_t *fb, int w, int h);
 uint32_t ut_buttons(void);

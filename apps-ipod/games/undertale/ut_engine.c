@@ -26,6 +26,7 @@
 #include "runner_keyboard.h"
 #include "runner_mouse.h"
 #include "sw_renderer.h"
+#include "text_utils.h"
 #include "utils.h"
 #include "vm.h"
 #pragma GCC diagnostic pop
@@ -918,6 +919,169 @@ static void set_cursor(int32_t cursor)
     (void)cursor;
 }
 
+/* ---- The credits splash: who brought the game to the iPod, drawn with the
+ * game's own fonts and SOUL and voiced with its own sounds, before the
+ * first room. Any button but Hold skips it. */
+
+int ut_show_splash;
+
+#define UT_SPLASH_FRAMES 230
+#define UT_GREY   0xA0A0A0u     /* BGR, as the renderer takes colours */
+#define UT_WHITE  0xFFFFFFu
+#define UT_YELLOW 0x00FFFFu
+#define UT_RED    0x0000FFu
+
+/* The index of the resource called `want` in a DataWin table, or -1. */
+#define UT_NAMED(table, count, want)                                       \
+    ({                                                                     \
+        int32_t found_ = -1;                                               \
+        for (uint32_t i_ = 0; i_ < (count) && found_ < 0; i_++)            \
+            if ((table)[i_].name && strcmp((table)[i_].name, want) == 0)   \
+                found_ = (int32_t)i_;                                      \
+        found_;                                                            \
+    })
+
+/* 0..1, easing out over `frames` frames from `start`. */
+static float ut_splash_in(int f, int start, int frames)
+{
+    float p = (float)(f - start) / (float)frames;
+
+    if (p <= 0.0f)
+        return 0.0f;
+    if (p >= 1.0f)
+        return 1.0f;
+    p = 1.0f - p;
+    return 1.0f - p * p * p;
+}
+
+static void ut_splash_text(Renderer *r, int32_t font, const char *text,
+                           int len, float y, uint32_t colour, float alpha)
+{
+    char buf[32];
+    float w;
+
+    if (font < 0 || alpha <= 0.0f)
+        return;
+    /* Placed by the whole line, so a name being typed grows rightwards. */
+    w = TextUtils_measureLineWidth(&r->dataWin->font.fonts[font], text,
+                                   (int32_t)strlen(text));
+    snprintf(buf, sizeof(buf), "%.*s", len, text);
+    r->drawFont = font;
+    r->drawHalign = 0;
+    r->drawColor = colour;
+    r->drawAlpha = alpha;
+    r->vtable->drawText(r, buf, (float)(int)(160.0f - w / 2.0f), y, 1.0f,
+                        1.0f, 0.0f, -1.0f);
+}
+
+/* A line fading in as it slides up into place. */
+static void ut_splash_push(Renderer *r, int f, int start, int32_t font,
+                           const char *text, float y, uint32_t colour,
+                           float push)
+{
+    float p = ut_splash_in(f, start, 12);
+
+    ut_splash_text(r, font, text, 99, y + (1.0f - p) * push, colour, p);
+}
+
+/* A name typed a letter every 2 frames, a text blip for each letter. */
+static void ut_splash_type(Renderer *r, AudioSystem *a, int32_t blip, int f,
+                           int start, int32_t font, const char *text,
+                           float y, uint32_t colour)
+{
+    int n = (f - start) / 2 + 1;
+    int len = (int)strlen(text);
+
+    if (f < start)
+        return;
+    if ((f - start) % 2 == 0 && n <= len && blip >= 0)
+        a->vtable->playSound(a, blip, 0, false);
+    ut_splash_text(r, font, text, n < len ? n : len, y, colour, 1.0f);
+}
+
+static void ut_splash(Runner *runner)
+{
+    DataWin *dw = runner->dataWin;
+    Renderer *r = runner->renderer;
+    AudioSystem *a = runner->audioSystem;
+    int32_t maintext = UT_NAMED(dw->font.fonts, dw->font.count, "fnt_maintext");
+    int32_t big = UT_NAMED(dw->font.fonts, dw->font.count, "fnt_main");
+    int32_t small = UT_NAMED(dw->font.fonts, dw->font.count, "fnt_small");
+    int32_t heart = UT_NAMED(dw->sprt.sprites, dw->sprt.count, "spr_heart");
+    int32_t blip = UT_NAMED(dw->sond.sounds, dw->sond.count, "SND_TXT2");
+    int32_t noise = UT_NAMED(dw->sond.sounds, dw->sond.count, "mus_intronoise");
+    int32_t ding = UT_NAMED(dw->sond.sounds, dw->sond.count, "snd_select");
+    uint64_t next = ut_now_us();
+    bool armed = false;
+    /* The first room makes the cameras, so the splash brings its own. */
+    GMLCamera camera = { .viewWidth = UT_SCREEN_W, .viewHeight = UT_SCREEN_H };
+
+    Runner_updateCameraViewSimple(&camera);
+
+    for (int f = 0; f <= UT_SPLASH_FRAMES; f++)
+    {
+        uint32_t held = ut_buttons() & ~UT_BTN_HOLD;
+        int32_t w, h;
+        const uint16_t *fb;
+
+        /* The press that launched the game is let go first. */
+        if (!held)
+            armed = true;
+        else if (armed || game_quit_requested())
+            break;
+
+        SWRenderer_clearFrameBuffer(r, 0);
+        r->vtable->beginFrame(r, UT_SCREEN_W, UT_SCREEN_H, UT_SCREEN_W,
+                              UT_SCREEN_H);
+        r->vtable->beginView(r, 0, 0, UT_SCREEN_W, UT_SCREEN_H, 0, 0,
+                             UT_SCREEN_W, UT_SCREEN_H, 0.0f);
+        r->vtable->applyProjection(r, &camera.viewMatrix,
+                                   &camera.projectionMatrix);
+        if (f >= 10 && heart >= 0)
+        {
+            float p = ut_splash_in(f, 10, 10);
+
+            Renderer_drawSpriteExt(r, heart, 0, 152.0f, 28.0f - (1.0f - p) * 10.0f,
+                                   1.0f, 1.0f, 0.0f, UT_RED, p);
+            if (f == 10 && noise >= 0)
+                a->vtable->playSound(a, noise, 0, false);
+        }
+        ut_splash_push(r, f, 34, maintext, "BROUGHT TO THE iPOD BY", 64.0f,
+                       UT_GREY, 8.0f);
+        ut_splash_type(r, a, blip, f, 50, big, "Zeyphers", 80.0f, UT_WHITE);
+        ut_splash_push(r, f, 90, maintext, "SPECIAL THANKS", 130.0f, UT_GREY,
+                       8.0f);
+        ut_splash_type(r, a, blip, f, 106, big, "Cinnamon", 146.0f,
+                       UT_YELLOW);
+        ut_splash_push(r, f, 130, small, "BY PROJECT SUNSHINE", 186.0f,
+                       UT_GREY, 4.0f);
+        if (f == 130 && ding >= 0)
+            a->vtable->playSound(a, ding, 0, false);
+        /* The end fades to black. */
+        if (f > UT_SPLASH_FRAMES - 20)
+            r->vtable->drawRectangle(r, 0.0f, 0.0f, UT_SCREEN_W, UT_SCREEN_H,
+                                     0, ut_splash_in(f, UT_SPLASH_FRAMES - 20,
+                                                     15) * 1.0f, false);
+        r->vtable->endView(r);
+        r->vtable->endFrameInit(r);
+        r->vtable->endFrameEnd(r);
+        fb = SWRenderer_getFrameBuffer(r, &w, &h);
+        if (fb)
+            ut_present_frame(fb, w, h);
+
+        a->vtable->update(a, 1.0f / 30.0f);
+        ut_audio_pump();
+        next += 1000000u / 30u;
+        while (ut_now_us() < next)
+            ut_sleep_us((uint32_t)(next - ut_now_us()));
+    }
+    a->vtable->stopAll(a);
+    r->drawAlpha = 1.0f;
+    r->drawColor = UT_WHITE;
+    r->drawFont = -1;
+    r->drawHalign = 0;
+}
+
 static bool ut_data_file(const char *dir, char *path, size_t len)
 {
     snprintf(path, len, "%s/game.ios", dir);
@@ -1184,6 +1348,8 @@ int ut_engine_run(const char *dir)
     runner->windowHasFocus = window_has_focus;
     runner->setCursor = set_cursor;
     Runner_setGameArgs(runner, game_argv, 1);
+    if (ut_show_splash)
+        ut_splash(runner);
     Runner_initFirstRoom(runner);
 
     ut_log("UNDERTALE: first room %s\n",
