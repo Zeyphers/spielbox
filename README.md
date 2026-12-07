@@ -197,7 +197,11 @@ your computer.
    | `/Undertale/cache/` | the game's pictures, converted for the iPod |
    | `/Undertale/save/` | your saves, made when you first save |
 
-5. Eject the iPod, open **Games** and choose **Undertale**.
+5. It downloads cover art for Undertale and DOOM from their Steam store
+   pages into `/Games/covers/`, for the Games menu. A cover you have put
+   there yourself is kept. Without an internet connection this step is
+   skipped, and each game shows a picture from its own files instead.
+6. Eject the iPod, open **Games** and choose **Undertale**.
 
 Running it again is safe: files already on the iPod are skipped and your saves
 are never touched. It needs the PC or Mac release of Undertale; console and

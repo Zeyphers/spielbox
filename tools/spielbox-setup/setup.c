@@ -6,7 +6,8 @@
  * Windows, else a folder the player picks), finds the iPod (a drive with a
  * .rockbox folder), copies the data file and music to /Undertale, and builds
  * /Undertale/cache with the firmware's own renderer, since the iPod has too
- * little memory to decode the largest texture pages itself.
+ * little memory to decode the largest texture pages itself. Last it fetches
+ * Undertale's and DOOM's store art for the Games carousel.
  *
  *   spielbox-setup [--dry-run] [undertale-folder [ipod-folder]]
  *
@@ -35,6 +36,10 @@
 
 #include "ut_audio.h"
 #include "ut_engine.h"
+#include "stb_image.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include "stb_image_write.h"
 
 #define PATH_MAX_LEN 1024
 /* The engine's heap limit here (shim/heap_system.c): a 2048x2048 page
@@ -442,6 +447,122 @@ static int bytecode_version(const char *data)
     return h[17];
 }
 
+/* ---- Cover art: each game's store picture, downloaded rather than shipped
+ * and cut square at the carousel's size. A crop is in fractions of the
+ * picture's width; y < 0 centres it. */
+#define COVER_SIDE 128
+
+struct cover
+{
+    const char *id, *name, *url;
+    float x, y, side;
+};
+
+static const struct cover covers[] = {
+    { "undertale", "Undertale", "https://cdn.cloudflare.steamstatic.com/"
+      "steam/apps/391540/library_600x900.jpg", 0.0f, -1.0f, 1.0f },
+    /* The original DOOM's box art, the left half of the DOOM + DOOM II
+     * capsule. */
+    { "doom", "DOOM", "https://cdn.cloudflare.steamstatic.com/"
+      "steam/apps/2280/capsule_616x353.jpg", 10 / 616.0f, 6 / 616.0f,
+      278 / 616.0f },
+};
+
+static void write_to_file(void *file, void *data, int size)
+{
+    fwrite(data, 1, (size_t)size, file);
+}
+
+/* The square at `crop` of the JPEG at `path`, averaged down to COVER_SIDE
+ * and written over `path`. */
+static bool make_cover(const char *path, const struct cover *c,
+                       const char *out)
+{
+    static unsigned char sq[COVER_SIDE * COVER_SIDE * 3];
+    unsigned char *file, *img;
+    long long n = file_size(path);
+    int w, h, ch, side, x0, y0;
+    FILE *f;
+    bool ok;
+
+    if (n <= 0 || !(file = malloc((size_t)n)) || !(f = fopen(path, "rb")))
+        return false;
+    ok = fread(file, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    img = ok ? stbi_load_from_memory(file, (int)n, &w, &h, &ch, 3) : NULL;
+    free(file);
+    if (!img)
+        return false;
+    side = (int)(c->side * w);
+    x0 = (int)(c->x * w);
+    y0 = c->y < 0 ? (h - side) / 2 : (int)(c->y * w);
+    ok = side >= COVER_SIDE && x0 >= 0 && y0 >= 0 && x0 + side <= w &&
+         y0 + side <= h;
+    for (int oy = 0; ok && oy < COVER_SIDE; oy++)
+        for (int ox = 0; ox < COVER_SIDE; ox++)
+        {
+            int ya = y0 + oy * side / COVER_SIDE;
+            int yb = y0 + (oy + 1) * side / COVER_SIDE;
+            int xa = x0 + ox * side / COVER_SIDE;
+            int xb = x0 + (ox + 1) * side / COVER_SIDE;
+            unsigned sum[3] = { 0, 0, 0 }, cnt = (unsigned)((yb - ya) * (xb - xa));
+
+            for (int y = ya; y < yb; y++)
+                for (int x = xa; x < xb; x++)
+                    for (int k = 0; k < 3; k++)
+                        sum[k] += img[(y * w + x) * 3 + k];
+            for (int k = 0; k < 3; k++)
+                sq[(oy * COVER_SIDE + ox) * 3 + k] =
+                    (unsigned char)((sum[k] + cnt / 2) / cnt);
+        }
+    stbi_image_free(img);
+    if (!ok || !(f = fopen(out, "wb")))
+        return false;
+    ok = stbi_write_jpg_to_func(write_to_file, f, COVER_SIDE, COVER_SIDE, 3,
+                                sq, 90) != 0;
+    return fclose(f) == 0 && ok;
+}
+
+/* /Games/covers/<id>.jpg, which the carousel shows ahead of the picture it
+ * draws from the game's own files. A cover already there is the player's,
+ * and stays. */
+static void fetch_covers(const char *ipod)
+{
+    char dir[PATH_MAX_LEN], out[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
+    char cmd[3 * PATH_MAX_LEN];
+
+    join(tmp, ipod, "Games");
+    make_dir(tmp);
+    join(dir, tmp, "covers");
+    make_dir(dir);
+    printf("\nFetching cover art for the Games menu ...\n");
+    for (size_t i = 0; i < sizeof(covers) / sizeof(covers[0]); i++)
+    {
+        const struct cover *c = &covers[i];
+
+        snprintf(tmp, sizeof(tmp), "%s.jpg", c->id);
+        join(out, dir, tmp);
+        if (file_size(out) > 0)
+        {
+            printf("  %-10s already has a cover, kept\n", c->name);
+            continue;
+        }
+        snprintf(tmp, sizeof(tmp), "%s.download", out);
+        /* curl ships with macOS, Windows 10 and later, and most Linux. */
+        snprintf(cmd, sizeof(cmd), "curl -fsSL --max-time 30 -o \"%s\" \"%s\"",
+                 tmp, c->url);
+        if (system(cmd) == 0 && make_cover(tmp, c, out))
+            printf("  %-10s %s\n", c->name, out);
+        else
+        {
+            remove(out);
+            printf("  %-10s could not download its cover; the game's own "
+                   "picture is used\n", c->name);
+        }
+        remove(tmp);
+    }
+}
+
 static void finish(int code)
 {
     printf("\nPress Enter to close.");
@@ -469,8 +590,9 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("Spielbox setup: Undertale\n"
            "=========================\n"
-           "This copies your own copy of Undertale onto your iPod. Nothing is\n"
-           "downloaded, and your saves on the iPod are left alone.\n");
+           "This copies your own copy of Undertale onto your iPod, and fetches\n"
+           "cover art for Undertale and DOOM. Your saves on the iPod are left\n"
+           "alone.\n");
 
     /* 1. The game */
     if (argc > 1)
@@ -581,7 +703,9 @@ int main(int argc, char **argv)
         finish(1);
     }
 
-    printf("\n\nDone. On the iPod:\n"
+    fetch_covers(ipod);
+
+    printf("\nDone. On the iPod:\n"
            "  %s/%s   the game\n"
            "  %s/*.ogg     its music (%d files)\n"
            "  %s/cache/    textures, built for the iPod\n"
