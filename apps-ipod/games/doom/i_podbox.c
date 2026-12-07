@@ -16,6 +16,7 @@
  ****************************************************************************/
 
 #include "games/game_quit.h"
+#include "games/game_options.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,7 @@ static byte *zone_data;
 
 static fb_data palette565[256];
 static bool palette_ready;
+static bool show_fps;           /* the game's Show FPS option */
 static bool screen_taken;
 
 static jmp_buf *abort_jmp;
@@ -825,6 +827,28 @@ static void palette_sink(const byte *pal)
     palette_ready = true;
 }
 
+/* Frames drawn over the last second, bottom left. */
+static void draw_fps(void)
+{
+    static long since;
+    static int frames, shown;
+    char text[16];
+
+    frames++;
+    if (TIME_AFTER(current_tick, since + HZ))
+    {
+        shown = frames;
+        frames = 0;
+        since = current_tick;
+    }
+    snprintf(text, sizeof(text), "%d fps", shown);
+    lcd_setfont(FONT_SYSFIXED);
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_set_foreground(LCD_WHITE);
+    lcd_set_background(LCD_BLACK);
+    lcd_putsxy(2, LCD_HEIGHT - 10, text);
+}
+
 static void frame_sink(const byte *fb, const byte *pal)
 {
     int y;
@@ -843,6 +867,8 @@ static void frame_sink(const byte *fb, const byte *pal)
             dst[x] = palette565[src[x]];
     }
 
+    if (show_fps)
+        draw_fps();
     lcd_update();
 #ifdef SIMULATOR
     test_shot();
@@ -1222,6 +1248,9 @@ void I_Tactile(int on, int off, int total)
 
 void I_Init(void)
 {
+    /* After M_LoadDefaults: the launch options win over doom.cfg. */
+    autorun = game_option("autorun", true);
+    show_fps = game_option("fps", false);
     I_InitSound();
     doom_audio_start();
 }

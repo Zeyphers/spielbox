@@ -132,6 +132,13 @@ struct game_opt
 static const struct game_opt opts_undertale[] = {
     { "fps", "Show FPS", false },
     { "log", "Debug log", false },
+    { "credits", "Credits", true },
+    { NULL, NULL, false },
+};
+
+static const struct game_opt opts_doom[] = {
+    { "autorun", "Always run", true },
+    { "fps", "Show FPS", false },
     { NULL, NULL, false },
 };
 
@@ -156,7 +163,8 @@ static const struct native_game native_games[] = {
       BMPHEIGHT_podcraftbox, podcraft_screen, NULL, NULL },
     { "Wikipedia", "wikipedia", wikipediabox, BMPWIDTH_wikipediabox,
       BMPHEIGHT_wikipediabox, wiki_screen, NULL, NULL },
-    { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw, NULL },
+    { "DOOM", "doom", NULL, 0, 0, doom_screen, doom_cover_draw,
+      opts_doom },
     { "Undertale", "undertale", NULL, 0, 0, undertale_screen,
       undertale_cover_draw, opts_undertale },
     { "Rockblox", "rockblox", NULL, 0, 0, rockblox_screen, NULL, NULL },

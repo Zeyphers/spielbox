@@ -674,7 +674,8 @@ static int undertale_run_once(bool quiet)
     }
 
     /* Not for test runs, whose scripts count frames from the first room. */
-    ut_show_splash = !quiet && !ut_devtest_active();
+    ut_show_splash = !quiet && !ut_devtest_active()
+                     && game_option("credits", true);
 #ifdef SIMULATOR
     if (getenv("UNDERTALE_KEYS"))
         ut_show_splash = 0;
