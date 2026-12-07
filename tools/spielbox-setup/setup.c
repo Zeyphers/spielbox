@@ -14,8 +14,9 @@
  *   spielbox-setup videos [file-or-folder...]
  *   spielbox-setup install [release-zip]
  *
- * With no arguments it asks which of the two to do. --dry-run reports what
- * it found and writes nothing.
+ * With no arguments it asks which of the three to do. --dry-run reports what
+ * it found and writes nothing. Install also puts the Rockbox bootloader on,
+ * through a second copy of setup run as `--bootloader` (see there).
  ****************************************************************************/
 
 #include <ctype.h>
@@ -32,15 +33,22 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
+#include <winioctl.h>
 #define make_dir(p) _mkdir(p)
+#define sleep_ms(ms) Sleep(ms)
 #else
 #include <unistd.h>
 #define make_dir(p) mkdir((p), 0777)
+#define sleep_ms(ms) usleep((ms) * 1000)
 #endif
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <sys/mount.h>
 #endif
 
+#include "bootloaders.h"
+#include "ipodpatcher.h"
+#include "mks5lboot.h"
 #include "ui.h"
 #include "ut_audio.h"
 #include "ut_engine.h"
@@ -1365,6 +1373,403 @@ static int do_undertale(const char *src_arg, const char *ipod_arg,
     return 0;
 }
 
+/* ---- The bootloader: what makes an iPod start Rockbox rather than Apple's
+ * software. These are Rockbox's own (bootloaders.h, from Rockbox's download
+ * server), put on the way Rockbox Utility does it: ipodpatcher writes the
+ * Video's into the firmware partition at the start of its disk, and
+ * mks5lboot hands a Classic an installer over USB while it waits in its
+ * recovery (DFU) mode. Disks and USB devices may need more rights than setup
+ * has, so a second copy of setup does that part, asking for the password
+ * only when the first try is refused:
+ *
+ *   spielbox-setup --bootloader <file.ipod> <disk or -> [<log>]
+ *
+ * It ends by printing "result: N"; 10 means access was refused.
+ * SPIELBOX_FAKE_DFU=<file> rehearses a Classic: no iPod is needed, and the
+ * installer it would have been sent is written to <file>. */
+
+#define BOOT_MARK ".rockbox/spielbox-needs-bootloader"
+#define BOOT_DENIED 10
+#define BOOT_CANCELLED 11
+#define BOOT_NO_IPOD 12
+
+static bool is_file(const char *p)
+{
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* The other half: runs in the second copy, prints for the first. */
+static int write_bootloader(char *file, const char *disk)
+{
+    char err[256];
+
+    if (strcmp(disk, "-") == 0)
+    {
+        int size, state, other = 0;
+        const char *fake;
+        FILE *f;
+        unsigned char *dfu = mkdfu(DFU_INST, file, &size, err, sizeof(err));
+
+        if (!dfu)
+            return printf("%s\n", err), 1;
+        /* A rehearsal: the iPod "appears", and the installer goes to a
+         * file. */
+        if ((fake = getenv("SPIELBOX_FAKE_DFU")))
+        {
+            for (int s = 0; s < 8; s++)
+                printf("waiting\n"), fflush(stdout), sleep_ms(1000);
+            printf("sending\n");
+            fflush(stdout);
+            sleep_ms(2000);
+            return (f = fopen(fake, "wb")) &&
+                   fwrite(dfu, 1, (size_t)size, f) == (size_t)size &&
+                   fclose(f) == 0 ? 0 : 1;
+        }
+        /* Three minutes to reach DFU mode; access refused is an answer. */
+        for (int s = 0; !ipoddfu_scan(0x1223, &state, 0, err, sizeof(err));
+             s++)
+        {
+            if (strstr(err, "ACCESS"))
+                return printf("%s\n", err), BOOT_DENIED;
+            if (!strstr(err, "not found") && ++other > 5)
+                return printf("%s\n", err), 1;
+            if (s == 180)
+                return BOOT_NO_IPOD;
+            printf("waiting\n");
+            fflush(stdout);
+            sleep_ms(1000);
+        }
+        printf("sending\n");
+        fflush(stdout);
+        if (!ipoddfu_send(0x1223, dfu, size, err, sizeof(err)))
+            return printf("%s\n", err), 1;
+        return 0;
+    }
+
+    struct ipod_t ipod;
+    int r;
+
+    memset(&ipod, 0, sizeof(ipod));
+    snprintf(ipod.diskname, sizeof(ipod.diskname), "%s", disk);
+    if (ipod_alloc_buffer(&ipod, BUFFER_SIZE) < 0)
+        return printf("[ERR] Out of memory\n"), 1;
+    if ((r = ipod_open(&ipod, 0)) < 0)
+        return r == -2 ? BOOT_DENIED : 1;
+    if (read_partinfo(&ipod, 0) < 0 || ipod.pinfo[0].start == 0 ||
+        ipod.pinfo[0].type != 0)
+        return printf("[ERR] %s is not an iPod formatted for Windows\n",
+                      disk), 1;
+    ipod.start = (off_t)ipod.pinfo[0].start * ipod.sector_size;
+    if (read_directory(&ipod) < 0 ||
+        getmodel(&ipod, ipod.ipod_directory[ipod.ososimage].vers >> 8) < 0 ||
+        strcmp(ipod.targetname, "ipodvideo") != 0)
+        return printf("[ERR] %s is not an iPod Video\n", disk), 1;
+    if (ipod_reopen_rw(&ipod) < 0)
+        return BOOT_DENIED;
+    r = add_bootloader(&ipod, file, FILETYPE_DOT_IPOD);
+    ipod_close(&ipod);
+    return r == 0 ? 0 : 1;
+}
+
+/* The whole disk the iPod's drive is on, as ipodpatcher names disks. */
+static bool ipod_disk(const char *ipod, char *disk, size_t len)
+{
+#ifdef __APPLE__
+    struct statfs st;
+    char *s;
+
+    if (statfs(ipod, &st) != 0)
+        return false;
+    snprintf(disk, len, "%s", st.f_mntfromname);    /* /dev/disk4s2 */
+    if ((s = strrchr(disk, 's')) && s > disk + 9 && isdigit((unsigned char)s[1]))
+        *s = '\0';
+    return strncmp(disk, "/dev/disk", 9) == 0;
+#elif defined(_WIN32)
+    char vol[8];
+    STORAGE_DEVICE_NUMBER n;
+    DWORD got;
+    HANDLE h;
+    BOOL ok;
+
+    snprintf(vol, sizeof(vol), "\\\\.\\%c:", ipod[0]);
+    h = CreateFileA(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &n,
+                         sizeof(n), &got, NULL);
+    CloseHandle(h);
+    snprintf(disk, len, "\\\\.\\PhysicalDrive%lu", n.DeviceNumber);
+    return ok;
+#else
+    /* /proc/self/mounts writes a space in a path as \040. */
+    char dev[PATH_MAX_LEN], at[PATH_MAX_LEN], want[PATH_MAX_LEN], *o;
+    size_t n = strlen(ipod);
+    bool found = false;
+    FILE *f = fopen("/proc/self/mounts", "r");
+
+    snprintf(want, sizeof(want), "%.*s", (int)(n > 1 && ipod[n - 1] == '/' ?
+                                               n - 1 : n), ipod);
+    while (f && !found && fscanf(f, "%1023s %1023s %*[^\n]", dev, at) == 2)
+    {
+        o = at;
+        for (char *i = at; *i; i++)
+            if (i[0] == '\\' && i[1] && i[2] && i[3])
+                *o++ = (char)strtol((char[]){ i[1], i[2], i[3], 0 }, NULL, 8),
+                i += 3;
+            else
+                *o++ = *i;
+        *o = '\0';
+        found = strcmp(at, want) == 0 && strncmp(dev, "/dev/", 5) == 0;
+    }
+    if (f)
+        fclose(f);
+    if (!found)
+        return false;
+    for (o = dev + strlen(dev); o > dev && isdigit((unsigned char)o[-1]); o--)
+        o[-1] = '\0';
+    snprintf(disk, len, "%s", dev);
+    return true;
+#endif
+}
+
+static void self_path(char *out)
+{
+#ifdef __APPLE__
+    uint32_t n = PATH_MAX_LEN;
+    char p[PATH_MAX_LEN];
+
+    if (_NSGetExecutablePath(p, &n) != 0 || !realpath(p, out))
+        snprintf(out, PATH_MAX_LEN, "%s", s_self);
+#elif defined(_WIN32)
+    GetModuleFileNameA(NULL, out, PATH_MAX_LEN);
+#else
+    ssize_t n = readlink("/proc/self/exe", out, PATH_MAX_LEN - 1);
+
+    out[n > 0 ? n : 0] = '\0';
+    if (n <= 0)
+        snprintf(out, PATH_MAX_LEN, "%s", s_self);
+#endif
+}
+
+struct boot_run
+{
+    int result;
+    bool waited;
+    char err[256];
+};
+
+static void boot_line(const char *line, void *arg)
+{
+    struct boot_run *b = arg;
+
+    if (s_verbose)
+        ui_say("%s", line);
+    if (sscanf(line, "result: %d", &b->result) == 1)
+        return;
+    if (strcmp(line, "waiting") == 0 && !b->waited)
+        ui_progress(-1, "Waiting for the iPod"), b->waited = true;
+    else if (strcmp(line, "sending") == 0)
+        ui_progress(-1, "Sending the bootloader");
+    else if (strstr(line, "(-128)") || strstr(line, "Not authorized"))
+        b->result = BOOT_CANCELLED;
+    else if (strncmp(line, "[ERR]", 5) == 0)
+        snprintf(b->err, sizeof(b->err), "%s", line + 6);
+}
+
+/* Runs setup's other half with `file` and `disk`; with `admin`, as the
+ * system administrator, after the system's own password prompt. */
+static int run_writer(bool admin, const char *file, const char *disk)
+{
+    char self[PATH_MAX_LEN], args[3 * PATH_MAX_LEN], cmd[8 * PATH_MAX_LEN];
+    char qs[PATH_MAX_LEN + 8], qf[PATH_MAX_LEN + 8], qd[PATH_MAX_LEN + 8];
+    struct boot_run b = { -1, false, "" };
+
+    self_path(self);
+    quote(qs, sizeof(qs), self);
+    quote(qf, sizeof(qf), file);
+    quote(qd, sizeof(qd), disk);
+    snprintf(args, sizeof(args), "--bootloader %s %s", qf, qd);
+#ifdef _WIN32
+    if (admin)
+    {
+        /* An elevated program cannot share a pipe: it writes a log. */
+        SHELLEXECUTEINFOA sei = { sizeof(sei) };
+        char log[PATH_MAX_LEN], ql[PATH_MAX_LEN + 8], line[PATH_MAX_LEN];
+        DWORD code = 1;
+        FILE *f;
+
+        tool_dir(log);
+        join(log, log, "bootloader.log");
+        quote(ql, sizeof(ql), log);
+        snprintf(cmd, sizeof(cmd), "%s %s", args, ql);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        sei.lpVerb = "runas";
+        sei.lpFile = self;
+        sei.lpParameters = cmd;
+        sei.nShow = SW_HIDE;
+        if (!ShellExecuteExA(&sei))
+            return GetLastError() == ERROR_CANCELLED ? BOOT_CANCELLED : 1;
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        GetExitCodeProcess(sei.hProcess, &code);
+        CloseHandle(sei.hProcess);
+        if ((f = fopen(log, "r")))
+        {
+            while (fgets(line, sizeof(line), f))
+            {
+                line[strcspn(line, "\r\n")] = '\0';
+                boot_line(line, &b);
+            }
+            fclose(f);
+        }
+        remove(log);
+        b.result = (int)code;
+    }
+    else
+    {
+        snprintf(cmd, sizeof(cmd), "%s %s", qs, args);
+        run(cmd, boot_line, &b);
+    }
+#else
+    if (admin)
+    {
+#ifdef __APPLE__
+        char inner[4 * PATH_MAX_LEN], qi[8 * PATH_MAX_LEN];
+
+        snprintf(inner, sizeof(inner), "%s %s", qs, args);
+        quote(qi, sizeof(qi), inner);
+        snprintf(cmd, sizeof(cmd), "osascript -e 'on run a' -e 'do shell "
+                 "script (item 1 of a) with prompt \"Spielbox Setup needs "
+                 "your password to put the bootloader on your iPod.\" with "
+                 "administrator privileges' -e 'end run' %s", qi);
+#else
+        snprintf(cmd, sizeof(cmd), "pkexec %s %s", qs, args);
+#endif
+        if (run(cmd, boot_line, &b) == 127 && b.result < 0)
+            return BOOT_DENIED;
+    }
+    else
+    {
+        snprintf(cmd, sizeof(cmd), "%s %s", qs, args);
+        run(cmd, boot_line, &b);
+    }
+#endif
+    if (b.result != 0 && b.result != BOOT_CANCELLED && b.err[0])
+        ui_fail("%s", b.err);
+    return b.result < 0 ? 1 : b.result;
+}
+
+static void unmount_ipod(const char *ipod)
+{
+#ifdef _WIN32
+    (void)ipod;
+#else
+    char q[PATH_MAX_LEN + 8], cmd[3 * PATH_MAX_LEN];
+
+    quote(q, sizeof(q), ipod);
+#ifdef __APPLE__
+    snprintf(cmd, sizeof(cmd), "diskutil unmount %s", q);
+#else
+    snprintf(cmd, sizeof(cmd), "sync; gio mount -u %s || umount %s", q, q);
+#endif
+    run(cmd, NULL, NULL);
+#endif
+}
+
+static int install_bootloader(const char *ipod, const char *target)
+{
+    static const char *const ready[] = { "Start", "Not now" };
+    static const char *const again[] = { "Try Again", "Not now" };
+    bool classic = strcmp(target, "ipod6g") == 0;
+    char file[PATH_MAX_LEN], disk[PATH_MAX_LEN] = "-";
+    FILE *f;
+    int r;
+
+    ui_step("Making the iPod start Spielbox");
+    tool_dir(file);
+    join(file, file, classic ? "bootloader-ipod6g.ipod"
+                             : "bootloader-ipodvideo.ipod");
+    if (!(f = fopen(file, "wb")) ||
+        fwrite(classic ? boot_ipod6g : boot_ipodvideo, 1,
+               classic ? sizeof(boot_ipod6g) : sizeof(boot_ipodvideo), f) !=
+            (classic ? sizeof(boot_ipod6g) : sizeof(boot_ipodvideo)) ||
+        fclose(f) != 0)
+    {
+        ui_done(false, "The bootloader could not be saved", "%s", file);
+        return 1;
+    }
+    if (!classic && !ipod_disk(ipod, disk, sizeof(disk)))
+    {
+        ui_done(false, "The iPod's disk was not found", "Unplug the iPod, "
+                "plug it in again, then run Install again.");
+        return 1;
+    }
+
+    if (classic)
+    {
+        ui_say("An iPod Classic takes its bootloader in recovery mode. With "
+               "the iPod still plugged in:");
+        ui_say("1. Hold Menu and the center button together.");
+        ui_say("2. Keep holding while the iPod restarts and the Apple logo "
+               "shows, about 6 seconds.");
+        ui_say("3. Keep holding about 8 seconds more, until the screen stays "
+               "black. Then let go.");
+        ui_say("If your computer offers to restore the iPod, choose Cancel.");
+        if (ui_choose("Press Start, then put the iPod into recovery mode.",
+                      ready, 2) != 0)
+            goto later;
+        unmount_ipod(ipod);
+    }
+
+    for (;;)
+    {
+        r = run_writer(false, file, disk);
+        if (r == BOOT_DENIED)
+        {
+            ui_say("Your computer asks for your password to finish.");
+            r = run_writer(true, file, disk);
+        }
+        if (r == 0 || r == BOOT_CANCELLED)
+            break;
+        ui_fail(r == BOOT_NO_IPOD ? "The iPod did not appear in recovery "
+                                    "mode."
+                                  : "The bootloader did not go on.");
+#ifdef _WIN32
+        if (classic)
+            ui_say("Windows needs Apple's iPod driver for this, which comes "
+                   "with iTunes or the Apple Devices app.");
+#endif
+        if (ui_choose("Try again?", again, 2) != 0)
+            break;
+    }
+    remove(file);
+    if (r != 0)
+        goto later;
+
+    ui_progress(1, "Done");
+    if (classic)
+        ui_done(true, "Spielbox is on your iPod", "The iPod beeps twice and "
+                "restarts into Spielbox. If it starts Apple's software "
+                "instead, update the iPod in Finder or iTunes (this keeps "
+                "everything on it), then run Install again.\n\n"
+                "To start Apple's software later, hold Menu while the iPod "
+                "turns on.");
+    else
+        ui_done(true, "Spielbox is on your iPod", "Unplug the iPod. It "
+                "restarts into Spielbox.\n\n"
+                "To start Apple's software later, hold Menu and the center "
+                "button until it restarts, then hold Menu.");
+    return 0;
+
+later:
+    ui_done(false, "One step left", "Spielbox is on the iPod, but the iPod "
+            "still starts Apple's software until the bootloader goes on. "
+            "Run Install again whenever you are ready: it goes straight to "
+            "this step.");
+    return 1;
+}
+
 /* ---- Installing Spielbox: the release zip for this iPod, unzipped over
  * its root. The zip holds default-config.cfg, never config.cfg, so the
  * player's settings, database and saves stay. SPIELBOX_RELEASE_URL names
@@ -1434,9 +1839,10 @@ static int do_install(const char *zip_arg)
     const char *base = getenv("SPIELBOX_RELEASE_URL");
     char ipod[PATH_MAX_LEN], target[32] = "", dir[PATH_MAX_LEN];
     char zip[PATH_MAX_LEN], qz[PATH_MAX_LEN + 8], qd[PATH_MAX_LEN + 8];
-    char cmd[4 * PATH_MAX_LEN];
+    char cmd[4 * PATH_MAX_LEN], mark[PATH_MAX_LEN];
     struct unzip u = { 0, 0 };
     bool had_rockbox;
+    FILE *f;
     int k;
 
     ui_step("Finding your iPod");
@@ -1519,24 +1925,19 @@ static int do_install(const char *zip_arg)
     if (!zip_arg)
         remove(zip);
 
-    if (had_rockbox)
+    /* Marked until the bootloader is on, so a run that stops before then
+     * offers it again: Spielbox deletes the mark when it first starts. */
+    join(mark, ipod, BOOT_MARK);
+    if (!had_rockbox && (f = fopen(mark, "w")))
+        fclose(f);
+    if (!is_file(mark))
+    {
         ui_done(true, "Spielbox is on your iPod", "Eject the iPod and unplug "
                 "it. If it asks to restart, choose Yes. Your settings, music "
                 "and saves are kept.");
-    else
-        ui_done(true, "One more step: the bootloader", "Spielbox is on the "
-                "iPod, but the iPod still starts Apple's software. Install "
-                "the Rockbox bootloader once, with Rockbox Utility:\n\n"
-                "1. Download Rockbox Utility from "
-                "https://www.rockbox.org/wiki/RockboxUtility and open it "
-                "with the iPod plugged in.\n"
-                "2. Let it detect the iPod. On the Installation tab, tick "
-                "only Bootloader, then install. It may ask you to put the "
-                "iPod into a special mode; follow its steps.\n"
-                "3. Eject the iPod and unplug it. It starts Spielbox.\n\n"
-                "Leave Rockbox itself unticked: Spielbox is already on the "
-                "iPod, and installing Rockbox would replace it.");
-    return 0;
+        return 0;
+    }
+    return install_bootloader(ipod, target);
 }
 
 /* ---- The window's side ---- */
@@ -1590,6 +1991,22 @@ int main(int argc, char **argv)
     if (argc > 1)
         ui_console(false);
 #endif
+    if (argc > 3 && strcmp(argv[1], "--bootloader") == 0)
+    {
+        int r;
+
+        if (argc > 4)
+        {
+            if (!freopen(argv[4], "w", stdout))
+                _Exit(1);
+            dup2(fileno(stdout), fileno(stderr));
+        }
+        setvbuf(stdout, NULL, _IONBF, 0);
+        r = write_bootloader(argv[2], argv[3]);
+        printf("result: %d\n", r);
+        fflush(NULL);
+        _Exit(r);
+    }
     if ((dry_run = argc > 1 && strcmp(argv[1], "--dry-run") == 0))
         argc--, argv++;
     if (argc > 1 && strcmp(argv[1], "install") == 0)

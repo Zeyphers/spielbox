@@ -154,7 +154,8 @@ of space.
 
 The easiest way is [the setup app](#the-setup-app): plug in the iPod and
 choose **Install or update Spielbox**. It works out which iPod you have,
-downloads the right zip and puts it on the iPod.
+downloads the right zip, puts it on the iPod and, the first time, installs
+the Rockbox bootloader too.
 
 To do it by hand, download the zip for your iPod from the
 [latest release](https://github.com/Zeyphers/spielbox/releases/latest):
@@ -162,13 +163,13 @@ To do it by hand, download the zip for your iPod from the
 Video. Unzip it onto the root of the iPod's disk, so the `.rockbox` folder
 sits next to your music. That is the whole install, and the whole update.
 
-> **First time with Rockbox on this iPod?** It also needs the Rockbox
-> bootloader, installed once with
+> **First time with Rockbox on this iPod?** By hand, it also needs the
+> Rockbox bootloader, installed once with
 > [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility): on its
 > Installation tab tick only **Bootloader**, since installing Rockbox itself
-> would replace Spielbox. The setup app tells you when this is needed. If you
-> already run Rockbox, RockPod or PodBox, unzipping is all you need. Your
-> settings, music database and saves are kept.
+> would replace Spielbox. The setup app does this for you. If you already run
+> Rockbox, RockPod or PodBox, unzipping is all you need. Your settings, music
+> database and saves are kept.
 >
 > The iPod must be formatted for Windows (FAT32). An iPod first set up on a
 > Mac is not; restore it with iTunes on a Windows PC first, which erases it.
@@ -192,8 +193,9 @@ Plug the iPod into your computer, then open the app.
    - **Windows:** `spielbox-setup-windows.exe`. If SmartScreen warns you,
      choose **More info**, then **Run anyway**.
    - **Linux:** `spielbox-setup-linux`. Run `chmod +x spielbox-setup-linux`,
-     then `./spielbox-setup-linux`. It needs WebKitGTK 4.1, which most
-     desktops already have (`sudo apt install libwebkit2gtk-4.1-0` if not).
+     then `./spielbox-setup-linux`. It needs WebKitGTK 4.1 and libusb, which
+     most desktops already have
+     (`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
 2. The window shows whether it has found the iPod. If it hasn't, plug the
    iPod in and wait for it to appear as a drive.
 3. Choose what to do. The app says what it is doing at each step, and asks
@@ -208,10 +210,25 @@ The app reads which iPod you have from the Spielbox or Rockbox already on
 it, or asks you (an iPod Classic has a metal front, an iPod Video a white or
 black plastic one). It downloads the newest Spielbox for that iPod from the
 [latest release](https://github.com/Zeyphers/spielbox/releases/latest) and
-copies it on. If the iPod still runs Apple's software, it then walks you
-through installing the Rockbox bootloader with Rockbox Utility, the one step
-it cannot do itself. Afterwards eject the iPod and unplug it; if it asks to
+copies it on. Afterwards eject the iPod and unplug it; if it asks to
 restart, choose Yes.
+
+If the iPod still runs Apple's software, the app then installs the Rockbox
+bootloader, which is what makes the iPod start Spielbox. It uses Rockbox's
+own bootloaders and the same installer code as Rockbox Utility, so you don't
+need Rockbox Utility. Your computer may ask for your password.
+
+- **iPod Video:** nothing else to do. Unplug the iPod when the app says so.
+- **iPod Classic:** the app asks you to put the iPod into recovery mode:
+  with it plugged in, hold **Menu** and the center button for about 14
+  seconds, until the screen goes black. The app finds it, the iPod beeps
+  twice and restarts into Spielbox. If your computer offers to restore the
+  iPod, choose **Cancel**. On Windows this needs Apple's iPod driver, which
+  comes with iTunes or the Apple Devices app.
+
+If you stop before the bootloader is on, choosing **Install or update
+Spielbox** again goes straight back to this step. To start Apple's software
+later, hold **Menu** while the iPod turns on.
 
 ## Putting Undertale on the iPod
 

@@ -2,7 +2,10 @@
 # Spielbox and builds the texture cache the iPod cannot build itself, and
 # converts videos for the Video screen. It links the same engine sources as
 # the firmware, so the cache it writes is the one the player reads. Its
-# window is setup.html in the system's web view (vendor/webview).
+# window is setup.html in the system's web view (vendor/webview). It puts the
+# Rockbox bootloader on with Rockbox Utility's own ipodpatcher and mks5lboot
+# (utils/), and carries Rockbox's bootloaders, fetched once into boot/ and
+# checked against boot/SHA256SUMS.
 #
 #   make                                   this machine, out/spielbox-setup
 #   make app OUT=...                       wrap the macOS build there as an .app
@@ -14,17 +17,29 @@ OUT  ?= out
 EXE  ?=
 CXX  := $(patsubst %gcc,%g++,$(patsubst cc,c++,$(CC)))
 
+IPP := ../../utils/ipodpatcher
+S5L := ../../utils/mks5lboot
+BOOT_SRCS := $(IPP)/ipodpatcher.c $(IPP)/fat32format.c $(IPP)/arc4.c \
+             $(IPP)/ipodpatcher_aupd.c \
+             $(S5L)/dualboot.c $(S5L)/mkdfu.c $(S5L)/ipoddfu.c
+
 ifeq ($(EXE),.exe)
 WINDRES    := $(patsubst %gcc,%windres,$(CC))
 GUI_CFLAGS := -Ivendor/webview2
 GUI_LIBS   := -mwindows -static -ladvapi32 -lole32 -lshell32 -lshlwapi \
-              -luser32 -lversion -lpthread
+              -luser32 -lversion -lsetupapi -lpthread
 GUI_OBJS   := $(OUT)/setup_res.o
+BOOT_SRCS  += $(IPP)/ipodio-win32.c $(IPP)/ipodio-win32-scsi.c
 else ifeq ($(shell uname),Darwin)
-GUI_LIBS   := -framework WebKit -lobjc
+GUI_LIBS   := -framework WebKit -framework IOKit -framework CoreFoundation \
+              -lobjc
+BOOT_SRCS  += $(IPP)/ipodio-posix.c
 else
 GUI_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 webkit2gtk-4.1)
-GUI_LIBS   := $(shell pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lpthread
+GUI_LIBS   := $(shell pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lusb-1.0 \
+              -lpthread
+BOOT_SRCS  += $(IPP)/ipodio-posix.c
+BOOT_DEFS  := -DUSE_LIBUSBAPI
 endif
 
 CIN      := ../../apps-ipod/games/undertale/cinnamon
@@ -71,7 +86,8 @@ OBJS := $(patsubst $(CIN)/%.c,$(OUT)/cin/%.o,$(CIN_SRCS)) \
         $(TREMOR_SHIM:%=$(OUT)/tr/ut_%.o) \
         $(OUT)/tr/ut_mdct.o $(OUT)/tr/ut_fft-ffmpeg.o $(OUT)/tr/mdct_lookup.o \
         $(OUT)/tlsf/tlsf.o $(OUT)/heap_system.o $(OUT)/setup.o \
-        $(OUT)/ui.o $(OUT)/webview.o $(GUI_OBJS)
+        $(OUT)/ui.o $(OUT)/webview.o $(GUI_OBJS) \
+        $(patsubst ../../utils/%.c,$(OUT)/boot/%.o,$(BOOT_SRCS))
 
 .PHONY: all app clean
 all: $(OUT)/spielbox-setup$(EXE)
@@ -126,9 +142,28 @@ $(OUT)/tlsf/%.o: $(TLSF)/%.c
 $(OUT)/heap_system.o: shim/heap_system.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(OUT)/setup.o: setup.c
+$(OUT)/setup.o: setup.c $(OUT)/bootloaders.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -I$(OUT) -I$(IPP) -I$(S5L) -c $< -o $@
+
+$(OUT)/boot/%.o: ../../utils/%.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -w -D_FILE_OFFSET_BITS=64 $(BOOT_DEFS) $(EXTRA_CFLAGS) -c $< -o $@
+
+BOOT_URL := https://download.rockbox.org/bootloader/ipod
+boot/bootloader-%.ipod:
+	curl -fsSL -o $@ $(BOOT_URL)/$(notdir $@)
+# Both bootloaders as C arrays, once their checksums match.
+$(OUT)/bootloaders.h: boot/bootloader-ipodvideo.ipod boot/bootloader-ipod6g.ipod \
+                      boot/SHA256SUMS
+	@mkdir -p $(dir $@)
+	cd boot && shasum -a 256 -c SHA256SUMS
+	for m in ipodvideo ipod6g; do \
+	    echo "static const unsigned char boot_$$m[] = {"; \
+	    od -An -v -tx1 boot/bootloader-$$m.ipod | \
+	        sed -e 's/ *\([0-9a-f][0-9a-f]\)/0x\1,/g'; \
+	    echo "};"; \
+	done > $@
 
 clean:
 	rm -rf out out-*

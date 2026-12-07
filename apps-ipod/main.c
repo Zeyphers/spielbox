@@ -714,6 +714,9 @@ static void init(void)
     pcm_init();
     dsp_init();
 
+    /* Setup leaves this until the bootloader is on; starting proves it is. */
+    remove(ROCKBOX_DIR "/spielbox-needs-bootloader");
+
     boot_progress(BOOT_SETTINGS, 0, 0, NULL);
     CHART(">settings_load");
     settings_load();

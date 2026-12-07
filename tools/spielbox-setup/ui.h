@@ -13,7 +13,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* A task the window starts: "undertale" or "videos". Returns 0 on success. */
+/* A task the window starts: "install", "undertale" or "videos". Returns 0
+ * on success. */
 typedef int (*ui_task)(const char *name);
 
 /* The iPods plugged in, one path a line, for the window to show. */
