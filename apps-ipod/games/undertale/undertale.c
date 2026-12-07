@@ -699,9 +699,16 @@ static int undertale_run_once(bool quiet)
             lcd_set_te_gpio(te);
     }
 #endif
+#ifdef SIMULATOR
+    /* Reading a button pumps SDL's events, which macOS allows only on the
+     * main thread: the simulator runs the game on the calling thread. */
+    ut_thread();
+    id = 1;
+#else
     id = create_thread(ut_thread, s_stack, sizeof(s_stack), 0, "undertale"
                        IF_PRIO(, PRIORITY_USER_INTERFACE)
                        IF_COP(, CPU));
+#endif
     if (id == 0)
     {
 #ifdef SIMULATOR
@@ -719,12 +726,14 @@ static int undertale_run_once(bool quiet)
         return GO_TO_PREVIOUS;
     }
 
+#ifndef SIMULATOR
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
     cpu_boost(true);
 #endif
     thread_wait(id);
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
     cpu_boost(false);
+#endif
 #endif
 #ifdef SIMULATOR
     ut_harness_stop();
