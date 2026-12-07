@@ -809,9 +809,10 @@ static void draw_panel(int g, bool options, int sel)
         if (option_count(g))
             panel_row(0, y, text.width, row_h, "Options", ">", sel == 1);
     }
-    /* Only the panel goes to the screen; the status bar keeps its own. */
+    /* The whole screen: the status bar's own flush is held while the panel
+     * is open, so this one carries the bar too. */
     lcd_set_viewport(NULL);
-    lcd_update_rect(panel.x, panel.y, panel.width, panel.height);
+    lcd_update();
 }
 
 /* For the test log: microseconds, or ticks on the simulator. */
@@ -840,6 +841,10 @@ static int game_panel(int g)
         s_opt_on[i] = game_option_get(games[g].id, game_opts(g)[i].key,
                                       game_opts(g)[i].dflt);
     action_wait_for_release();
+    /* A full repaint of the status bar (the disk going idle, colours fading
+     * to the new cover) clears all of the screen below it too: held, it
+     * reaches the display only under the panel's next redraw. */
+    skin_inhibit_flush(true);
     while (1)
     {
         int count = options ? option_count(g) : (option_count(g) ? 2 : 1);
@@ -918,11 +923,10 @@ out:
         core_unpin(handle);
         core_free(handle);
     }
+    /* A launch keeps the flush held: launch() releases it. */
+    skin_inhibit_flush(ret == CAROUSEL_LAUNCH);
     if (ret == CAROUSEL_LAUNCH)
-    {
         s_launch = g;
-        skin_inhibit_flush(true);   /* released by launch() */
-    }
     return ret;
 }
 
