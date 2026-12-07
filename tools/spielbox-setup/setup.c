@@ -2682,7 +2682,9 @@ static const char *get_python(char *py, size_t len)
     return NULL;
 }
 
-/* The pack's folder name: the .zim's, less its date (_2024-06). */
+#define WIKI_URL "https://download.kiwix.org/zim/wikipedia/"
+
+/* The pack's folder name: the .zim's, less its date (_2024-06 or _2024-06b). */
 static void pack_name(const char *zim, char *out, size_t len)
 {
     size_t n;
@@ -2690,9 +2692,152 @@ static void pack_name(const char *zim, char *out, size_t len)
     snprintf(out, len, "%s", base_name(zim));
     if ((n = strlen(out)) > 4 && has_ext(out, ".zim"))
         out[n -= 4] = '\0';
-    if (n > 8 && out[n - 8] == '_' && out[n - 3] == '-' &&
-        isdigit((unsigned char)out[n - 7]) && isdigit((unsigned char)out[n - 1]))
+    if (n > 9 && out[n - 9] == '_' && out[n - 4] == '-' &&
+        isdigit((unsigned char)out[n - 8]) &&
+        isdigit((unsigned char)out[n - 2]) &&
+        isalpha((unsigned char)out[n - 1]))
+        out[n - 9] = '\0';
+    else if (n > 8 && out[n - 8] == '_' && out[n - 3] == '-' &&
+             isdigit((unsigned char)out[n - 7]) &&
+             isdigit((unsigned char)out[n - 1]))
         out[n - 8] = '\0';
+}
+
+struct wiki_edition
+{
+    char file[256];
+    char size[32];
+    char label[128];
+};
+
+static void format_kiwix_size(const char *raw, char *out, size_t len)
+{
+    size_t n = strlen(raw);
+    char unit = n ? raw[n - 1] : '\0';
+
+    if (unit == 'K' || unit == 'M' || unit == 'G' || unit == 'T')
+        snprintf(out, len, "%.*s %cB", (int)(n - 1), raw, unit);
+    else
+        snprintf(out, len, "%s", raw);
+}
+
+/* Fetches Kiwix's Wikipedia index and fills `out` with the newest file per
+ * standard edition for `lang`. Returns count, or -1 if the index failed. */
+static int list_kiwix_editions(const char *base_url, const char *lang,
+                               struct wiki_edition *out, int max_out)
+{
+    static const struct { const char *key, *desc; } editions[] = {
+        { "top_mini",  "Top articles — summaries only" },
+        { "top_nopic", "Top articles — full text, no pictures" },
+        { "top_maxi",  "Top articles — full text + pictures" },
+        { "all_mini",  "All articles — summaries only" },
+        { "all_nopic", "All articles — full text, no pictures" },
+        { "all_maxi",  "All articles — full text + pictures" },
+    };
+    char idx[PATH_MAX_LEN], qi[PATH_MAX_LEN + 8], url[PATH_MAX_LEN];
+    char cmd[2 * PATH_MAX_LEN], prefix[96], line[2048];
+    struct wiki_edition best[6];
+    FILE *f;
+    int count = 0;
+
+    memset(best, 0, sizeof(best));
+    tool_dir(idx);
+    make_dirs(idx);
+    join(idx, idx, "wiki-index.html");
+    quote(qi, sizeof(qi), idx);
+    if (strncmp(base_url, "file://", 7) == 0 && ends_with(base_url, "/"))
+        snprintf(url, sizeof(url), "%sindex.html", base_url);
+    else
+        snprintf(url, sizeof(url), "%s", base_url);
+    snprintf(cmd, sizeof(cmd), "curl -fsSL --max-time 20 -o %s \"%s\"", qi, url);
+    if (run(cmd, NULL, NULL) != 0 || !(f = fopen(idx, "r")))
+    {
+        remove(idx);
+        return -1;
+    }
+    snprintf(prefix, sizeof(prefix), "wikipedia_%s_", lang);
+    while (fgets(line, sizeof(line), f))
+    {
+        char *href = strstr(line, "href=\""), *end, *under, *dot, *tail;
+        char fname[256], ed[64], sz[32] = "";
+        size_t plen = strlen(prefix), flen;
+
+        if (!href)
+            continue;
+        href += 6;
+        if (strncmp(href, prefix, plen) != 0 || !(end = strchr(href, '"')))
+            continue;
+        flen = (size_t)(end - href);
+        if (flen >= sizeof(fname))
+            continue;
+        memcpy(fname, href, flen);
+        fname[flen] = '\0';
+        if (!has_ext(fname, ".zim"))
+            continue;
+        dot = fname + flen - 4;
+        *dot = '\0';
+        under = strrchr(fname, '_');
+        if (!under || under <= fname + plen ||
+            !isdigit((unsigned char)under[1]) ||
+            !isdigit((unsigned char)under[2]) ||
+            !isdigit((unsigned char)under[3]) ||
+            !isdigit((unsigned char)under[4]) || under[5] != '-')
+            continue;
+        snprintf(ed, sizeof(ed), "%.*s", (int)(under - (fname + plen)),
+                 fname + plen);
+        *dot = '.';
+
+        /* The autoindex line ends with "YYYY-MM-DD HH:MM  SIZE". */
+        tail = strstr(end, "</a>");
+        if (tail)
+        {
+            char *p = tail + 4;
+            while (*p)
+            {
+                char tok[32];
+                size_t k = 0;
+
+                while (*p && isspace((unsigned char)*p))
+                    p++;
+                while (*p && !isspace((unsigned char)*p) && k + 1 < sizeof(tok))
+                    tok[k++] = *p++;
+                tok[k] = '\0';
+                if (k && tok[0] != '<')
+                    snprintf(sz, sizeof(sz), "%s", tok);
+            }
+        }
+
+        for (size_t i = 0; i < sizeof(editions) / sizeof(editions[0]); i++)
+        {
+            if (strcmp(ed, editions[i].key) != 0)
+                continue;
+            if (!best[i].file[0] || strcmp(fname, best[i].file) > 0)
+            {
+                snprintf(best[i].file, sizeof(best[i].file), "%s", fname);
+                format_kiwix_size(sz, best[i].size, sizeof(best[i].size));
+                snprintf(best[i].label, sizeof(best[i].label),
+                         best[i].size[0] ? "%s (%s)" : "%s",
+                         editions[i].desc, best[i].size);
+            }
+        }
+    }
+    fclose(f);
+    remove(idx);
+
+    for (int i = 0; i < 6 && count < max_out; i++)
+        if (best[i].file[0])
+            out[count++] = best[i];
+    return count;
+}
+
+static bool valid_lang_code(const char *s)
+{
+    if (!s[0])
+        return false;
+    for (; *s; s++)
+        if (!isalnum((unsigned char)*s) && *s != '-')
+            return false;
+    return true;
 }
 
 struct packing
@@ -2716,16 +2861,36 @@ static void pack_line(const char *line, void *arg)
 
 static int do_wikipedia(const char *zim_arg)
 {
-    static const char *const get[] = { "Choose the .zim File…", "Cancel" };
-    static const char *const go[] = { "Make the Pack", "Cancel" };
-    char ipod[PATH_MAX_LEN], zim[PATH_MAX_LEN], name[256], dir[PATH_MAX_LEN];
-    char out[PATH_MAX_LEN], part[PATH_MAX_LEN], titles[PATH_MAX_LEN];
-    char script[PATH_MAX_LEN], py[PATH_MAX_LEN + 8], qs[PATH_MAX_LEN + 8];
-    char qz[PATH_MAX_LEN + 8], qp[PATH_MAX_LEN + 8], cmd[5 * PATH_MAX_LEN];
-    char question[2 * PATH_MAX_LEN];
+    static const char *const mode_choices[] = {
+        "Download Wikipedia", "Choose a .zim File…", "Cancel"
+    };
+    static const struct { const char *label, *code; } langs[] = {
+        { "English", "en" },
+        { "Simple English", "en-simple" },
+        { "Spanish (Español)", "es" },
+        { "French (Français)", "fr" },
+        { "German (Deutsch)", "de" },
+        { "Portuguese (Português)", "pt" },
+        { "Italian (Italiano)", "it" },
+        { "Japanese (日本語)", "ja" },
+        { "Chinese (中文)", "zh" },
+    };
+    static const char *const go_local[] = { "Make the Pack", "Cancel" };
+    static const char *const go_dl[] = { "Download and Install", "Cancel" };
+    const char *base_url = getenv("SPIELBOX_WIKI_URL");
+    char ipod[PATH_MAX_LEN], zim[PATH_MAX_LEN], dl_part[PATH_MAX_LEN];
+    char name[256], dir[PATH_MAX_LEN], out[PATH_MAX_LEN], part[PATH_MAX_LEN];
+    char titles[PATH_MAX_LEN], script[PATH_MAX_LEN], py[PATH_MAX_LEN + 8];
+    char qs[PATH_MAX_LEN + 8], qz[PATH_MAX_LEN + 8], qp[PATH_MAX_LEN + 8];
+    char cmd[5 * PATH_MAX_LEN], question[2 * PATH_MAX_LEN];
+    char dl_url[2 * PATH_MAX_LEN], dl_size[32] = "";
     struct packing p = { "" };
     const char *err;
+    bool downloaded = false;
     FILE *f;
+
+    if (!base_url)
+        base_url = WIKI_URL;
 
     ui_step("Finding your iPod");
     if (!get_ipod(ipod, false))
@@ -2737,16 +2902,113 @@ static int do_wikipedia(const char *zim_arg)
     }
     ui_say("%s", ipod);
 
-    ui_step("Choosing the Wikipedia download");
+    ui_step("Choosing Wikipedia");
     snprintf(zim, sizeof(zim), "%s", zim_arg ? zim_arg : "");
-    while (file_size(zim) <= 0 || !has_ext(zim, ".zim"))
+    dl_url[0] = '\0';
+    if (!zim_arg)
     {
-        if (zim_arg || ui_choose("Choose a Wikipedia download\n\nWikipedia "
-                                 "comes from Kiwix as a .zim file. Download "
-                                 "one from https://download.kiwix.org/zim/"
-                                 "wikipedia/ first: a \"top\" or \"mini\" "
-                                 "one is a few hundred MB, \"all_maxi\" is "
-                                 "all of it, over 100 GB.", get, 2) != 0)
+        int m = ui_choose("Choose a Wikipedia\n\nSetup can download Wikipedia "
+                          "from Kiwix for you, or convert a .zim file you "
+                          "already have.", mode_choices, 3);
+        if (m == 0)
+        {
+            const char *lang_btns[11];
+            char lang[64] = "", lang_title[64] = "";
+            struct wiki_edition eds[6];
+            const char *ed_btns[7];
+            int nlangs = (int)(sizeof(langs) / sizeof(langs[0]));
+            int k, ned, picked;
+
+            for (int i = 0; i < nlangs; i++)
+                lang_btns[i] = langs[i].label;
+            lang_btns[nlangs] = "Other Language…";
+            lang_btns[nlangs + 1] = "Cancel";
+            k = ui_choose("Choose a language\n\nPick a Wikipedia language to "
+                          "download from Kiwix.", lang_btns, nlangs + 2);
+            if (k < 0 || k == nlangs + 1)
+            {
+                ui_done(false, "No Wikipedia chosen",
+                        "Nothing was put on the iPod.");
+                return 1;
+            }
+            if (k < nlangs)
+            {
+                snprintf(lang, sizeof(lang), "%s", langs[k].code);
+                snprintf(lang_title, sizeof(lang_title), "%s", langs[k].label);
+            }
+            else
+            {
+                if (!ui_text("Type a Kiwix language code (for example ru, ar, "
+                             "ko, nl, pl, uk, sv):", lang, sizeof(lang)))
+                {
+                    ui_done(false, "No Wikipedia chosen",
+                            "Nothing was put on the iPod.");
+                    return 1;
+                }
+                clean_path(lang);
+                for (char *c = lang; *c; c++)
+                    *c = (char)tolower((unsigned char)*c);
+                if (!valid_lang_code(lang))
+                {
+                    ui_done(false, "Invalid language code",
+                            "Language codes use letters, digits and hyphens "
+                            "(for example en, en-simple, ru, ja).");
+                    return 1;
+                }
+                snprintf(lang_title, sizeof(lang_title), "%s", lang);
+            }
+
+            ui_step("Checking Kiwix downloads");
+            ui_say("Language: %s", lang_title);
+            ned = list_kiwix_editions(base_url, lang, eds, 6);
+            if (ned < 0)
+            {
+                ui_done(false, "Could not reach Kiwix", "Check your internet "
+                        "connection, or download a .zim from "
+                        "https://download.kiwix.org/zim/wikipedia/ and choose "
+                        "Choose a .zim File….");
+                return 1;
+            }
+            if (ned == 0)
+            {
+                ui_done(false, "No Wikipedia found", "No standard Wikipedia "
+                        "downloads matched \"%s\" at "
+                        "https://download.kiwix.org/zim/wikipedia/.", lang);
+                return 1;
+            }
+            for (int i = 0; i < ned; i++)
+                ed_btns[i] = eds[i].label;
+            ed_btns[ned] = "Cancel";
+            snprintf(question, sizeof(question),
+                     "Choose which %s Wikipedia to download\n\nSmaller "
+                     "editions download and convert much faster; larger ones "
+                     "include more articles or pictures.", lang_title);
+            picked = ui_choose(question, ed_btns, ned + 1);
+            if (picked < 0 || picked == ned)
+            {
+                ui_done(false, "No Wikipedia chosen",
+                        "Nothing was put on the iPod.");
+                return 1;
+            }
+            tool_dir(zim);
+            join(zim, zim, "wikipedia");
+            make_dirs(zim);
+            join(zim, zim, eds[picked].file);
+            snprintf(dl_url, sizeof(dl_url), "%s%s", base_url, eds[picked].file);
+            snprintf(dl_size, sizeof(dl_size), "%s", eds[picked].size);
+            downloaded = true;
+        }
+        else if (m != 1)
+        {
+            ui_done(false, "No Wikipedia chosen",
+                    "Nothing was put on the iPod.");
+            return 1;
+        }
+    }
+
+    while (!downloaded && (file_size(zim) <= 0 || !has_ext(zim, ".zim")))
+    {
+        if (zim_arg)
         {
             ui_done(false, "No Wikipedia chosen", "Nothing was put on the "
                     "iPod.");
@@ -2757,10 +3019,16 @@ static int do_wikipedia(const char *zim_arg)
             && ui_text("Type the path of the .zim file (or drag it onto this "
                        "window), then press Enter:", zim, sizeof(zim)))
             clean_path(zim);
-        if (zim[0] && !has_ext(zim, ".zim"))
+        if (!zim[0])
+        {
+            ui_done(false, "No Wikipedia chosen", "Nothing was put on the "
+                    "iPod.");
+            return 1;
+        }
+        if (!has_ext(zim, ".zim"))
             ui_say("Not a .zim file: %s", zim);
     }
-    ui_say("%s", zim);
+    ui_say("%s", downloaded ? base_name(zim) : zim);
 
     pack_name(zim, name, sizeof(name));
     join(dir, ipod, ".rockbox/wiki");
@@ -2774,12 +3042,21 @@ static int do_wikipedia(const char *zim_arg)
     }
     if (!zim_arg)
     {
-        snprintf(question, sizeof(question), "Put %s on this iPod?\n\n"
-                 "Setup turns it into a pack for the iPod and writes it to "
-                 "%s. A small download takes minutes, a whole Wikipedia "
-                 "many hours: leave the iPod plugged in.", base_name(zim),
-                 out);
-        if (ui_choose(question, go, 2) != 0)
+        if (downloaded)
+            snprintf(question, sizeof(question),
+                     "Download and install %s?\n\nDownload size: %s\n"
+                     "Destination: %s\n\nSetup downloads it, converts it to "
+                     "the iPod's pack format, and deletes the temporary .zim "
+                     "afterwards. Small editions take minutes; full editions "
+                     "can take hours.",
+                     base_name(zim), dl_size[0] ? dl_size : "unknown", out);
+        else
+            snprintf(question, sizeof(question), "Put %s on this iPod?\n\n"
+                     "Setup turns it into a pack for the iPod and writes it to "
+                     "%s. A small download takes minutes, a whole Wikipedia "
+                     "many hours: leave the iPod plugged in.",
+                     base_name(zim), out);
+        if (ui_choose(question, downloaded ? go_dl : go_local, 2) != 0)
         {
             ui_done(false, "Nothing changed", "The iPod was left as it was.");
             return 1;
@@ -2803,6 +3080,24 @@ static int do_wikipedia(const char *zim_arg)
         return 1;
     }
 
+    if (downloaded && file_size(zim) <= 0)
+    {
+        ui_step("Downloading %s", base_name(zim));
+        snprintf(dl_part, sizeof(dl_part), "%s.part", zim);
+        quote(qz, sizeof(qz), dl_part);
+        snprintf(cmd, sizeof(cmd),
+                 "curl -fL --retry 3 --progress-bar -o %s \"%s\"", qz, dl_url);
+        if (run(cmd, download_line, NULL) != 0 || rename(dl_part, zim) != 0)
+        {
+            remove(dl_part);
+            ui_done(false, "Could not download Wikipedia", "The download did "
+                    "not finish. Check your internet connection and free disk "
+                    "space on this computer.");
+            return 1;
+        }
+        ui_progress(1, "Downloaded");
+    }
+
     ui_step("Making the Wikipedia pack");
     snprintf(part, sizeof(part), "%s.part", out);
     rm_tree(part);
@@ -2819,6 +3114,8 @@ static int do_wikipedia(const char *zim_arg)
                 p.last, p.last[0] ? "\n\n" : "");
         return 1;
     }
+    if (downloaded)
+        remove(zim);
     ui_progress(1, "Done");
     ui_done(true, "Wikipedia is on your iPod", "Eject the iPod, open Games "
             "and choose Wikipedia.");

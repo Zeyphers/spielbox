@@ -111,7 +111,8 @@ button.row:disabled:hover { background: none; }
 }
 @keyframes fade { from { opacity: 0; } }
 .alert {
-  width: 310px; background: var(--card); border-radius: 12px; padding: 18px 16px 16px;
+  width: 340px; max-height: calc(100vh - 40px); overflow-y: auto;
+  background: var(--card); border-radius: 12px; padding: 18px 16px 16px;
   text-align: center; animation: pop .18s ease-out;
   box-shadow: 0 0 0 .5px var(--sep), 0 12px 40px rgba(0,0,0,.28);
 }
@@ -209,7 +210,7 @@ button.row:disabled:hover { background: none; }
         <div class="tile" style="background:linear-gradient(#a1a1a6,#48484a)"><svg><use href="#book"/></svg></div>
         <div class="text">
           <div class="title">Put Wikipedia on the iPod</div>
-          <div class="sub">Turns a Kiwix Wikipedia download into a pack the iPod can read offline</div>
+          <div class="sub">Downloads Wikipedia from Kiwix or converts a .zim file for offline reading</div>
         </div>
         <div class="chev">›</div>
       </button>

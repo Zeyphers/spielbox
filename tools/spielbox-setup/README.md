@@ -81,13 +81,18 @@ done, eject the iPod and choose **Video** on its home screen.
 
 ## Putting Wikipedia on the iPod
 
-Download a Kiwix Wikipedia `.zim` file from
-[download.kiwix.org/zim/wikipedia](https://download.kiwix.org/zim/wikipedia/),
-then choose it in the window. The app converts it into a pack in
-`/.rockbox/wiki/`. On the first run it offers to download the three Python
-packages the converter needs (about 40 MB, using your computer's Python 3)
-and keeps them for next time. When it's done, eject the iPod, open **Games**
-and choose **Wikipedia**.
+Choose **Download Wikipedia** to pick a language (English, Simple English,
+Spanish, French, German, Portuguese, Italian, Japanese, Chinese, or any Kiwix
+language code) and an edition — from **Top articles — summaries only** (around
+280 MB) up to **All articles — full text + pictures** (over 100 GB) — or
+choose a `.zim` file you already downloaded from
+[download.kiwix.org/zim/wikipedia](https://download.kiwix.org/zim/wikipedia/).
+
+The app converts it into a pack in `/.rockbox/wiki/` and deletes any
+temporary `.zim` it downloaded afterwards. On the first run it offers to
+download the three Python packages the converter needs (about 40 MB, using
+your computer's Python 3) and keeps them for next time. When it's done, eject
+the iPod, open **Games** and choose **Wikipedia**.
 
 ## Adding games and ROMs
 
