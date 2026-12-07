@@ -1,29 +1,77 @@
-# Spielbox
+<p align="center">
+  <img src="docs/banner.png" alt="Spielbox: Undertale running on an iPod Classic">
+</p>
 
-Spielbox is firmware for the iPod Classic and iPod Video with a games
-carousel on the home screen: Undertale, DOOM, a block-building game,
-Rockbox's own games, four emulators, a remake of the iPod's Parachute, a
-video player and an offline Wikipedia.
+<p align="center">
+  <a href="https://github.com/Zeyphers/spielbox/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-2ea44f?style=for-the-badge" alt="Download the latest release"></a>
+  <img src="https://img.shields.io/badge/iPod-Classic%20%7C%20Video-555555?style=for-the-badge&logo=apple&logoColor=white" alt="For iPod Classic and iPod Video">
+  <a href="docs/COPYING"><img src="https://img.shields.io/badge/licence-GPL--2.0-blue?style=for-the-badge" alt="GPL-2.0"></a>
+</p>
 
-It is a fork of [PodBox](https://github.com/anthonyfletcher/podbox) by Anthony
-Fletcher, which is itself built on RockPod and [Rockbox](https://www.rockbox.org).
-Everything PodBox does, Spielbox still does: colours that follow the music,
-album and artist art everywhere, instant search, the playlist engine, the
-playback report, Spike, the music quiz, car and dock support. Those are
-PodBox's work, described in [PodBox's own README](docs/podbox/podbox-readme.md).
-This page covers what Spielbox adds.
+Spielbox is firmware for the iPod Classic and iPod Video that adds a games
+carousel to the home screen: **Undertale**, **DOOM**, a block-building game,
+Rockbox's games, four emulators, Parachute, a video player and an offline
+Wikipedia. Your music and everything the iPod already did stay as they are.
 
-| iPod | Generation | Spielbox |
-|---|---|---|
-| **iPod Classic** | 6th / 7th gen (2007–2014) | Everything, Undertale at full speed |
-| **iPod Video** | 5th / 5.5th gen (2005–2006) | Everything; Undertale and DOOM run slower; Undertale needs the 60/80 GB model's 64 MB |
+| Your iPod | Spielbox |
+|---|---|
+| **iPod Classic**, 6th / 7th gen (2007–2014) | Everything, Undertale at full speed |
+| **iPod Video**, 5th / 5.5th gen (2005–2006) | Everything; Undertale and DOOM run slower, and Undertale needs the 60/80 GB model |
+| Nano, Mini, Shuffle, Touch | Not supported: use [Rockbox](https://www.rockbox.org) |
 
-Nothing else. For a Nano, Mini, Shuffle or Touch you want
-[Rockbox](https://www.rockbox.org) itself.
+# Install
+
+## The easy way: the setup app
+
+1. Download the setup app from the
+   [latest release](https://github.com/Zeyphers/spielbox/releases/latest):
+   - **Mac:** `spielbox-setup-macos.zip`. The first time, right-click
+     **Spielbox Setup** and choose **Open**, then **Open** again.
+   - **Windows:** `spielbox-setup-windows.exe`. If SmartScreen warns you,
+     choose **More info**, then **Run anyway**.
+   - **Linux:** `spielbox-setup-linux`. Run `chmod +x spielbox-setup-linux`
+     first.
+2. Plug in the iPod, open the app and choose **Install or update Spielbox**.
+   It works out which iPod you have, puts Spielbox on it, and the first time
+   installs the Rockbox bootloader that starts it.
+3. Eject the iPod and unplug it. If it asks to restart, choose **Yes**.
+
+For Undertale, run the app again and choose **Put Undertale on the iPod**.
+You need your own PC or Mac copy of Undertale (Steam or GOG, version 1.08).
+
+[More on the setup app](#the-setup-app), including what to do on an iPod
+Classic the first time and if the app can't find your iPod.
+
+## The hard way: by hand
+
+1. **Install the Rockbox bootloader, once.** Skip this if your iPod already
+   runs Rockbox, RockPod or PodBox. Open
+   [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility) and on its
+   Installation tab tick only **Bootloader**: installing Rockbox itself would
+   replace Spielbox. The iPod must be formatted for Windows (FAT32); an iPod
+   first set up on a Mac is not, and has to be restored with iTunes on a
+   Windows PC first, which erases it.
+2. **Copy Spielbox on.** Download `spielbox-ipod6g.zip` (Classic) or
+   `spielbox-ipodvideo.zip` (Video) from the
+   [latest release](https://github.com/Zeyphers/spielbox/releases/latest) and
+   unzip it onto the root of the iPod, so the `.rockbox` folder sits next to
+   your music. Updating is the same step. Your settings, music database and
+   saves are kept.
+3. **Add games.** DOOM wants a WAD in `/DOOM`, the emulators want ROMs in
+   `/Games` ([where each goes](#emulators)), and videos go in `/Video`
+   ([how to convert them](#video)). Undertale's pictures have to be converted
+   on a computer, so it always goes through the setup app, which also runs
+   [from a terminal](#from-a-terminal) without its window.
+
+The first boot builds your music and art database in the background, so the
+menus are slower for a while; **System > Background Tasks** shows how far it
+has got.
+
+**Hold Menu and Select together for a second to leave any game.**
 
 ---
 
-# What Spielbox adds
+# What's on it
 
 ## The Games carousel
 
@@ -32,8 +80,6 @@ game. Turn the wheel to pick one and press **Play** to start it, or
 **Select** for its menu, which pops up over the covers: Play, plus the game's
 own options where it has any. Emulator ROMs show up as covers of their own,
 named from the file with release tags such as `(USA) [!]` stripped.
-
-**Hold Menu and Select together for a second to leave any game.**
 
 Undertale, DOOM and PodCraft stop your music while they run: they need the
 memory the music buffer was using.
@@ -150,59 +196,18 @@ of space.
 
 ---
 
-# Installing Spielbox
-
-The easiest way is [the setup app](#the-setup-app): plug in the iPod and
-choose **Install or update Spielbox**. It works out which iPod you have,
-downloads the right zip, puts it on the iPod and, the first time, installs
-the Rockbox bootloader too.
-
-To do it by hand, download the zip for your iPod from the
-[latest release](https://github.com/Zeyphers/spielbox/releases/latest):
-`spielbox-ipod6g.zip` for the Classic, `spielbox-ipodvideo.zip` for the
-Video. Unzip it onto the root of the iPod's disk, so the `.rockbox` folder
-sits next to your music. That is the whole install, and the whole update.
-
-> **First time with Rockbox on this iPod?** By hand, it also needs the
-> Rockbox bootloader, installed once with
-> [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility): on its
-> Installation tab tick only **Bootloader**, since installing Rockbox itself
-> would replace Spielbox. The setup app does this for you. If you already run
-> Rockbox, RockPod or PodBox, unzipping is all you need. Your settings, music
-> database and saves are kept.
->
-> The iPod must be formatted for Windows (FAT32). An iPod first set up on a
-> Mac is not; restore it with iTunes on a Windows PC first, which erases it.
-
-The first boot builds your music and art database in the background, so the
-menus are slower for a while. **System > Background Tasks** shows how far it
-has got. For setting up your library, art, lyrics, themes and the playlist
-engine, see [PodBox's README](docs/podbox/podbox-readme.md); all of it applies
-to Spielbox.
-
 # The setup app
 
 The setup app installs Spielbox and puts Undertale and videos on the iPod.
-Plug the iPod into your computer, then open the app.
+[Download it](#the-easy-way-the-setup-app), plug the iPod in, then open it.
 
-1. Download the setup app for your computer from the
-   [latest release](https://github.com/Zeyphers/spielbox/releases/latest):
-   - **Mac:** `spielbox-setup-macos.zip`. Open it, then right-click
-     **Spielbox Setup**, choose **Open**, then **Open** again. macOS asks the
-     first time because the app is not signed.
-   - **Windows:** `spielbox-setup-windows.exe`. If SmartScreen warns you,
-     choose **More info**, then **Run anyway**.
-   - **Linux:** `spielbox-setup-linux`. Run `chmod +x spielbox-setup-linux`,
-     then `./spielbox-setup-linux`. It needs WebKitGTK 4.1 and libusb, which
-     most desktops already have
-     (`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
-2. The window shows whether it has found the iPod. If it hasn't, plug the
-   iPod in and wait for it to appear as a drive. If it still doesn't, choose
-   **Help Me Connect It** when the app asks: it walks you through putting the
-   iPod in disk mode.
-3. Choose what to do. The app asks before it changes anything on the iPod,
-   says what it is doing at each step, and shows you which buttons to hold
-   when the iPod needs to be in a special mode.
+The window shows whether it has found the iPod. If it hasn't, wait for the
+iPod to appear as a drive. If it still doesn't, choose **Help Me Connect It**
+when the app asks: it walks you through putting the iPod in disk mode. The
+app asks before it changes anything on the iPod, and shows you which buttons
+to hold when the iPod needs to be in a special mode. On Linux it needs
+WebKitGTK 4.1 and libusb, which most desktops already have
+(`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
 
 Running it again is safe: files already on the iPod are skipped, and your
 music, settings and saves are never touched.
@@ -282,6 +287,18 @@ Set `SPIELBOX_VERBOSE=1` to see every step of the Undertale copy, and
 `SPIELBOX_TERMINAL=1` to use the terminal even with no arguments. To build
 the app from source, run `make` in [`tools/spielbox-setup`](tools/spielbox-setup)
 (on Linux this needs `libwebkit2gtk-4.1-dev`).
+
+---
+
+# Built on PodBox
+
+Spielbox is a fork of [PodBox](https://github.com/anthonyfletcher/podbox) by
+Anthony Fletcher, which is itself built on RockPod and
+[Rockbox](https://www.rockbox.org). Everything PodBox does, Spielbox still
+does: colours that follow the music, album and artist art everywhere, instant
+search, the playlist engine, the playback report, Spike, the music quiz, car
+and dock support. [PodBox's own README](docs/podbox/podbox-readme.md) covers
+all of it, including setting up your library, art, lyrics and themes.
 
 ---
 
