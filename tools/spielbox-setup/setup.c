@@ -12,6 +12,7 @@
  *
  *   spielbox-setup [--dry-run] [undertale-folder [ipod-folder]]
  *   spielbox-setup videos [file-or-folder...]
+ *   spielbox-setup install [release-zip]
  *
  * With no arguments it asks which of the two to do. --dry-run reports what
  * it found and writes nothing.
@@ -36,7 +37,11 @@
 #include <unistd.h>
 #define make_dir(p) mkdir((p), 0777)
 #endif
+#ifdef __APPLE__
+#include <sys/mount.h>
+#endif
 
+#include "ui.h"
 #include "ut_audio.h"
 #include "ut_engine.h"
 #include "stb_image.h"
@@ -54,7 +59,7 @@
 volatile uint32_t ut_sim_buttons;
 volatile int ut_sim_owned;
 volatile int ut_frames;
-static int s_pages;
+static int s_pages, s_pages_total;
 static bool s_cache_failed;
 static bool s_verbose;
 
@@ -83,10 +88,23 @@ void ut_log(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
+    if ((hit = strstr(line, " texture pages)")))
+    {
+        while (hit > line && isdigit((unsigned char)hit[-1]))
+            hit--;
+        s_pages_total = atoi(hit);
+    }
     /* A freshly decoded page is written twice, so count by page number. */
     if ((hit = strstr(line, "Cached TXTR page ")) &&
         atoi(hit + 17) + 1 > s_pages)
-        printf("\r  Texture pages built: %d", s_pages = atoi(hit + 17) + 1);
+    {
+        s_pages = atoi(hit + 17) + 1;
+        if (s_pages_total)
+            ui_progress((double)s_pages / s_pages_total,
+                        "%d of %d texture pages", s_pages, s_pages_total);
+        else
+            ui_progress(-1, "%d texture pages", s_pages);
+    }
     if (strstr(line, "Cannot write texture cache") ||
         strstr(line, "Cannot create texture cache"))
         s_cache_failed = true;
@@ -125,7 +143,10 @@ static bool ends_with(const char *s, const char *tail)
     return n >= m && strcmp(s + n - m, tail) == 0;
 }
 
-static bool copy_file(const char *from, const char *to)
+/* Copies through a .part file, adding to *done and showing it against
+ * `total` bytes. */
+static bool copy_file(const char *from, const char *to, long long *done,
+                      long long total)
 {
     static char buf[1 << 20];
     char tmp[PATH_MAX_LEN];
@@ -142,7 +163,12 @@ static bool copy_file(const char *from, const char *to)
         return false;
     }
     while (ok && (n = fread(buf, 1, sizeof(buf), in)) > 0)
+    {
         ok = fwrite(buf, 1, n, out) == n;
+        *done += (long long)n;
+        ui_progress((double)*done / total, "%lld of %lld MB", *done >> 20,
+                    total >> 20);
+    }
     ok = !ferror(in) && ok;
     fclose(in);
     ok = fclose(out) == 0 && ok;
@@ -177,56 +203,6 @@ static void clean_path(char *p)
         p[--n] = '\0';
     if (n > 1 && (p[n - 1] == '/' || p[n - 1] == '\\'))
         p[--n] = '\0';
-}
-
-static bool ask_line(char *out, size_t len)
-{
-    if (!fgets(out, (int)len, stdin))
-        return false;
-    clean_path(out);
-    return out[0] != '\0';
-}
-
-/* The system's own folder picker, or false where there is none. */
-static bool pick_folder(const char *prompt, char *out)
-{
-    char cmd[512];
-    FILE *p;
-
-#if defined(__APPLE__)
-    snprintf(cmd, sizeof(cmd),
-             "osascript -e 'POSIX path of (choose folder with prompt \"%s\")' "
-             "2>/dev/null", prompt);
-#elif defined(_WIN32)
-    snprintf(cmd, sizeof(cmd),
-             "powershell -NoProfile -Command \"Add-Type -AssemblyName "
-             "System.Windows.Forms; $d = New-Object "
-             "System.Windows.Forms.FolderBrowserDialog; $d.Description = '%s'; "
-             "if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }\"", prompt);
-#else
-    snprintf(cmd, sizeof(cmd),
-             "zenity --file-selection --directory --title=\"%s\" 2>/dev/null",
-             prompt);
-#endif
-    if (!(p = popen(cmd, "r")))
-        return false;
-    out[0] = '\0';
-    if (!fgets(out, PATH_MAX_LEN, p))
-        out[0] = '\0';
-    pclose(p);
-    clean_path(out);
-    return out[0] != '\0';
-}
-
-static bool ask_folder(const char *what, char *out)
-{
-    printf("\nCould not find %s on its own.\n", what);
-    if (pick_folder(what, out) && is_dir(out))
-        return true;
-    printf("Drag the folder onto this window (or type its path), then press "
-           "Enter:\n> ");
-    fflush(stdout);
-    return ask_line(out, PATH_MAX_LEN) && is_dir(out);
 }
 
 /* ---- Finding the game ---- */
@@ -357,14 +333,24 @@ static bool is_rockbox_drive(const char *dir)
     return is_dir(p);
 }
 
-static int find_ipods(char found[][PATH_MAX_LEN], int max)
+/* An iPod still on Apple's software, which Install Spielbox can set up. */
+static bool is_apple_ipod(const char *dir)
+{
+    char p[PATH_MAX_LEN];
+    join(p, dir, "iPod_Control");
+    return is_dir(p);
+}
+
+/* iPods with Spielbox (or Rockbox) on them, and with `any` those still on
+ * Apple's software too. */
+static int find_ipods(char found[][PATH_MAX_LEN], int max, bool any)
 {
     int n = 0;
 #ifdef _WIN32
     for (char d = 'A'; d <= 'Z' && n < max; d++)
     {
         char root[4] = { d, ':', '\\', 0 };
-        if (is_rockbox_drive(root))
+        if (is_rockbox_drive(root) || (any && is_apple_ipod(root)))
             snprintf(found[n++], PATH_MAX_LEN, "%s", root);
     }
 #else
@@ -398,7 +384,7 @@ static int find_ipods(char found[][PATH_MAX_LEN], int max)
             if (e->d_name[0] == '.')
                 continue;
             join(p, bases[b], e->d_name);
-            if (is_rockbox_drive(p))
+            if (is_rockbox_drive(p) || (any && is_apple_ipod(p)))
                 snprintf(found[n++], PATH_MAX_LEN, "%s", p);
         }
         closedir(d);
@@ -407,33 +393,217 @@ static int find_ipods(char found[][PATH_MAX_LEN], int max)
     return n;
 }
 
-static bool choose_ipod(char *out)
-{
-    char found[8][PATH_MAX_LEN], line[16];
-    int n = find_ipods(found, 8);
+/* ---- Other programs: curl, ffmpeg, unzip and the file pickers ---- */
 
-    if (n == 1)
+typedef void (*line_fn)(const char *line, void *arg);
+
+static void split_lines(const char *buf, size_t len, char *line, size_t *n,
+                        line_fn fn, void *arg)
+{
+    for (size_t i = 0; i < len; i++)
     {
-        snprintf(out, PATH_MAX_LEN, "%s", found[0]);
-        return true;
-    }
-    if (n > 1)
-    {
-        printf("\nMore than one Rockbox player is connected:\n");
-        for (int i = 0; i < n; i++)
-            printf("  %d. %s\n", i + 1, found[i]);
-        printf("Which one? ");
-        fflush(stdout);
-        if (fgets(line, sizeof(line), stdin) && atoi(line) >= 1 &&
-            atoi(line) <= n)
+        if (buf[i] == '\n' || buf[i] == '\r')
         {
-            snprintf(out, PATH_MAX_LEN, "%s", found[atoi(line) - 1]);
+            line[*n] = '\0';
+            if (*n && fn)
+                fn(line, arg);
+            *n = 0;
+        }
+        else if (*n + 1 < PATH_MAX_LEN)
+            line[(*n)++] = buf[i];
+    }
+}
+
+/* Runs `cmd` with no window of its own, handing `fn` each line it prints
+ * on stdout or stderr, split at \n or \r so progress bars come through;
+ * its exit code, or -1 when it could not start. */
+static int run(const char *cmd, line_fn fn, void *arg)
+{
+    char buf[512], line[PATH_MAX_LEN];
+    size_t n = 0;
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    HANDLE rd, wr;
+    DWORD got, code = (DWORD)-1;
+    char *cl = _strdup(cmd);
+
+    if (!cl || !CreatePipe(&rd, &wr, &sa, 0))
+        return free(cl), -1;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wr;
+    if (!CreateProcessA(NULL, cl, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL,
+                        NULL, &si, &pi))
+    {
+        CloseHandle(rd), CloseHandle(wr), free(cl);
+        return -1;
+    }
+    CloseHandle(wr);
+    free(cl);
+    while (ReadFile(rd, buf, sizeof(buf), &got, NULL) && got)
+        split_lines(buf, got, line, &n, fn, arg);
+    split_lines("\n", 1, line, &n, fn, arg);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess), CloseHandle(pi.hThread);
+    return (int)code;
+#else
+    char full[4 * PATH_MAX_LEN + 8];
+    size_t got;
+    FILE *p;
+    int rc;
+
+    snprintf(full, sizeof(full), "%s 2>&1", cmd);
+    if (!(p = popen(full, "r")))
+        return -1;
+    while ((got = fread(buf, 1, sizeof(buf), p)) > 0)
+        split_lines(buf, got, line, &n, fn, arg);
+    split_lines("\n", 1, line, &n, fn, arg);
+    rc = pclose(p);
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+#endif
+}
+
+struct picked
+{
+    void (*add)(const char *path, void *arg);
+    void *arg;
+    int n;
+};
+
+/* A picker prints errors too: only a line naming something that exists is
+ * a choice. */
+static void picked_line(const char *line, void *arg)
+{
+    struct picked *p = arg;
+    char path[PATH_MAX_LEN];
+
+    snprintf(path, sizeof(path), "%s", line);
+    clean_path(path);
+    if (path[0] && (is_dir(path) || file_size(path) >= 0))
+        p->add(path, p->arg), p->n++;
+}
+
+/* The system's own picker, for a folder or for files (and folders) to
+ * convert: how many were chosen, or -1 where there is no picker. */
+static int pick(bool folder, const char *prompt,
+                void (*add)(const char *path, void *arg), void *arg)
+{
+    char cmd[1024];
+    struct picked p = { add, arg, 0 };
+    int n = ui_pick(folder, prompt, add, arg), rc;
+
+    if (n >= 0)
+        return n;
+#if defined(__APPLE__)
+    snprintf(cmd, sizeof(cmd), folder ?
+             "osascript -e 'POSIX path of (choose folder with prompt \"%s\")'" :
+             "osascript -e 'set fs to choose file with prompt \"%s\" with "
+             "multiple selections allowed' -e 'set out to \"\"' -e 'repeat "
+             "with f in fs' -e 'set out to out & POSIX path of f & linefeed' "
+             "-e 'end repeat' -e 'return out'", prompt);
+#elif defined(_WIN32)
+    /* An invisible topmost owner keeps the dialog in front of the window. */
+    snprintf(cmd, sizeof(cmd),
+             "powershell -NoProfile -STA -Command \"[Console]::OutputEncoding "
+             "= [Text.Encoding]::UTF8; Add-Type -AssemblyName "
+             "System.Windows.Forms; $f = New-Object System.Windows.Forms.Form "
+             "-Property @{TopMost=$true}; %s; if ($d.ShowDialog($f) -eq 'OK') "
+             "{ %s }\"", folder ?
+             "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+             "$d.Description = '%s'" :
+             "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+             "$d.Multiselect = $true; $d.Title = '%s'",
+             folder ? "$d.SelectedPath" : "$d.FileNames");
+    {
+        char tmp[1024];
+
+        snprintf(tmp, sizeof(tmp), cmd, prompt);
+        snprintf(cmd, sizeof(cmd), "%s", tmp);
+    }
+#else
+    snprintf(cmd, sizeof(cmd),
+             "zenity --file-selection %s --title=\"%s\" 2>/dev/null",
+             folder ? "--directory" : "--multiple --separator='\n'", prompt);
+#endif
+    rc = run(cmd, picked_line, &p);
+    /* No picker at all: the shell's "not found", or PowerShell missing. */
+    return p.n == 0 && (rc == 127 || rc == -1) ? -1 : p.n;
+}
+
+static void take_path(const char *path, void *arg)
+{
+    snprintf(arg, PATH_MAX_LEN, "%s", path);
+}
+
+/* A folder the player chooses with the picker, or types where there is
+ * none. */
+static bool pick_folder(const char *prompt, char *out)
+{
+    int n;
+
+    out[0] = '\0';
+    if ((n = pick(true, prompt, take_path, out)) > 0)
+        return is_dir(out);
+    if (n == 0 || !ui_text("Type the folder's path (or drag it onto this "
+                           "window), then press Enter:", out, PATH_MAX_LEN))
+        return false;
+    clean_path(out);
+    return is_dir(out);
+}
+
+/* The iPod to write to: the one plugged in, or the one the player picks.
+ * With none plugged in it says how, and waits. `any` takes an iPod without
+ * Spielbox too, for installing it. */
+static bool get_ipod(char *out, bool any)
+{
+    static const char *const waiting[] = {
+        "Try Again", "Choose the iPod's Drive…", "Cancel"
+    };
+    char found[8][PATH_MAX_LEN];
+    const char *names[8];
+    int n, k;
+
+    for (;;)
+    {
+        n = find_ipods(found, 8, any);
+        if (n == 0 && find_ipods(found, 8, true) > 0)
+        {
+            ui_say("%s does not have Spielbox on it yet.", found[0]);
+            return false;
+        }
+        if (n == 1)
+        {
+            snprintf(out, PATH_MAX_LEN, "%s", found[0]);
             return true;
         }
-        return false;
+        if (n > 1)
+        {
+            for (int i = 0; i < n; i++)
+                names[i] = found[i];
+            k = ui_choose("More than one iPod with Spielbox is plugged in. "
+                          "Which one should setup use?", names, n);
+            if (k < 0)
+                return false;
+            snprintf(out, PATH_MAX_LEN, "%s", found[k]);
+            return true;
+        }
+        k = ui_choose("Your iPod is not showing up. Plug it into this "
+                      "computer with its USB cable, wait until it appears as "
+                      "a drive, then choose Try Again.", waiting, 3);
+        if (k == 1 && pick_folder("Choose your iPod", out))
+        {
+            if (is_rockbox_drive(out) || (any && is_apple_ipod(out)))
+                return true;
+            ui_say("%s has no .rockbox folder, so Spielbox is not on it. "
+                   "Install Spielbox on the iPod first (see the README).", out);
+        }
+        else if (k != 0 && k != 1)
+            return false;
     }
-    return ask_folder("your iPod (the drive with a .rockbox folder)", out) &&
-           is_rockbox_drive(out);
 }
 
 /* ---- The work ---- */
@@ -540,7 +710,6 @@ static void fetch_covers(const char *ipod)
     make_dir(tmp);
     join(dir, tmp, "covers");
     make_dir(dir);
-    printf("\nFetching cover art for the Games menu ...\n");
     for (size_t i = 0; i < sizeof(covers) / sizeof(covers[0]); i++)
     {
         const struct cover *c = &covers[i];
@@ -549,47 +718,36 @@ static void fetch_covers(const char *ipod)
         join(out, dir, tmp);
         if (file_size(out) > 0)
         {
-            printf("  %-10s already has a cover, kept\n", c->name);
+            ui_say("%s already has a cover, kept", c->name);
             continue;
         }
         snprintf(tmp, sizeof(tmp), "%s.download", out);
         /* curl ships with macOS, Windows 10 and later, and most Linux. */
         snprintf(cmd, sizeof(cmd), "curl -fsSL --max-time 30 -o \"%s\" \"%s\"",
                  tmp, c->url);
-        if (system(cmd) == 0 && make_cover(tmp, c, out))
-            printf("  %-10s %s\n", c->name, out);
+        if (run(cmd, NULL, NULL) == 0 && make_cover(tmp, c, out))
+            ui_say("%s: done", c->name);
         else
         {
             remove(out);
-            printf("  %-10s could not download its cover; the game's own "
-                   "picture is used\n", c->name);
+            ui_say("%s: could not download its cover; the game's own "
+                   "picture is used", c->name);
         }
         remove(tmp);
     }
 }
 
-static void finish(int code)
-{
-    printf("\nPress Enter to close.");
-    fflush(stdout);
-    getchar();
-    fflush(NULL);
-    _Exit(code);
-}
-
 /* ---- Videos: anything ffmpeg can read, converted to the MPEG the iPod's
- * Video screen plays and written to /Video. ffmpeg is the player's own if
- * this computer has one, else a build downloaded once into tool_dir(). */
+ * Video screen plays and written to /Video. ffmpeg is this computer's own
+ * if it has one, else a build downloaded once into tool_dir(). */
 
 #define VIDEO_MAX 256
 
 #ifdef _WIN32
-#define NO_OUTPUT " >NUL 2>&1"
 #define FFMPEG_EXE "ffmpeg.exe"
 #define FFMPEG_URL "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 #define FFMPEG_MB 120
 #else
-#define NO_OUTPUT " >/dev/null 2>&1"
 #define FFMPEG_EXE "ffmpeg"
 #define RIEDL "https://ffmpeg.martin-riedl.de/redirect/latest/"
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -610,13 +768,19 @@ static const char *const video_exts[] = {
 };
 
 static char s_ffmpeg[PATH_MAX_LEN];
+static const char *s_self;
+static char s_videos[VIDEO_MAX][PATH_MAX_LEN];
+static int s_nvideos;
 
-/* `s` quoted for the shell system() runs: single quotes on macOS and Linux,
- * double quotes on Windows, where no file name can hold one. */
+/* `s` quoted for a command line: single quotes for the shell on macOS and
+ * Linux, double quotes on Windows, where no file name can hold one. */
 static void quote(char *out, size_t len, const char *s)
 {
 #ifdef _WIN32
-    snprintf(out, len, "\"%s\"", s);
+    /* A closing backslash would escape the quote: E:\ becomes "E:\\". */
+    size_t n = strlen(s);
+
+    snprintf(out, len, "\"%s%s\"", s, n && s[n - 1] == '\\' ? "\\" : "");
 #else
     size_t n = 0;
 
@@ -628,20 +792,6 @@ static void quote(char *out, size_t len, const char *s)
             out[n++] = *s;
     out[n++] = '\'';
     out[n] = '\0';
-#endif
-}
-
-static int run(const char *cmd)
-{
-#ifdef _WIN32
-    /* cmd.exe drops the first and last quote of a line that starts with
-     * one, so the whole line is quoted once more. */
-    char line[4 * PATH_MAX_LEN];
-
-    snprintf(line, sizeof(line), "\"%s\"", cmd);
-    return system(line);
-#else
-    return system(cmd);
 #endif
 }
 
@@ -720,36 +870,46 @@ static bool find_file(const char *dir, const char *name, char *out, int depth)
 
 static bool ffmpeg_runs(const char *path)
 {
-    char q[PATH_MAX_LEN + 8], cmd[PATH_MAX_LEN + 64];
+    char q[PATH_MAX_LEN + 8], cmd[PATH_MAX_LEN + 32];
 
     quote(q, sizeof(q), path);
-    snprintf(cmd, sizeof(cmd), "%s -version" NO_OUTPUT, q);
-    return run(cmd) == 0;
+    snprintf(cmd, sizeof(cmd), "%s -version", q);
+    return run(cmd, NULL, NULL) == 0;
 }
 
-static void ffmpeg_help(void)
-{
-    printf("\nInstall ffmpeg yourself, then run this again:\n"
+static const char ffmpeg_help[] =
+    "Install ffmpeg yourself, then run setup again. "
 #ifdef _WIN32
-           "  Download \"ffmpeg-release-essentials.zip\" from\n"
-           "  https://www.gyan.dev/ffmpeg/builds/ , open it, and copy\n"
-           "  bin\\ffmpeg.exe into the folder this program is in.\n"
+    "Download \"ffmpeg-release-essentials.zip\" from "
+    "https://www.gyan.dev/ffmpeg/builds/, open it, and copy bin\\ffmpeg.exe "
+    "into the folder setup is in.";
 #elif defined(__APPLE__)
-           "  Download it from https://ffmpeg.org/download.html , or if you\n"
-           "  use Homebrew, run: brew install ffmpeg\n"
+    "Download it from https://ffmpeg.org/download.html, or if you use "
+    "Homebrew, run: brew install ffmpeg";
 #else
-           "  Ubuntu or Debian:  sudo apt install ffmpeg\n"
-           "  Fedora:            sudo dnf install ffmpeg\n"
-           "  Arch:              sudo pacman -S ffmpeg\n"
+    "On Ubuntu or Debian: sudo apt install ffmpeg. On Fedora: sudo dnf "
+    "install ffmpeg. On Arch: sudo pacman -S ffmpeg.";
 #endif
-           );
+
+/* curl's progress bar ends in a percentage. */
+static void download_line(const char *line, void *arg)
+{
+    const char *pc = strrchr(line, '%');
+
+    if (pc && pc > line)
+    {
+        while (pc > line && (isdigit((unsigned char)pc[-1]) || pc[-1] == '.'))
+            pc--;
+        ui_progress(atof(pc) / 100.0, "%.0f%%", atof(pc));
+    }
 }
 
-/* ffmpeg into s_ffmpeg: a copy downloaded earlier, this computer's own, or
- * a fresh download once the player agrees. SPIELBOX_FFMPEG_URL names another
- * zip to download (a mirror, or a file:// URL to test with) and skips the
+/* ffmpeg into s_ffmpeg: a copy downloaded earlier, one next to setup, this
+ * computer's own, or a fresh download once the player agrees. NULL on
+ * success, else what went wrong. SPIELBOX_FFMPEG_URL names another zip to
+ * download (a mirror, or a file:// URL to test with) and skips the
  * computer's own. */
-static bool get_ffmpeg(const char *self)
+static const char *get_ffmpeg(void)
 {
     static const char *const known[] = {
 #ifdef _WIN32
@@ -759,105 +919,89 @@ static bool get_ffmpeg(const char *self)
         "/usr/bin/ffmpeg",
 #endif
     };
+    static const char *const ask[] = { "Download ffmpeg", "Cancel" };
     const char *url = getenv("SPIELBOX_FFMPEG_URL");
     char dir[PATH_MAX_LEN], zip[PATH_MAX_LEN], here[PATH_MAX_LEN];
     char qz[PATH_MAX_LEN + 8], qd[PATH_MAX_LEN + 8], cmd[4 * PATH_MAX_LEN];
-    char line[16];
-    const char *slash;
+    char question[512];
+    const char *slash = s_self ? strrchr(s_self, '/') : NULL;
 
     tool_dir(dir);
     if (find_file(dir, FFMPEG_EXE, s_ffmpeg, 4) && ffmpeg_runs(s_ffmpeg))
-        return true;
-    /* Next to this program, where the help above says to put it. */
-    slash = strrchr(self, '/');
+        return NULL;
 #ifdef _WIN32
-    if (strrchr(self, '\\') > slash)
-        slash = strrchr(self, '\\');
+    if (s_self && strrchr(s_self, '\\') > slash)
+        slash = strrchr(s_self, '\\');
 #endif
-    if (slash)
+    if (slash && !url)
     {
-        snprintf(here, sizeof(here), "%.*s", (int)(slash - self), self);
+        snprintf(here, sizeof(here), "%.*s", (int)(slash - s_self), s_self);
         join(s_ffmpeg, here, FFMPEG_EXE);
-        if (!url && file_size(s_ffmpeg) > 0 && ffmpeg_runs(s_ffmpeg))
-            return true;
+        if (file_size(s_ffmpeg) > 0 && ffmpeg_runs(s_ffmpeg))
+            return NULL;
     }
     for (size_t i = 0; !url && i < sizeof(known) / sizeof(known[0]); i++)
         if (ffmpeg_runs(known[i]))
         {
             snprintf(s_ffmpeg, sizeof(s_ffmpeg), "%s", known[i]);
-            return true;
+            return NULL;
         }
 
-    printf("\nTo convert videos this uses ffmpeg, a free video converter, and\n"
-           "this computer does not have it yet. Download it now? It is about\n"
-           "%d MB and is kept for next time in\n  %s\n"
-           "Press Enter to download it, or type n and press Enter to stop: ",
-           FFMPEG_MB, dir);
-    if (fgets(line, sizeof(line), stdin) && tolower((unsigned char)line[0]) == 'n')
-    {
-        ffmpeg_help();
-        return false;
-    }
+    snprintf(question, sizeof(question),
+             "To convert videos, setup uses ffmpeg, a free video converter, "
+             "and this computer does not have it yet. Download it now? It is "
+             "about %d MB, and is kept for next time.", FFMPEG_MB);
+    if (ui_choose(question, ask, 2) != 0)
+        return "ffmpeg was not downloaded.";
+    ui_say("Downloading ffmpeg into %s", dir);
     make_dirs(dir);
     join(zip, dir, "ffmpeg.zip");
     quote(qz, sizeof(qz), zip);
     quote(qd, sizeof(qd), dir);
     snprintf(cmd, sizeof(cmd), "curl -fL --retry 3 --progress-bar -o %s \"%s\"",
              qz, url ? url : FFMPEG_URL);
-    if (run(cmd) != 0)
-    {
-        printf("\nThe download did not work. Check the internet connection.\n");
-        ffmpeg_help();
-        return false;
-    }
+    if (run(cmd, download_line, NULL) != 0)
+        return "The download did not work. Check the internet connection.";
 #ifdef _WIN32
-    snprintf(cmd, sizeof(cmd), "tar -xf %s -C %s" NO_OUTPUT, qz, qd);
+    snprintf(cmd, sizeof(cmd), "tar -xf %s -C %s", qz, qd);
 #else
-    snprintf(cmd, sizeof(cmd), "unzip -o -q %s -d %s" NO_OUTPUT, qz, qd);
+    snprintf(cmd, sizeof(cmd), "unzip -o -q %s -d %s", qz, qd);
 #endif
-    if (run(cmd) != 0 || !find_file(dir, FFMPEG_EXE, s_ffmpeg, 4))
-    {
-        printf("\nCould not unpack ffmpeg.\n");
-        ffmpeg_help();
-        return false;
-    }
+    if (run(cmd, NULL, NULL) != 0 || !find_file(dir, FFMPEG_EXE, s_ffmpeg, 4))
+        return "Could not unpack ffmpeg.";
     remove(zip);
 #ifndef _WIN32
     chmod(s_ffmpeg, 0755);
 #endif
     if (!ffmpeg_runs(s_ffmpeg))
-    {
-        printf("\nThe downloaded ffmpeg does not run on this computer.\n");
-        ffmpeg_help();
-        return false;
-    }
-    printf("ffmpeg is ready.\n");
-    return true;
+        return "The downloaded ffmpeg does not run on this computer.";
+    ui_say("ffmpeg is ready.");
+    return NULL;
 }
 
-/* Adds `path` to the list, or a folder's videos. */
-static void add_video(char list[][PATH_MAX_LEN], int *n, const char *path)
+/* Adds a video, or a folder's videos, to s_videos. */
+static void add_video(const char *path, void *arg)
 {
     if (is_dir(path))
     {
         DIR *d = opendir(path);
         struct dirent *e;
 
-        while (d && (e = readdir(d)) && *n < VIDEO_MAX)
+        while (d && (e = readdir(d)) && s_nvideos < VIDEO_MAX)
             if (e->d_name[0] != '.' && is_video(e->d_name))
-                join(list[(*n)++], path, e->d_name);
+                join(s_videos[s_nvideos++], path, e->d_name);
         if (d)
             closedir(d);
     }
-    else if (file_size(path) > 0 && *n < VIDEO_MAX)
-        snprintf(list[(*n)++], PATH_MAX_LEN, "%s", path);
+    else if (file_size(path) > 0 && s_nvideos < VIDEO_MAX)
+        snprintf(s_videos[s_nvideos++], PATH_MAX_LEN, "%s", path);
     else if (path[0])
-        printf("  Not a file: %s\n", path);
+        ui_say("Not a file: %s", path);
 }
 
-/* Paths dropped or typed on one line: quoted, or with spaces escaped by a
+/* Paths typed or dropped on one line: quoted, or with spaces escaped by a
  * backslash as macOS and Linux terminals drop them. */
-static void add_typed(char list[][PATH_MAX_LEN], int *n, const char *line)
+static void add_typed(const char *line)
 {
     char p[PATH_MAX_LEN];
 
@@ -883,42 +1027,29 @@ static void add_typed(char list[][PATH_MAX_LEN], int *n, const char *line)
             line++;
         p[k] = '\0';
         if (k)
-            add_video(list, n, p);
+            add_video(p, NULL);
     }
 }
 
-/* The system's own file picker, many files at once; the count chosen. */
-static int pick_videos(char list[][PATH_MAX_LEN])
+/* Until at least one video is chosen; false when the player gives up. */
+static bool choose_videos(void)
 {
-    const char *cmd =
-#if defined(__APPLE__)
-        "osascript -e 'set fs to choose file with prompt \"Choose the videos "
-        "to put on your iPod\" with multiple selections allowed' -e 'set out "
-        "to \"\"' -e 'repeat with f in fs' -e 'set out to out & POSIX path of "
-        "f & linefeed' -e 'end repeat' -e 'return out' 2>/dev/null";
-#elif defined(_WIN32)
-        "powershell -NoProfile -Command \"Add-Type -AssemblyName "
-        "System.Windows.Forms; $d = New-Object "
-        "System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; "
-        "$d.Title = 'Choose the videos to put on your iPod'; "
-        "if ($d.ShowDialog() -eq 'OK') { $d.FileNames }\"";
-#else
-        "zenity --file-selection --multiple --separator='\n' "
-        "--title='Choose the videos to put on your iPod' 2>/dev/null";
-#endif
-    char line[PATH_MAX_LEN];
-    FILE *p = popen(cmd, "r");
-    int n = 0;
+    static const char *const again[] = { "Choose Videos…", "Cancel" };
+    char line[4 * PATH_MAX_LEN];
 
-    while (p && fgets(line, sizeof(line), p))
+    for (;;)
     {
-        clean_path(line);
-        if (line[0])
-            add_video(list, &n, line);
+        if (pick(false, "Choose the videos to put on your iPod", add_video,
+                 NULL) < 0 &&
+            ui_text("Type the path of a video, or of a folder of videos (or "
+                    "drag it onto this window), then press Enter:",
+                    line, sizeof(line)))
+            add_typed(line);
+        if (s_nvideos)
+            return true;
+        if (ui_choose("No videos were chosen.", again, 2) != 0)
+            return false;
     }
-    if (p)
-        pclose(p);
-    return n;
 }
 
 /* A FAT-safe name for the converted file: the source's, minus its
@@ -940,220 +1071,249 @@ static void video_name(const char *src, char *out, size_t len)
     snprintf(out + n, len - n, ".mpg");
 }
 
-/* Waits for an iPod to be plugged in, telling the player how; a path
- * typed or dropped at the prompt is taken instead. */
-static bool wait_for_ipod(char *out)
+struct convert
 {
-    char found[8][PATH_MAX_LEN];
+    double length;
+    char last[256];
+};
 
-    while (find_ipods(found, 8) == 0)
+/* ffmpeg's -progress lines (out_time_us=) against the input's Duration;
+ * any other line is kept in case it is the error. */
+static void convert_line(const char *line, void *arg)
+{
+    struct convert *c = arg;
+    const char *d = strstr(line, "Duration: ");
+    int h, m, at;
+    double s;
+
+    if (d && !c->length && sscanf(d + 10, "%d:%d:%lf", &h, &m, &s) == 3)
+        c->length = h * 3600 + m * 60 + s;
+    else if (strncmp(line, "out_time_us=", 12) == 0)
     {
-        printf("\nYour iPod is not showing up. Plug it into this computer with "
-               "its USB cable,\nwait until it appears as a drive, then press "
-               "Enter. (If it is already\nthere, drag it onto this window and "
-               "press Enter.)\n> ");
-        if (!fgets(out, PATH_MAX_LEN, stdin))
-            return false;
-        clean_path(out);
-        if (out[0])
-            return is_rockbox_drive(out);
+        at = (int)(atoll(line + 12) / 1000000);
+        if (c->length > 0)
+            ui_progress(at / c->length > 1 ? 1 : at / c->length,
+                        "%d:%02d of %d:%02d", at / 60, at % 60,
+                        (int)c->length / 60, (int)c->length % 60);
+        else
+            ui_progress(-1, "%d:%02d", at / 60, at % 60);
     }
-    return choose_ipod(out);
+    else if (!strchr(line, '='))
+        snprintf(c->last, sizeof(c->last), "%s", line);
 }
 
-static int put_videos(int argc, char **argv, const char *self)
+/* Converts the files named, or the ones the player picks, into /Video. */
+static int do_videos(int argc, char **argv)
 {
-    static char list[VIDEO_MAX][PATH_MAX_LEN];
     char ipod[PATH_MAX_LEN], dir[PATH_MAX_LEN], name[256], out[PATH_MAX_LEN];
     char part[PATH_MAX_LEN], qi[PATH_MAX_LEN + 8], qo[PATH_MAX_LEN + 8];
-    char qf[PATH_MAX_LEN + 8], cmd[4 * PATH_MAX_LEN], line[PATH_MAX_LEN];
-    int n = 0, done = 0, kept = 0, failed = 0;
+    char qf[PATH_MAX_LEN + 8], cmd[4 * PATH_MAX_LEN], failures[1024] = "";
+    const char *err;
+    int done = 0, kept = 0, failed = 0;
 
-    if (!wait_for_ipod(ipod))
+    s_nvideos = 0;
+    ui_step("Finding your iPod");
+    if (!get_ipod(ipod, false))
     {
-        printf("\nThat is not a Rockbox player: there is no .rockbox folder "
-               "on it. Install\nSpielbox first (see README), then run this "
-               "again.\n");
+        ui_done(false, "No iPod with Spielbox", "Plug in the iPod with "
+                "Spielbox on it, then try again. An iPod without Spielbox "
+                "needs Install Spielbox first.");
         return 1;
     }
-    printf("\niPod found: %s\n", ipod);
-    if (!get_ffmpeg(self))
+    ui_say("%s", ipod);
+    ui_step("Getting the video converter");
+    if ((err = get_ffmpeg()))
+    {
+        ui_done(false, "No video converter", "%s\n\n%s", err, ffmpeg_help);
         return 1;
-
+    }
     for (int i = 0; i < argc; i++)
-        add_video(list, &n, argv[i]);
-    if (n == 0)
+        add_video(argv[i], NULL);
+    ui_step("Choosing videos");
+    if (!s_nvideos && !choose_videos())
     {
-        printf("\nChoose the videos to put on your iPod in the window that "
-               "opens.\n");
-        n = pick_videos(list);
-    }
-    if (n == 0)
-    {
-        printf("Drag the videos (or a folder of them) onto this window, then "
-               "press Enter:\n> ");
-        if (fgets(line, sizeof(line), stdin))
-            add_typed(list, &n, line);
-    }
-    if (n == 0)
-    {
-        printf("\nNo videos chosen.\n");
+        ui_done(false, "No videos chosen", "Nothing was put on the iPod.");
         return 1;
     }
+    ui_say("%d chosen", s_nvideos);
 
     join(dir, ipod, "Video");
     make_dir(dir);
     quote(qf, sizeof(qf), s_ffmpeg);
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < s_nvideos; i++)
     {
-        video_name(list[i], name, sizeof(name));
+        struct convert c = { 0, "" };
+
+        video_name(s_videos[i], name, sizeof(name));
         join(out, dir, name);
-        printf("\n%d of %d: %s\n", i + 1, n, name);
+        ui_step("Converting %d of %d: %s", i + 1, s_nvideos, name);
         if (file_size(out) > 0)
         {
-            printf("  already on the iPod, skipped\n");
+            ui_say("Already on the iPod, skipped");
             kept++;
             continue;
         }
         snprintf(part, sizeof(part), "%s.part", out);
-        quote(qi, sizeof(qi), list[i]);
+        quote(qi, sizeof(qi), s_videos[i]);
         quote(qo, sizeof(qo), part);
         /* Fit inside the 320x240 screen, at most 30 frames a second, as
          * MPEG-2 video with MPEG audio layer 2 in an MPEG program stream. */
         snprintf(cmd, sizeof(cmd),
-                 "%s -hide_banner -loglevel error -stats -y -i %s "
-                 "-map 0:v:0 -map 0:a:0? -sn -dn "
+                 "%s -hide_banner -nostdin -nostats -progress pipe:1 -y "
+                 "-i %s -map 0:v:0 -map 0:a:0? -sn -dn "
                  "-vf scale=320:240:force_original_aspect_ratio=decrease:"
                  "force_divisible_by=2 -fpsmax 30 "
                  "-c:v mpeg2video -b:v 1000k -maxrate 1500k -bufsize 1835k "
                  "-c:a mp2 -b:a 192k -ar 44100 -ac 2 -f mpeg %s",
                  qf, qi, qo);
-        if (run(cmd) == 0 && file_size(part) > 0 && rename(part, out) == 0)
+        if (run(cmd, convert_line, &c) == 0 && file_size(part) > 0 &&
+            rename(part, out) == 0)
+        {
+            ui_progress(1, "Done");
             done++;
+        }
         else
         {
             remove(part);
-            printf("  could not convert this one\n");
+            ui_fail("Could not convert this one%s%s", c.last[0] ? ": " : ".",
+                    c.last);
+            snprintf(failures + strlen(failures),
+                     sizeof(failures) - strlen(failures), "\n%s", name);
             failed++;
         }
     }
 
-    printf("\nDone: %d converted, %d already there", done, kept);
-    if (failed)
-        printf(", %d could not be converted", failed);
-    printf(".\nThey are in %s.\n\nEject the iPod, then choose Video on its "
-           "home screen.\n", dir);
-    return failed && !done ? 1 : 0;
+    if (failed && !done && !kept)
+    {
+        ui_done(false, "The videos could not be converted",
+                "ffmpeg could not read them. They may be damaged, or not "
+                "videos at all.%s", failures);
+        return 1;
+    }
+    ui_done(true, "Your videos are on the iPod",
+            "%d converted%s%d already there.%s%s\n\nEject the iPod, then "
+            "choose Video on its home screen.", done, ", ", kept,
+            failed ? "\n\nThese could not be converted:" : "", failures);
+    return 0;
 }
 
-int main(int argc, char **argv)
+/* ---- Undertale ---- */
+
+static int do_undertale(const char *src_arg, const char *ipod_arg,
+                        bool dry_run)
 {
     char src[PATH_MAX_LEN], data[PATH_MAX_LEN], ipod[PATH_MAX_LEN];
     char dest[PATH_MAX_LEN], to[PATH_MAX_LEN], from[PATH_MAX_LEN];
     const char *data_name;
     int bc, copied = 0, kept = 0, songs = 0;
-    bool dry_run;
-    long long bytes = 0;
+    long long total = 0, done = 0;
     DIR *d;
     struct dirent *e;
     int rc;
 
-    ut_heap_init(NULL, POOL_BYTES);
-    s_verbose = getenv("SPIELBOX_VERBOSE") != NULL;
-    if ((dry_run = argc > 1 && strcmp(argv[1], "--dry-run") == 0))
-        argc--, argv++;
-    setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc > 1 && strcmp(argv[1], "videos") == 0)
-        finish(put_videos(argc - 2, argv + 2, argv[0]));
-    if (argc == 1 && !dry_run)
-    {
-        char line[16];
-
-        printf("Spielbox setup\n"
-               "==============\n"
-               "Plug in your iPod (with Spielbox on it) before you go on.\n\n"
-               "What would you like to do?\n"
-               "  1. Put Undertale on the iPod\n"
-               "  2. Put videos on the iPod\n"
-               "Type 1 or 2, then press Enter: ");
-        if (fgets(line, sizeof(line), stdin) && line[0] == '2')
-            finish(put_videos(0, NULL, argv[0]));
-        printf("\n");
-    }
-    printf("Spielbox setup: Undertale\n"
-           "=========================\n"
-           "This copies your own copy of Undertale onto your iPod, and fetches\n"
-           "cover art for Undertale and DOOM. Your saves on the iPod are left\n"
-           "alone.\n");
-
     /* 1. The game */
-    if (argc > 1)
-        snprintf(src, sizeof(src), "%s", argv[1]), clean_path(src);
-    if (!(argc > 1 ? game_folder(src, src, data) : find_game(src, data)))
+    ui_step("Finding Undertale");
+    if (src_arg)
+        snprintf(src, sizeof(src), "%s", src_arg), clean_path(src);
+    if (!(src_arg ? game_folder(src, src, data) : find_game(src, data)))
     {
+        static const char *const choose[] = { "Choose Folder…", "Cancel" };
         char picked[PATH_MAX_LEN];
-        if (!ask_folder("your Undertale folder", picked) ||
+
+        if (ui_choose("Setup could not find Undertale in your Steam or GOG "
+                      "library. Choose the folder Undertale is installed in.",
+                      choose, 2) != 0)
+        {
+            ui_done(false, "Undertale not found", "Nothing was copied.");
+            return 1;
+        }
+        if (!pick_folder("Choose your Undertale folder", picked) ||
             !game_folder(picked, src, data))
         {
-            printf("\nNo game.ios, data.win or game.unx there. Point me at the "
-                   "folder Steam\nor GOG installed Undertale into.\n");
-            finish(1);
+            ui_done(false, "Undertale not found", "There is no game.ios, "
+                    "data.win or game.unx in that folder. Choose the folder "
+                    "Steam or GOG installed Undertale into.");
+            return 1;
         }
     }
+    ui_say("%s", src);
     bc = bytecode_version(data);
-    printf("\nUndertale found:  %s\n", src);
     if (bc != 16 && bc != 17)
     {
-        printf("\nThis data file is GameMaker bytecode version %d; Spielbox "
-               "runs versions\n16 and 17 (the Steam and GOG PC release, "
-               "1.08). Console and Game Pass\nversions will not work.\n", bc);
-        finish(1);
+        ui_done(false, "This Undertale will not run", "Its data file is "
+                "GameMaker bytecode version %d; Spielbox runs versions 16 and "
+                "17 (the Steam and GOG PC release, 1.08). Console and Game "
+                "Pass versions will not work.", bc);
+        return 1;
     }
 
     /* 2. The iPod */
-    if (argc > 2)
-        snprintf(ipod, sizeof(ipod), "%s", argv[2]), clean_path(ipod);
-    if (argc > 2 ? !is_rockbox_drive(ipod) : !choose_ipod(ipod))
+    ui_step("Finding your iPod");
+    if (ipod_arg)
+        snprintf(ipod, sizeof(ipod), "%s", ipod_arg), clean_path(ipod);
+    if (ipod_arg ? !is_rockbox_drive(ipod) : !get_ipod(ipod, false))
     {
-        printf("\nThat is not a Rockbox player: there is no .rockbox folder "
-               "on it. Install\nSpielbox first (see README), then run this "
-               "again.\n");
-        finish(1);
+        ui_done(false, "No iPod with Spielbox", "Plug in the iPod with "
+                "Spielbox on it, then try again. An iPod without Spielbox "
+                "needs Install Spielbox first.");
+        return 1;
     }
-    printf("iPod found:       %s\n", ipod);
+    ui_say("%s", ipod);
     if (dry_run)
-        finish(0);
+    {
+        ui_done(true, "Dry run", "Found both; nothing was written.");
+        return 0;
+    }
 
     /* 3. Copy. The engine looks for game.ios, then data.win, so the Linux
      * build's game.unx goes over as data.win and the other name is removed
      * so an older copy cannot shadow this one. */
+    ui_step("Copying the game");
     join(dest, ipod, "Undertale");
     make_dir(dest);
     if (!is_dir(dest))
     {
-        printf("\nCannot create %s (%s). Is the iPod read-only?\n", dest,
-               strerror(errno));
-        finish(1);
+        ui_done(false, "Could not write to the iPod", "Cannot create %s (%s). "
+                "Is the iPod read-only?", dest, strerror(errno));
+        return 1;
     }
     data_name = ends_with(data, "game.ios") ? "game.ios" : "data.win";
     join(to, dest, strcmp(data_name, "game.ios") ? "game.ios" : "data.win");
     if (file_size(to) >= 0 && remove(to) == 0)
-        printf("Removed the old %s so it cannot shadow the new data file.\n", to);
+        ui_say("Removed the old %s so it cannot shadow the new data file.", to);
 
-    printf("\nCopying to %s ...\n", dest);
+    /* What is still to copy, so the progress bar knows its end. */
+    join(to, dest, data_name);
+    if (file_size(to) != file_size(data))
+        total += file_size(data);
+    if (!(d = opendir(src)))
+    {
+        ui_done(false, "Could not read the game", "Cannot open %s (%s).", src,
+                strerror(errno));
+        return 1;
+    }
+    while ((e = readdir(d)))
+        if (ends_with(e->d_name, ".ogg"))
+        {
+            join(from, src, e->d_name);
+            join(to, dest, e->d_name);
+            if (file_size(to) != file_size(from))
+                total += file_size(from);
+        }
+    rewinddir(d);
+
     join(to, dest, data_name);
     if (file_size(to) == file_size(data))
         kept++;
-    else if (copy_file(data, to))
-        copied++, bytes += file_size(data);
+    else if (copy_file(data, to, &done, total))
+        copied++;
     else
     {
-        printf("\nCould not write %s (%s). Is the iPod full?\n", to,
-               strerror(errno));
-        finish(1);
+        closedir(d);
+        ui_done(false, "Could not copy the game", "Could not write %s (%s). "
+                "Is the iPod full?", to, strerror(errno));
+        return 1;
     }
-    if (!(d = opendir(src)))
-        finish(1);
     while ((e = readdir(d)))
     {
         if (!ends_with(e->d_name, ".ogg"))
@@ -1163,47 +1323,306 @@ int main(int argc, char **argv)
         join(to, dest, e->d_name);
         if (file_size(to) == file_size(from))
             kept++;
-        else if (copy_file(from, to))
-        {
-            copied++, bytes += file_size(from);
-            if (copied % 10 == 0)
-                printf("  %d files copied\n", copied);
-        }
+        else if (copy_file(from, to, &done, total))
+            copied++;
         else
         {
-            printf("\nCould not write %s (%s). Is the iPod full?\n", to,
-                   strerror(errno));
             closedir(d);
-            finish(1);
+            ui_done(false, "Could not copy the game", "Could not write %s "
+                    "(%s). Is the iPod full?", to, strerror(errno));
+            return 1;
         }
     }
     closedir(d);
-    printf("\r  %d files copied (%lld MB), %d already there\n", copied,
-           bytes >> 20, kept);
+    ui_progress(1, "%d files copied (%lld MB), %d already there", copied,
+                done >> 20, kept);
     if (songs == 0)
-        printf("  No .ogg music next to the data file: the game will be "
-               "silent.\n");
+        ui_say("No .ogg music next to the data file: the game will be "
+               "silent.");
 
     /* 4. The texture cache, read back from the iPod's own copy so it matches
      * the file the game will open. */
-    printf("\nBuilding the texture cache (a minute or two) ...\n");
+    ui_step("Building the texture cache");
+    ui_say("This takes a minute or two.");
+    s_pages = s_pages_total = 0;
+    s_cache_failed = false;
     rc = ut_engine_prebuild_cache(dest);
     if (rc != UT_OK || s_cache_failed)
     {
-        printf("\n\nThe cache did not build (error %d). Run again with "
-               "SPIELBOX_VERBOSE=1 set\nto see why.\n", rc);
-        finish(1);
+        ui_done(false, "The texture cache did not build", "Error %d. Run "
+                "setup from a terminal with SPIELBOX_VERBOSE=1 set to see "
+                "why.", rc);
+        return 1;
     }
+    ui_progress(1, "%d texture pages", s_pages);
 
+    ui_step("Fetching cover art");
     fetch_covers(ipod);
 
-    printf("\nDone. On the iPod:\n"
-           "  %s/%s   the game\n"
-           "  %s/*.ogg     its music (%d files)\n"
-           "  %s/cache/    textures, built for the iPod\n"
-           "  %s/save/     your saves, created when you first save\n"
-           "\nEject the iPod, open Games and choose Undertale.\n",
-           dest, data_name, dest, songs, dest, dest);
-    finish(0);
+    ui_done(true, "Undertale is on your iPod", "Eject the iPod, open Games "
+            "and choose Undertale. Your saves go in /Undertale/save on the "
+            "iPod, and running setup again never touches them.");
+    return 0;
+}
+
+/* ---- Installing Spielbox: the release zip for this iPod, unzipped over
+ * its root. The zip holds default-config.cfg, never config.cfg, so the
+ * player's settings, database and saves stay. SPIELBOX_RELEASE_URL names
+ * another place to download the zips from (a file:// folder to test). */
+
+#define RELEASE_URL "https://github.com/Zeyphers/spielbox/releases/latest/download/"
+
+/* Rockbox needs FAT: an iPod set up on a Mac is HFS+, and macOS is the one
+ * system that shows it as a drive anyway. */
+static bool formatted_for_mac(const char *ipod)
+{
+#ifdef __APPLE__
+    struct statfs st;
+
+    return statfs(ipod, &st) == 0 && strcmp(st.f_fstypename, "msdos") != 0;
+#else
+    (void)ipod;
+    return false;
+#endif
+}
+
+/* The build the iPod runs now, from Rockbox's own rockbox-info.txt. */
+static bool read_target(const char *ipod, char *target, size_t len)
+{
+    char p[PATH_MAX_LEN], line[128];
+    FILE *f;
+    bool found = false;
+
+    join(p, ipod, ".rockbox");
+    join(p, p, "rockbox-info.txt");
+    if (!(f = fopen(p, "r")))
+        return false;
+    while (!found && fgets(line, sizeof(line), f))
+        if (sscanf(line, "Target: %31s", target) == 1 && len > 31)
+            found = strcmp(target, "ipod6g") == 0 ||
+                    strcmp(target, "ipodvideo") == 0;
+    fclose(f);
+    return found;
+}
+
+static void count_line(const char *line, void *arg)
+{
+    ++*(int *)arg;
+}
+
+struct unzip
+{
+    int done, total;
+};
+
+static void unzip_line(const char *line, void *arg)
+{
+    struct unzip *u = arg;
+
+    u->done++;
+    ui_progress(u->total ? (double)u->done / u->total : -1, "%d of %d files",
+                u->done < u->total ? u->done : u->total, u->total);
+}
+
+static int do_install(const char *zip_arg)
+{
+    static const char *const models[] = {
+        "iPod Classic: metal front, 80, 120 or 160 GB",
+        "iPod Video: white or black plastic front, 30, 60 or 80 GB",
+        "Cancel"
+    };
+    const char *base = getenv("SPIELBOX_RELEASE_URL");
+    char ipod[PATH_MAX_LEN], target[32] = "", dir[PATH_MAX_LEN];
+    char zip[PATH_MAX_LEN], qz[PATH_MAX_LEN + 8], qd[PATH_MAX_LEN + 8];
+    char cmd[4 * PATH_MAX_LEN];
+    struct unzip u = { 0, 0 };
+    bool had_rockbox;
+    int k;
+
+    ui_step("Finding your iPod");
+    if (!get_ipod(ipod, true))
+    {
+        ui_done(false, "No iPod", "Plug the iPod into this computer, then "
+                "try again.");
+        return 1;
+    }
+    ui_say("%s", ipod);
+    if (formatted_for_mac(ipod))
+    {
+        ui_done(false, "This iPod is formatted for Mac", "Spielbox needs an "
+                "iPod formatted for Windows. To change it, restore the iPod "
+                "with iTunes on a Windows PC (this erases it), then run setup "
+                "again and copy your music back afterwards.");
+        return 1;
+    }
+    had_rockbox = is_rockbox_drive(ipod);
+
+    ui_step("Checking which iPod this is");
+    if (!read_target(ipod, target, sizeof(target)))
+    {
+        k = ui_choose("Which iPod is this?", models, 3);
+        if (k != 0 && k != 1)
+        {
+            ui_done(false, "Nothing installed", "Spielbox was not put on the "
+                    "iPod.");
+            return 1;
+        }
+        snprintf(target, sizeof(target), "%s", k ? "ipodvideo" : "ipod6g");
+    }
+    ui_say(strcmp(target, "ipod6g") ? "iPod Video" : "iPod Classic");
+
+    tool_dir(dir);
+    make_dirs(dir);
+    if (zip_arg)
+        snprintf(zip, sizeof(zip), "%s", zip_arg);
+    else
+    {
+        ui_step("Downloading Spielbox");
+        snprintf(cmd, sizeof(cmd), "spielbox-%s.zip", target);
+        join(zip, dir, cmd);
+        quote(qz, sizeof(qz), zip);
+        snprintf(cmd, sizeof(cmd), "curl -fL --retry 3 --progress-bar -o %s "
+                 "\"%sspielbox-%s.zip\"", qz, base ? base : RELEASE_URL,
+                 target);
+        if (run(cmd, download_line, NULL) != 0)
+        {
+            remove(zip);
+            ui_done(false, "Spielbox could not be downloaded", "Check the "
+                    "internet connection, then try again. You can also "
+                    "download spielbox-%s.zip from "
+                    "https://github.com/Zeyphers/spielbox/releases/latest and "
+                    "unzip it onto the iPod yourself.", target);
+            return 1;
+        }
+    }
+
+    ui_step("Copying Spielbox to the iPod");
+    quote(qz, sizeof(qz), zip);
+    quote(qd, sizeof(qd), ipod);
+#ifdef _WIN32
+    snprintf(cmd, sizeof(cmd), "tar -tf %s", qz);
+    run(cmd, count_line, &u.total);
+    snprintf(cmd, sizeof(cmd), "tar -xvf %s -C %s", qz, qd);
+#else
+    snprintf(cmd, sizeof(cmd), "unzip -Z1 %s", qz);
+    run(cmd, count_line, &u.total);
+    snprintf(cmd, sizeof(cmd), "unzip -o %s -d %s", qz, qd);
+#endif
+    if (u.total == 0 || run(cmd, unzip_line, &u) != 0 ||
+        !is_rockbox_drive(ipod))
+    {
+        ui_done(false, "Spielbox could not be copied", "Is the iPod full, or "
+                "read-only? Nothing else on it was changed.");
+        return 1;
+    }
+    ui_progress(1, "%d files", u.total);
+    if (!zip_arg)
+        remove(zip);
+
+    if (had_rockbox)
+        ui_done(true, "Spielbox is on your iPod", "Eject the iPod and unplug "
+                "it. If it asks to restart, choose Yes. Your settings, music "
+                "and saves are kept.");
+    else
+        ui_done(true, "One more step: the bootloader", "Spielbox is on the "
+                "iPod, but the iPod still starts Apple's software. Install "
+                "the Rockbox bootloader once, with Rockbox Utility:\n\n"
+                "1. Download Rockbox Utility from "
+                "https://www.rockbox.org/wiki/RockboxUtility and open it "
+                "with the iPod plugged in.\n"
+                "2. Let it detect the iPod. On the Installation tab, tick "
+                "only Bootloader, then install. It may ask you to put the "
+                "iPod into a special mode; follow its steps.\n"
+                "3. Eject the iPod and unplug it. It starts Spielbox.\n\n"
+                "Leave Rockbox itself unticked: Spielbox is already on the "
+                "iPod, and installing Rockbox would replace it.");
+    return 0;
+}
+
+/* ---- The window's side ---- */
+
+static int run_task(const char *name)
+{
+    return strcmp(name, "videos") == 0    ? do_videos(0, NULL)
+           : strcmp(name, "install") == 0 ? do_install(NULL)
+                                          : do_undertale(NULL, NULL, false);
+}
+
+static void list_ipods(char *out, size_t len)
+{
+    char found[8][PATH_MAX_LEN];
+    int n = find_ipods(found, 8, true);
+    size_t k = 0;
+
+    /* "1" before an iPod with Spielbox, "0" before one without. */
+    out[0] = '\0';
+    for (int i = 0; i < n; i++)
+        k += (size_t)snprintf(out + k, k < len ? len - k : 0, "%s%d%s",
+                              i ? "\n" : "", is_rockbox_drive(found[i]),
+                              found[i]);
+}
+
+/* A terminal run ends by waiting, so a double-clicked one stays readable. */
+static void finish(int code)
+{
+    printf("\nPress Enter to close.");
+    fflush(stdout);
+    getchar();
+    fflush(NULL);
+    _Exit(code);
+}
+
+int main(int argc, char **argv)
+{
+    static const char *const tasks[] = {
+        "Install or update Spielbox", "Put Undertale on the iPod",
+        "Put videos on the iPod"
+    };
+    bool dry_run;
+    int k;
+
+    ut_heap_init(NULL, POOL_BYTES);
+    s_verbose = getenv("SPIELBOX_VERBOSE") != NULL;
+    s_self = argv[0];
+#ifdef _WIN32
+    /* No "There is no disk in the drive" box while drives are searched. */
+    SetErrorMode(SEM_FAILCRITICALERRORS);
+    if (argc > 1)
+        ui_console(false);
+#endif
+    if ((dry_run = argc > 1 && strcmp(argv[1], "--dry-run") == 0))
+        argc--, argv++;
+    if (argc > 1 && strcmp(argv[1], "install") == 0)
+    {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        finish(do_install(argc > 2 ? argv[2] : NULL));
+    }
+    if (argc > 1 && strcmp(argv[1], "videos") == 0)
+    {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        finish(do_videos(argc - 2, argv + 2));
+    }
+    if (argc > 1 || dry_run)
+    {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        finish(do_undertale(argc > 1 ? argv[1] : NULL,
+                            argc > 2 ? argv[2] : NULL, dry_run));
+    }
+    if (!getenv("SPIELBOX_TERMINAL") && ui_window(run_task, list_ipods))
+    {
+        fflush(NULL);
+        _Exit(0);
+    }
+
+#ifdef _WIN32
+    ui_console(true);
+#endif
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("Spielbox setup\n==============\n"
+           "Plug in your iPod (with Spielbox on it) before you go on.\n");
+    k = ui_choose("What would you like to do?", tasks, 3);
+    finish(k == 0   ? do_install(NULL)
+           : k == 1 ? do_undertale(NULL, NULL, false)
+           : k == 2 ? do_videos(0, NULL) : 1);
     return 0;
 }

@@ -1,0 +1,1 @@
+webview 0.12.0, https://github.com/webview/webview (tag 0.12.0, core/include/webview/webview.h)

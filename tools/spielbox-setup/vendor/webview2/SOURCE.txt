@@ -1,0 +1,1 @@
+WebView2.h from the Microsoft.Web.WebView2 1.0.4370.26 NuGet package (build/native/include)

@@ -1,18 +1,31 @@
 # Spielbox setup: copies a player's own Undertale onto an iPod running
-# Spielbox and builds the texture cache the iPod cannot build itself. It
-# links the same engine sources as the firmware, so the cache it writes is
-# the one the player reads.
+# Spielbox and builds the texture cache the iPod cannot build itself, and
+# converts videos for the Video screen. It links the same engine sources as
+# the firmware, so the cache it writes is the one the player reads. Its
+# window is setup.html in the system's web view (vendor/webview).
 #
 #   make                                   this machine, out/spielbox-setup
+#   make app OUT=...                       wrap the macOS build there as an .app
 #   make OUT=out-win CC=x86_64-w64-mingw32-gcc EXE=.exe     Windows
-#   make OUT=out-linux CC=gcc              Linux (or inside a Docker gcc image)
-#
-# A static Linux build adds EXTRA_LDFLAGS="-static -Wl,--allow-multiple-definition":
-# the engine's own exit() and abort() have to win over libc.a's.
+#   make OUT=out-linux CC=gcc              Linux: needs libwebkit2gtk-4.1-dev
 
 CC   ?= cc
 OUT  ?= out
 EXE  ?=
+CXX  := $(patsubst %gcc,%g++,$(patsubst cc,c++,$(CC)))
+
+ifeq ($(EXE),.exe)
+WINDRES    := $(patsubst %gcc,%windres,$(CC))
+GUI_CFLAGS := -Ivendor/webview2
+GUI_LIBS   := -mwindows -static -ladvapi32 -lole32 -lshell32 -lshlwapi \
+              -luser32 -lversion -lpthread
+GUI_OBJS   := $(OUT)/setup_res.o
+else ifeq ($(shell uname),Darwin)
+GUI_LIBS   := -framework WebKit -lobjc
+else
+GUI_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 webkit2gtk-4.1)
+GUI_LIBS   := $(shell pkg-config --libs gtk+-3.0 webkit2gtk-4.1) -lpthread
+endif
 
 CIN      := ../../apps-ipod/games/undertale/cinnamon
 UT       := ../../apps-ipod/games/undertale
@@ -57,13 +70,39 @@ OBJS := $(patsubst $(CIN)/%.c,$(OUT)/cin/%.o,$(CIN_SRCS)) \
         $(patsubst $(TREMOR)/%.c,$(OUT)/tr/%.o,$(TREMOR_SRCS)) \
         $(TREMOR_SHIM:%=$(OUT)/tr/ut_%.o) \
         $(OUT)/tr/ut_mdct.o $(OUT)/tr/ut_fft-ffmpeg.o $(OUT)/tr/mdct_lookup.o \
-        $(OUT)/tlsf/tlsf.o $(OUT)/heap_system.o $(OUT)/setup.o
+        $(OUT)/tlsf/tlsf.o $(OUT)/heap_system.o $(OUT)/setup.o \
+        $(OUT)/ui.o $(OUT)/webview.o $(GUI_OBJS)
 
-.PHONY: all clean
+.PHONY: all app clean
 all: $(OUT)/spielbox-setup$(EXE)
 
 $(OUT)/spielbox-setup$(EXE): $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) -lm $(EXTRA_LDFLAGS)
+	$(CXX) $(EXTRA_CFLAGS) -o $@ $(OBJS) -lm $(GUI_LIBS) $(EXTRA_LDFLAGS)
+
+# Wraps the binary already in $(OUT), so a lipo'd universal one can be.
+APP := $(OUT)/Spielbox Setup.app
+app:
+	rm -rf "$(APP)"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+	cp $(OUT)/spielbox-setup "$(APP)/Contents/MacOS/"
+	cp mac/Info.plist "$(APP)/Contents/"
+	cp mac/Spielbox.icns "$(APP)/Contents/Resources/"
+	codesign --force --deep -s - "$(APP)"
+
+# The page, as a C string: backslashes and quotes escaped, one line each.
+$(OUT)/setup_html.h: setup.html
+	@mkdir -p $(dir $@)
+	sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $< > $@
+$(OUT)/ui.o: ui.c ui.h $(OUT)/setup_html.h
+	$(CC) -std=gnu11 -O2 -Wall -Wno-unused-parameter -Ivendor/webview \
+	    -I$(OUT) $(GUI_CFLAGS) $(EXTRA_CFLAGS) -c $< -o $@
+$(OUT)/webview.o: webview.cc
+	@mkdir -p $(dir $@)
+	$(CXX) -std=c++14 -O2 -w -Ivendor/webview $(GUI_CFLAGS) $(EXTRA_CFLAGS) \
+	    -c $< -o $@
+$(OUT)/setup_res.o: windows/setup.rc windows/setup.manifest windows/spielbox.ico
+	@mkdir -p $(dir $@)
+	$(WINDRES) $< -O coff -o $@
 
 $(OUT)/cin/%.o: $(CIN)/%.c
 	@mkdir -p $(dir $@)

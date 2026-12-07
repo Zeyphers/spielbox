@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<!-- Spielbox setup's window, built into the program (see ui.c). It looks
+     like a SwiftUI app on every system: grouped sections, icon tiles, an
+     alert sheet for questions. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spielbox Setup</title>
+<style>
+:root {
+  --bg: #ececec; --card: #fff; --sep: rgba(0,0,0,.1); --label: #1d1d1f;
+  --secondary: rgba(0,0,0,.5); --fill: rgba(0,0,0,.05);
+  --accent: #007aff; --green: #34c759; --red: #ff3b30; --orange: #ff9500;
+  --shadow: 0 0 0 .5px rgba(0,0,0,.12), 0 1px 2px rgba(0,0,0,.06);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e1e; --card: #2b2b2b; --sep: rgba(255,255,255,.1);
+    --label: #f5f5f7; --secondary: rgba(255,255,255,.55);
+    --fill: rgba(255,255,255,.06); --accent: #0a84ff; --green: #30d158;
+    --red: #ff453a; --orange: #ff9f0a;
+    --shadow: 0 0 0 .5px rgba(255,255,255,.1);
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; min-height: 100%; background: var(--bg); color: var(--label);
+  font: 13px/1.38 -apple-system, BlinkMacSystemFont, "SF Pro Text",
+        "Segoe UI Variable Text", "Segoe UI", system-ui, Cantarell, Ubuntu,
+        sans-serif;
+  -webkit-font-smoothing: antialiased; -webkit-user-select: none;
+  user-select: none; cursor: default;
+}
+.mac body { padding-top: 22px; }
+main { max-width: 560px; margin: 0 auto; padding: 18px 24px 28px; }
+[hidden] { display: none !important; }
+
+header { display: flex; align-items: center; gap: 14px; margin: 4px 0 22px; }
+header h1 { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -.2px; }
+header p { margin: 2px 0 0; color: var(--secondary); }
+.appicon {
+  width: 56px; height: 56px; border-radius: 13px; flex: none;
+  background: linear-gradient(160deg, #5e5ce6, #bf5af2);
+  box-shadow: 0 1px 3px rgba(0,0,0,.25), inset 0 0 0 .5px rgba(255,255,255,.25);
+  display: grid; place-items: center;
+}
+
+h2 { font-size: 13px; font-weight: 600; margin: 18px 0 6px 2px; }
+.group { background: var(--card); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; }
+.row { display: flex; align-items: center; gap: 11px; padding: 10px 12px; position: relative; }
+.row + .row::before {
+  content: ""; position: absolute; top: 0; right: 0; left: 51px;
+  border-top: .5px solid var(--sep);
+}
+.row .text { flex: 1; min-width: 0; }
+.row .title { font-weight: 500; }
+.row .sub { color: var(--secondary); font-size: 12px; overflow-wrap: anywhere; }
+button.row { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+button.row:hover { background: var(--fill); }
+button.row:active { background: var(--sep); }
+button.row:disabled { opacity: .45; }
+button.row:disabled:hover { background: none; }
+.chev { color: var(--secondary); font-size: 18px; line-height: 1; }
+.tile {
+  width: 28px; height: 28px; border-radius: 7px; flex: none; color: #fff;
+  display: grid; place-items: center;
+  box-shadow: inset 0 0 0 .5px rgba(255,255,255,.2);
+}
+.tile svg { width: 18px; height: 18px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); flex: none; }
+.dot.on { background: var(--green); }
+.foot { color: var(--secondary); font-size: 11px; margin: 10px 2px 0; }
+
+/* Steps */
+.state { width: 18px; height: 18px; flex: none; display: grid; place-items: center; align-self: flex-start; margin-top: 1px; }
+.state svg { width: 18px; height: 18px; }
+.ok { color: var(--green); }
+.fail { color: var(--red); }
+.spinner { animation: spin .9s steps(8) infinite; color: var(--secondary); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.lines div { color: var(--secondary); font-size: 12px; overflow-wrap: anywhere; }
+.bar { height: 5px; border-radius: 3px; background: var(--fill); margin: 7px 0 3px; overflow: hidden; position: relative; box-shadow: inset 0 0 0 .5px var(--sep); }
+.bar i { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); border-radius: 3px; transition: width .15s linear; }
+.bar.busy i { width: 30% !important; animation: slide 1.1s ease-in-out infinite; }
+@keyframes slide { from { left: -30%; } to { left: 100%; } }
+.plabel { color: var(--secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.result { text-align: center; padding: 22px 20px 20px; }
+.result .big { width: 54px; height: 54px; margin: 0 auto 10px; }
+.result h3 { font-size: 17px; margin: 0 0 6px; }
+.result a { color: var(--accent); text-decoration: none; cursor: pointer; }
+.result a:hover { text-decoration: underline; }
+.result p { color: var(--secondary); margin: 0 auto 16px; max-width: 420px; text-align: left; white-space: pre-line; -webkit-user-select: text; user-select: text; }
+
+.btn {
+  font: inherit; font-size: 13px; padding: 5px 16px; border-radius: 6px;
+  border: 0; background: var(--card); color: var(--label);
+  box-shadow: 0 0 0 .5px rgba(0,0,0,.18), 0 1px 1px rgba(0,0,0,.08);
+  min-width: 80px;
+}
+@media (prefers-color-scheme: dark) { .btn { background: #555; box-shadow: none; } }
+.btn:active { filter: brightness(.92); }
+.btn.primary { background: var(--accent); color: #fff; box-shadow: 0 1px 1px rgba(0,0,0,.12); }
+
+/* Alert sheet */
+.scrim {
+  position: fixed; inset: 0; background: rgba(0,0,0,.18);
+  display: grid; place-items: center; animation: fade .15s;
+}
+@keyframes fade { from { opacity: 0; } }
+.alert {
+  width: 290px; background: var(--card); border-radius: 12px; padding: 18px 16px 16px;
+  text-align: center; animation: pop .18s ease-out;
+  box-shadow: 0 0 0 .5px var(--sep), 0 12px 40px rgba(0,0,0,.28);
+}
+@media (prefers-color-scheme: dark) { .alert { background: #323232; } }
+@keyframes pop { from { transform: scale(1.08); opacity: 0; } }
+.alert .appicon { width: 52px; height: 52px; border-radius: 12px; margin: 0 auto 10px; }
+.alert p { margin: 0 0 14px; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.alert .buttons { display: flex; flex-direction: column; gap: 8px; }
+.alert .btn { width: 100%; padding: 6px; }
+.field {
+  width: 100%; font: inherit; padding: 5px 7px; border-radius: 5px; margin: 0 0 12px;
+  border: 0; outline: none; background: var(--bg); color: var(--label);
+  box-shadow: inset 0 0 0 .5px var(--sep);
+  -webkit-user-select: text; user-select: text;
+}
+.field:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ipod" viewBox="0 0 24 24"><rect x="6" y="1.5" width="12" height="21" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="8.3" y="4" width="7.4" height="6" rx=".8" fill="currentColor"/><circle cx="12" cy="16" r="3.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="16" r="1.1" fill="currentColor"/></symbol>
+  <symbol id="heart" viewBox="0 0 24 24"><path fill="currentColor" d="M12 21s-7.5-4.6-9.6-9.3C.9 8.1 3 4.5 6.6 4.5c2.2 0 3.6 1.2 4.4 2.5.8-1.3 2.2-2.5 4.4-2.5 3.6 0 5.7 3.6 4.2 7.2C19.5 16.4 12 21 12 21z"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="currentColor" d="M10 9v6l5-3z"/></symbol>
+  <symbol id="check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="M6 10.3l2.6 2.6L14.2 7.2" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="cross" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="M7 7l6 6M13 7l-6 6" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="warn" viewBox="0 0 20 20"><path d="M10 2l8.5 15H1.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 7.5v4.2" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="14.4" r="1.05" fill="#fff"/></symbol>
+  <symbol id="spin" viewBox="0 0 20 20"><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 2v3.2" opacity="1"/><path d="M15.66 4.34l-2.26 2.26" opacity=".88"/><path d="M18 10h-3.2" opacity=".76"/><path d="M15.66 15.66l-2.26-2.26" opacity=".64"/><path d="M10 18v-3.2" opacity=".52"/><path d="M4.34 15.66l2.26-2.26" opacity=".4"/><path d="M2 10h3.2" opacity=".3"/><path d="M4.34 4.34l2.26 2.26" opacity=".2"/></g></symbol>
+</svg>
+
+<main>
+  <header>
+    <div class="appicon"><svg width="32" height="32" style="color:#fff"><use href="#ipod"/></svg></div>
+    <div>
+      <h1 id="heading">Spielbox Setup</h1>
+      <p id="subheading">Games and videos for your iPod</p>
+    </div>
+  </header>
+
+  <section id="home">
+    <h2>iPod</h2>
+    <div class="group">
+      <div class="row">
+        <div class="tile" style="background:linear-gradient(#a1a1a6,#6e6e73)"><svg><use href="#ipod"/></svg></div>
+        <div class="text">
+          <div class="title" id="ipod-title">Looking for your iPod…</div>
+          <div class="sub" id="ipod-sub"></div>
+        </div>
+        <div class="dot" id="ipod-dot"></div>
+      </div>
+    </div>
+
+    <h2>What would you like to do?</h2>
+    <div class="group">
+      <button class="row" data-task="install">
+        <div class="tile" style="background:linear-gradient(#5be07a,#28a745)"><svg><use href="#download"/></svg></div>
+        <div class="text">
+          <div class="title">Install or update Spielbox</div>
+          <div class="sub">Downloads the newest Spielbox for your iPod and puts it on</div>
+        </div>
+        <div class="chev">›</div>
+      </button>
+      <button class="row" data-task="undertale">
+        <div class="tile" style="background:linear-gradient(#ff5e57,#d70015)"><svg><use href="#heart"/></svg></div>
+        <div class="text">
+          <div class="title">Put Undertale on the iPod</div>
+          <div class="sub">Copies your own copy of Undertale from Steam or GOG, and adds cover art</div>
+        </div>
+        <div class="chev">›</div>
+      </button>
+      <button class="row" data-task="videos">
+        <div class="tile" style="background:linear-gradient(#5ac8fa,#007aff)"><svg><use href="#film"/></svg></div>
+        <div class="text">
+          <div class="title">Put videos on the iPod</div>
+          <div class="sub">Converts any video for the iPod's Video screen</div>
+        </div>
+        <div class="chev">›</div>
+      </button>
+    </div>
+    <p class="foot">Your music, settings and saves on the iPod are left alone.</p>
+  </section>
+
+  <section id="task" hidden>
+    <div class="group" id="steps"></div>
+    <div class="group result" id="result" hidden style="margin-top:14px">
+      <svg class="big" id="result-icon"><use href="#check"/></svg>
+      <h3 id="result-title"></h3>
+      <p id="result-body"></p>
+      <button class="btn primary" id="result-done">Done</button>
+    </div>
+  </section>
+</main>
+
+<div class="scrim" id="sheet" hidden>
+  <div class="alert">
+    <div class="appicon"><svg width="30" height="30" style="color:#fff"><use href="#ipod"/></svg></div>
+    <p id="sheet-q"></p>
+    <input class="field" id="sheet-field" spellcheck="false" autocomplete="off" hidden>
+    <div class="buttons" id="sheet-buttons"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const titles = { install: "Install Spielbox", undertale: "Undertale", videos: "Videos" };
+let step = null;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function icon(name, cls) {
+  const ns = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(ns, "svg"), u = document.createElementNS(ns, "use");
+  u.setAttribute("href", "#" + name);
+  s.appendChild(u);
+  if (cls) s.setAttribute("class", cls);
+  return s;
+}
+function settle(s, state) {
+  if (!s || s.settled) return;
+  s.settled = true;
+  const st = s.querySelector(".state");
+  st.replaceChildren(icon(state === "ok" ? "check" : "cross", state));
+  const bar = s.querySelector(".bar");
+  if (bar && state === "ok") bar.hidden = true;
+}
+function ensure() { if (!step) sb.step("Working"); }
+
+/* Called from setup's work thread, through ui.c. */
+window.sb = {
+  step(text) {
+    settle(step, "ok");
+    step = el("div", "row");
+    const st = el("div", "state"), body = el("div", "text");
+    st.appendChild(icon("spin", "spinner"));
+    body.append(el("div", "title", text), el("div", "lines"));
+    step.append(st, body);
+    $("steps").appendChild(step);
+    step.scrollIntoView({ block: "nearest" });
+  },
+  say(text) {
+    ensure();
+    step.querySelector(".lines").appendChild(el("div", "", text));
+  },
+  fail(text) {
+    sb.say(text);
+    settle(step, "fail");
+  },
+  progress(frac, text) {
+    ensure();
+    let bar = step.querySelector(".bar");
+    if (!bar) {
+      bar = el("div", "bar");
+      bar.appendChild(el("i"));
+      step.querySelector(".text").append(bar, el("div", "plabel"));
+    }
+    bar.hidden = false;
+    bar.classList.toggle("busy", frac < 0);
+    if (frac >= 0) bar.firstChild.style.width = (Math.min(frac, 1) * 100).toFixed(1) + "%";
+    step.querySelector(".plabel").textContent = text;
+  },
+  ask(question, choices, text) {
+    $("sheet-q").textContent = question;
+    const field = $("sheet-field"), box = $("sheet-buttons");
+    field.hidden = !text;
+    field.value = "";
+    box.replaceChildren();
+    choices.forEach((c, i) => {
+      const b = el("button", "btn" + (i === 0 ? " primary" : ""), c);
+      b.onclick = () => answer(i);
+      box.appendChild(b);
+    });
+    $("sheet").hidden = false;
+    (text ? field : box.firstChild).focus();
+  },
+  done(ok, title, body) {
+    settle(step, ok ? "ok" : "fail");
+    step = null;
+    const r = $("result");
+    $("result-icon").replaceChildren();
+    $("result-icon").appendChild(document.createElementNS("http://www.w3.org/2000/svg", "use"))
+      .setAttribute("href", ok ? "#check" : "#warn");
+    $("result-icon").setAttribute("class", "big " + (ok ? "ok" : ""));
+    $("result-icon").style.color = ok ? "" : "var(--orange)";
+    $("result-title").textContent = title;
+    /* Links open in the system browser. */
+    $("result-body").replaceChildren(...body.split(/(https:\/\/[^\s]*[^\s.,)])/).map((part, i) => {
+      if (i % 2 === 0) return document.createTextNode(part);
+      const a = el("a", "", part);
+      a.href = "#";
+      a.onclick = e => { e.preventDefault(); sb_open(part); };
+      return a;
+    }));
+    r.hidden = false;
+    r.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("result-done").focus();
+  },
+};
+
+function answer(i) {
+  $("sheet").hidden = true;
+  sb_answer(i, $("sheet-field").value);
+}
+document.addEventListener("keydown", e => {
+  if ($("sheet").hidden) return;
+  const buttons = $("sheet-buttons").children;
+  if (e.key === "Enter") { e.preventDefault(); answer(0); }
+  if (e.key === "Escape") {
+    const cancel = [...buttons].findIndex(b => b.textContent === "Cancel");
+    if (cancel >= 0) { e.preventDefault(); answer(cancel); }
+  }
+});
+/* A file dropped on the page would replace it. */
+["dragover", "drop"].forEach(t => document.addEventListener(t, e => e.preventDefault()));
+
+function show(task) {
+  $("home").hidden = !!task;
+  $("task").hidden = !task;
+  $("heading").textContent = task ? titles[task] : "Spielbox Setup";
+  $("subheading").textContent = task ? "Leave the iPod plugged in until this finishes."
+                                     : "Games and videos for your iPod";
+}
+document.querySelectorAll("[data-task]").forEach(b => b.onclick = async () => {
+  $("steps").replaceChildren();
+  $("result").hidden = true;
+  step = null;
+  show(b.dataset.task);
+  await sb_start(b.dataset.task);
+});
+$("result-done").onclick = () => show(null);
+
+async function poll() {
+  try {
+    /* Each is "1/path" with Spielbox on it, "0/path" without. */
+    const ipods = await sb_drives();
+    const on = ipods.length > 0, bare = ipods.some(p => p[0] === "0");
+    $("ipod-dot").classList.toggle("on", on && !bare);
+    $("ipod-title").textContent = !on ? "No iPod connected"
+      : bare ? "iPod connected, without Spielbox"
+      : ipods.length > 1 ? ipods.length + " iPods connected" : "iPod connected";
+    $("ipod-sub").textContent = !on
+      ? "Plug your iPod into this computer with its USB cable. It shows up here once it appears as a drive."
+      : ipods.map(p => p.slice(1)).join(", ") + (bare ? ". Choose Install or update Spielbox to put Spielbox on it." : "");
+  } catch (e) {}
+  setTimeout(poll, 1500);
+}
+poll();
+</script>
+</body>
+</html>
