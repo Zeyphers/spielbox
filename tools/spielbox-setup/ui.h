@@ -39,7 +39,9 @@ void ui_fail(const char *fmt, ...);
 void ui_progress(double frac, const char *fmt, ...);
 
 /* A question with buttons; the index of the one chosen, or -1 when the
- * window closed. The first choice is the default. */
+ * window closed. The first choice is the default. A blank line splits a
+ * bold title from smaller text, and a leading "[hold: menu center]" shows
+ * the click wheel with those buttons lit (menu, next, prev, play, center). */
 int ui_choose(const char *question, const char *const *choices, int n);
 /* A question answered by typing a path; false when cancelled. */
 bool ui_text(const char *question, char *out, size_t len);

@@ -566,10 +566,51 @@ static bool pick_folder(const char *prompt, char *out)
 /* The iPod to write to: the one plugged in, or the one the player picks.
  * With none plugged in it says how, and waits. `any` takes an iPod without
  * Spielbox too, for installing it. */
+/* For an iPod that does not show up: the usual causes, then Apple's disk
+ * mode, which every computer sees, while setup watches for the drive. */
+static void connect_help(bool any)
+{
+    static const char *const next[] = { "Next", "Cancel" };
+    static const char *const start[] = { "Start", "Cancel" };
+    char found[8][PATH_MAX_LEN];
+
+    if (ui_choose("Check the connection\n\n"
+                  "1. Plug the iPod straight into this computer with an iPod "
+                  "cable, not into a hub or a keyboard.\n"
+                  "2. Turn the Hold switch off.\n"
+                  "3. If the battery is empty, let it charge for a few "
+                  "minutes.\n\n"
+                  "If it still does not show up, the next two steps put it "
+                  "in disk mode, where every computer can see it.",
+                  next, 2) != 0 ||
+        ui_choose("[hold: menu center] Disk mode, step 1 of 2\n\n"
+                  "With the iPod plugged in, hold Menu and the center button "
+                  "together until the iPod restarts and the Apple logo "
+                  "shows, about 6 seconds.", next, 2) != 0 ||
+        ui_choose("[hold: center play] Disk mode, step 2 of 2\n\n"
+                  "The moment the Apple logo shows, let go, then hold the "
+                  "center button and Play/Pause until the iPod says Disk "
+                  "Mode.\n\n"
+                  "Press Start, then do both steps. Setup watches for the "
+                  "iPod.", start, 2) != 0)
+        return;
+    for (int s = 0; s < 60 && find_ipods(found, 8, any) == 0; s++)
+    {
+        ui_progress(-1, "%s", s < 8  ? "Step 1: hold Menu and the center "
+                                       "button until the Apple logo shows"
+                            : s < 20 ? "Step 2: hold the center button and "
+                                       "Play/Pause until it says Disk Mode"
+                                     : "Waiting for the iPod to show up as a "
+                                       "drive");
+        sleep_ms(1000);
+    }
+}
+
 static bool get_ipod(char *out, bool any)
 {
     static const char *const waiting[] = {
-        "Try Again", "Choose the iPod's Drive…", "Cancel"
+        "Try Again", "Help Me Connect It", "Choose the iPod's Drive…",
+        "Cancel"
     };
     char found[8][PATH_MAX_LEN];
     const char *names[8];
@@ -599,17 +640,19 @@ static bool get_ipod(char *out, bool any)
             snprintf(out, PATH_MAX_LEN, "%s", found[k]);
             return true;
         }
-        k = ui_choose("Your iPod is not showing up. Plug it into this "
-                      "computer with its USB cable, wait until it appears as "
-                      "a drive, then choose Try Again.", waiting, 3);
-        if (k == 1 && pick_folder("Choose your iPod", out))
+        k = ui_choose("Your iPod is not showing up\n\nPlug it into this "
+                      "computer with its USB cable and wait until it appears "
+                      "as a drive, then choose Try Again.", waiting, 4);
+        if (k == 1)
+            connect_help(any);
+        else if (k == 2 && pick_folder("Choose your iPod", out))
         {
             if (is_rockbox_drive(out) || (any && is_apple_ipod(out)))
                 return true;
             ui_say("%s has no .rockbox folder, so Spielbox is not on it. "
                    "Install Spielbox on the iPod first (see the README).", out);
         }
-        else if (k != 0 && k != 1)
+        else if (k != 0 && k != 2)
             return false;
     }
 }
@@ -1144,6 +1187,24 @@ static int do_videos(int argc, char **argv)
         return 1;
     }
     ui_say("%d chosen", s_nvideos);
+    if (argc == 0)
+    {
+        static const char *const go[] = { "Convert", "Cancel" };
+        char sure[2 * PATH_MAX_LEN];
+
+        snprintf(sure, sizeof(sure), "Put %d video%s on this iPod?\n\n"
+                 "Setup converts %s to fit the iPod's screen and saves %s in "
+                 "the Video folder on %s. A long film takes a few minutes.",
+                 s_nvideos, s_nvideos == 1 ? "" : "s",
+                 s_nvideos == 1 ? "it" : "each one",
+                 s_nvideos == 1 ? "it" : "them", ipod);
+        if (ui_choose(sure, go, 2) != 0)
+        {
+            ui_done(false, "Nothing converted", "The iPod was left as it "
+                    "was.");
+            return 1;
+        }
+    }
 
     join(dir, ipod, "Video");
     make_dir(dir);
@@ -1271,6 +1332,22 @@ static int do_undertale(const char *src_arg, const char *ipod_arg,
     {
         ui_done(true, "Dry run", "Found both; nothing was written.");
         return 0;
+    }
+    if (!ipod_arg)
+    {
+        static const char *const go[] = { "Copy Undertale", "Cancel" };
+        char sure[3 * PATH_MAX_LEN];
+
+        snprintf(sure, sizeof(sure), "Put Undertale on this iPod?\n\n"
+                 "From: %s\nTo: %s\n\nSetup copies the game, about 150 MB, "
+                 "then builds the 130 MB of pictures the iPod needs. It takes "
+                 "a few minutes. Your music and saves are left alone.",
+                 src, ipod);
+        if (ui_choose(sure, go, 2) != 0)
+        {
+            ui_done(false, "Nothing copied", "The iPod was left as it was.");
+            return 1;
+        }
     }
 
     /* 3. Copy. The engine looks for game.ios, then data.win, so the Linux
@@ -1556,9 +1633,23 @@ static void self_path(char *out)
 struct boot_run
 {
     int result;
-    bool waited;
+    int waits;      /* seconds spent looking for a Classic in DFU mode */
     char err[256];
 };
+
+/* What to tell someone holding Menu and the center button, by how long
+ * they have been at it. */
+static const char *dfu_hint(int seconds)
+{
+    return seconds < 7  ? "Keep holding Menu and the center button: the iPod "
+                          "restarts"
+         : seconds < 20 ? "Keep holding, past the Apple logo, until the "
+                          "screen goes black"
+         : seconds < 45 ? "Still looking. Keep holding until the screen is "
+                          "completely black"
+                        : "Not found yet. If the iPod is back at its menus, "
+                          "hold both buttons again";
+}
 
 static void boot_line(const char *line, void *arg)
 {
@@ -1568,10 +1659,13 @@ static void boot_line(const char *line, void *arg)
         ui_say("%s", line);
     if (sscanf(line, "result: %d", &b->result) == 1)
         return;
-    if (strcmp(line, "waiting") == 0 && !b->waited)
-        ui_progress(-1, "Waiting for the iPod"), b->waited = true;
+    if (strcmp(line, "waiting") == 0)
+        ui_progress(-1, "%s", dfu_hint(b->waits++));
     else if (strcmp(line, "sending") == 0)
+    {
+        ui_say("Found the iPod in recovery mode. You can let go.");
         ui_progress(-1, "Sending the bootloader");
+    }
     else if (strstr(line, "(-128)") || strstr(line, "Not authorized"))
         b->result = BOOT_CANCELLED;
     else if (strncmp(line, "[ERR]", 5) == 0)
@@ -1584,7 +1678,7 @@ static int run_writer(bool admin, const char *file, const char *disk)
 {
     char self[PATH_MAX_LEN], args[3 * PATH_MAX_LEN], cmd[8 * PATH_MAX_LEN];
     char qs[PATH_MAX_LEN + 8], qf[PATH_MAX_LEN + 8], qd[PATH_MAX_LEN + 8];
-    struct boot_run b = { -1, false, "" };
+    struct boot_run b = { -1, 0, "" };
 
     self_path(self);
     quote(qs, sizeof(qs), self);
@@ -1679,14 +1773,28 @@ static void unmount_ipod(const char *ipod)
 
 static int install_bootloader(const char *ipod, const char *target)
 {
-    static const char *const ready[] = { "Start", "Not now" };
-    static const char *const again[] = { "Try Again", "Not now" };
+    static const char *const sure[] = { "Install Bootloader", "Not Now" };
+    static const char *const ready[] = { "Start", "Not Now" };
+    static const char *const again[] = { "Try Again", "Not Now" };
+    static const char *const shows[] = {
+        "It Started Spielbox", "It Started Apple's Software",
+        "The Screen Stayed Black"
+    };
     bool classic = strcmp(target, "ipod6g") == 0;
     char file[PATH_MAX_LEN], disk[PATH_MAX_LEN] = "-";
     FILE *f;
-    int r;
+    int r, k;
 
     ui_step("Making the iPod start Spielbox");
+    if (ui_choose("Install the bootloader now?\n\n"
+                  "This is the part that makes the iPod start Spielbox. It "
+                  "changes how the iPod starts up, not your music or files. "
+                  "Apple's software stays on the iPod: hold Menu while it "
+                  "turns on to use it.\n\n"
+                  "Keep the iPod plugged in until setup says it is "
+                  "finished.", sure, 2) != 0)
+        goto later;
+
     tool_dir(file);
     join(file, file, classic ? "bootloader-ipod6g.ipod"
                              : "bootloader-ipodvideo.ipod");
@@ -1702,25 +1810,26 @@ static int install_bootloader(const char *ipod, const char *target)
     if (!classic && !ipod_disk(ipod, disk, sizeof(disk)))
     {
         ui_done(false, "The iPod's disk was not found", "Unplug the iPod, "
-                "plug it in again, then run Install again.");
+                "plug it in again, then choose Install or update Spielbox "
+                "again.");
         return 1;
     }
 
-    if (classic)
-    {
-        ui_say("An iPod Classic takes its bootloader in recovery mode. With "
-               "the iPod still plugged in:");
-        ui_say("1. Hold Menu and the center button together.");
-        ui_say("2. Keep holding while the iPod restarts and the Apple logo "
-               "shows, about 6 seconds.");
-        ui_say("3. Keep holding about 8 seconds more, until the screen stays "
-               "black. Then let go.");
-        ui_say("If your computer offers to restore the iPod, choose Cancel.");
-        if (ui_choose("Press Start, then put the iPod into recovery mode.",
-                      ready, 2) != 0)
-            goto later;
-        unmount_ipod(ipod);
-    }
+    if (classic &&
+        ui_choose("[hold: menu center] Put the iPod into recovery mode\n\n"
+                  "1. Keep the iPod plugged in, and turn its Hold switch "
+                  "off.\n"
+                  "2. Press Start, then hold Menu and the center button "
+                  "together.\n"
+                  "3. Keep holding while the iPod restarts and shows the "
+                  "Apple logo, until the screen goes black: about 15 "
+                  "seconds. Setup tells you when to let go.\n\n"
+                  "If your computer offers to restore or update the iPod, "
+                  "choose Cancel.", ready, 2) != 0)
+        goto later;
+    /* Recovery mode drops the drive, and so may ipodpatcher: write it out
+     * first. */
+    unmount_ipod(ipod);
 
     for (;;)
     {
@@ -1732,41 +1841,79 @@ static int install_bootloader(const char *ipod, const char *target)
         }
         if (r == 0 || r == BOOT_CANCELLED)
             break;
-        ui_fail(r == BOOT_NO_IPOD ? "The iPod did not appear in recovery "
-                                    "mode."
-                                  : "The bootloader did not go on.");
+        if (r == BOOT_NO_IPOD)
+        {
+            ui_fail("The iPod did not go into recovery mode.");
+            k = ui_choose("[hold: menu center] The iPod did not go into "
+                          "recovery mode\n\n"
+                          "If the Apple logo stayed on screen, the buttons "
+                          "were let go too early. Press Try Again, then hold "
+                          "Menu and the center button until the screen goes "
+                          "black."
 #ifdef _WIN32
-        if (classic)
-            ui_say("Windows needs Apple's iPod driver for this, which comes "
-                   "with iTunes or the Apple Devices app.");
+                          "\n\nWindows also needs Apple's iPod driver for "
+                          "this, which comes with iTunes or the Apple Devices "
+                          "app."
 #endif
-        if (ui_choose("Try again?", again, 2) != 0)
+                          , again, 2);
+        }
+        else
+        {
+            ui_fail("The bootloader did not go on.");
+            k = ui_choose("The bootloader did not go on\n\n"
+                          "Nothing on the iPod was changed. Check the cable, "
+                          "then try again.", again, 2);
+        }
+        if (k != 0)
             break;
     }
     remove(file);
     if (r != 0)
         goto later;
-
     ui_progress(1, "Done");
-    if (classic)
-        ui_done(true, "Spielbox is on your iPod", "The iPod beeps twice and "
-                "restarts into Spielbox. If it starts Apple's software "
-                "instead, update the iPod in Finder or iTunes (this keeps "
-                "everything on it), then run Install again.\n\n"
-                "To start Apple's software later, hold Menu while the iPod "
-                "turns on.");
-    else
-        ui_done(true, "Spielbox is on your iPod", "Unplug the iPod. It "
-                "restarts into Spielbox.\n\n"
-                "To start Apple's software later, hold Menu and the center "
-                "button until it restarts, then hold Menu.");
+
+    k = ui_choose(classic ? "Watch the iPod\n\nIt beeps twice and restarts "
+                            "by itself. What does it show after a few "
+                            "seconds?"
+                          : "Unplug the iPod\n\nIt restarts by itself. What "
+                            "does it show after a few seconds?",
+                  shows, classic ? 3 : 2);
+    if (k == 1 && classic)
+    {
+        ui_done(false, "The bootloader did not take", "The installer only "
+                "works with Apple's newest iPod software. Update the iPod in "
+                "Finder on a Mac or iTunes on Windows, choosing Update, not "
+                "Restore, which keeps everything on it. Then choose Install "
+                "or update Spielbox again: it goes straight to the "
+                "bootloader.");
+        return 1;
+    }
+    if (k == 1)
+    {
+        ui_done(false, "The bootloader did not take", "Plug the iPod back "
+                "in, then choose Install or update Spielbox again: it goes "
+                "straight to the bootloader.");
+        return 1;
+    }
+    if (k == 2)
+    {
+        ui_done(false, "The iPod is still in recovery mode", "Hold Menu and "
+                "the center button until the Apple logo shows, then let go. "
+                "Once the iPod is back at its menus, choose Install or "
+                "update Spielbox again: it goes straight to the "
+                "bootloader.");
+        return 1;
+    }
+    ui_done(true, "Spielbox is on your iPod", "Enjoy it. To start Apple's "
+            "software instead, hold Menu while the iPod turns on.");
     return 0;
 
 later:
     ui_done(false, "One step left", "Spielbox is on the iPod, but the iPod "
             "still starts Apple's software until the bootloader goes on. "
-            "Run Install again whenever you are ready: it goes straight to "
-            "this step.");
+            "Whenever you are ready, make sure the iPod shows up as a drive "
+            "(unplug it and plug it back in), then choose Install or update "
+            "Spielbox again: it goes straight to this step.");
     return 1;
 }
 
@@ -1836,7 +1983,10 @@ static int do_install(const char *zip_arg)
         "iPod Video: white or black plastic front, 30, 60 or 80 GB",
         "Cancel"
     };
-    const char *base = getenv("SPIELBOX_RELEASE_URL");
+    static const char *const go_fresh[] = { "Install", "Cancel" };
+    static const char *const go_update[] = { "Update", "Cancel" };
+    const char *base = getenv("SPIELBOX_RELEASE_URL"), *model;
+    char sure[2 * PATH_MAX_LEN];
     char ipod[PATH_MAX_LEN], target[32] = "", dir[PATH_MAX_LEN];
     char zip[PATH_MAX_LEN], qz[PATH_MAX_LEN + 8], qd[PATH_MAX_LEN + 8];
     char cmd[4 * PATH_MAX_LEN], mark[PATH_MAX_LEN];
@@ -1866,7 +2016,8 @@ static int do_install(const char *zip_arg)
     ui_step("Checking which iPod this is");
     if (!read_target(ipod, target, sizeof(target)))
     {
-        k = ui_choose("Which iPod is this?", models, 3);
+        k = ui_choose("Which iPod is this?\n\nLook at the front of the "
+                      "iPod, around the screen.", models, 3);
         if (k != 0 && k != 1)
         {
             ui_done(false, "Nothing installed", "Spielbox was not put on the "
@@ -1875,7 +2026,27 @@ static int do_install(const char *zip_arg)
         }
         snprintf(target, sizeof(target), "%s", k ? "ipodvideo" : "ipod6g");
     }
-    ui_say(strcmp(target, "ipod6g") ? "iPod Video" : "iPod Classic");
+    model = strcmp(target, "ipod6g") ? "iPod Video" : "iPod Classic";
+    ui_say("%s", model);
+
+    /* Marked until the bootloader is on, so a run that stops before then
+     * offers it again: Spielbox deletes the mark when it first starts. */
+    join(mark, ipod, BOOT_MARK);
+    if (had_rockbox && is_file(mark))
+        return install_bootloader(ipod, target);
+    snprintf(sure, sizeof(sure), had_rockbox
+             ? "Update Spielbox on this iPod?\n\n%s at %s.\n\nSetup "
+               "downloads the newest Spielbox and copies it over the one on "
+               "the iPod. Your settings, music and saves are kept."
+             : "Put Spielbox on this iPod?\n\n%s at %s.\n\nSetup downloads "
+               "Spielbox and copies it onto the iPod, then installs the "
+               "Rockbox bootloader so the iPod starts it. Your music stays on "
+               "the iPod, and so does Apple's software.", model, ipod);
+    if (ui_choose(sure, had_rockbox ? go_update : go_fresh, 2) != 0)
+    {
+        ui_done(false, "Nothing changed", "The iPod was left as it was.");
+        return 1;
+    }
 
     tool_dir(dir);
     make_dirs(dir);
@@ -1925,9 +2096,6 @@ static int do_install(const char *zip_arg)
     if (!zip_arg)
         remove(zip);
 
-    /* Marked until the bootloader is on, so a run that stops before then
-     * offers it again: Spielbox deletes the mark when it first starts. */
-    join(mark, ipod, BOOT_MARK);
     if (!had_rockbox && (f = fopen(mark, "w")))
         fclose(f);
     if (!is_file(mark))

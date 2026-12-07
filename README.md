@@ -197,9 +197,12 @@ Plug the iPod into your computer, then open the app.
      most desktops already have
      (`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
 2. The window shows whether it has found the iPod. If it hasn't, plug the
-   iPod in and wait for it to appear as a drive.
-3. Choose what to do. The app says what it is doing at each step, and asks
-   when it needs you.
+   iPod in and wait for it to appear as a drive. If it still doesn't, choose
+   **Help Me Connect It** when the app asks: it walks you through putting the
+   iPod in disk mode.
+3. Choose what to do. The app asks before it changes anything on the iPod,
+   says what it is doing at each step, and shows you which buttons to hold
+   when the iPod needs to be in a special mode.
 
 Running it again is safe: files already on the iPod are skipped, and your
 music, settings and saves are never touched.

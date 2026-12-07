@@ -111,7 +111,7 @@ button.row:disabled:hover { background: none; }
 }
 @keyframes fade { from { opacity: 0; } }
 .alert {
-  width: 290px; background: var(--card); border-radius: 12px; padding: 18px 16px 16px;
+  width: 310px; background: var(--card); border-radius: 12px; padding: 18px 16px 16px;
   text-align: center; animation: pop .18s ease-out;
   box-shadow: 0 0 0 .5px var(--sep), 0 12px 40px rgba(0,0,0,.28);
 }
@@ -119,6 +119,18 @@ button.row:disabled:hover { background: none; }
 @keyframes pop { from { transform: scale(1.08); opacity: 0; } }
 .alert .appicon { width: 52px; height: 52px; border-radius: 12px; margin: 0 auto 10px; }
 .alert p { margin: 0 0 14px; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.alert p.info { margin-top: -8px; font-size: 11.5px; font-weight: 400; text-align: left;
+  white-space: pre-line; color: var(--label); }
+/* The click wheel, with the buttons to hold lit. */
+.wheel svg { width: 96px; height: 96px; margin: 0 auto 10px; display: block; }
+.wheel .ring { fill: var(--bg); stroke: var(--sep); stroke-width: 1; }
+.wheel .key { fill: var(--card); stroke: var(--sep); stroke-width: 1; }
+.wheel text { font: 600 8px -apple-system, system-ui, sans-serif; fill: var(--secondary);
+  text-anchor: middle; dominant-baseline: central; }
+.wheel .spot { fill: var(--accent); opacity: 0; }
+.wheel .on .spot { opacity: .9; animation: press 1.2s ease-in-out infinite; }
+.wheel .on text { fill: #fff; }
+@keyframes press { 50% { opacity: .55; } }
 .alert .buttons { display: flex; flex-direction: column; gap: 8px; }
 .alert .btn { width: 100%; padding: 6px; }
 .field {
@@ -207,8 +219,17 @@ button.row:disabled:hover { background: none; }
 
 <div class="scrim" id="sheet" hidden>
   <div class="alert">
-    <div class="appicon"><svg width="30" height="30" style="color:#fff"><use href="#ipod"/></svg></div>
+    <div class="appicon" id="sheet-icon"><svg width="30" height="30" style="color:#fff"><use href="#ipod"/></svg></div>
+    <div class="wheel" id="sheet-wheel" hidden><svg viewBox="0 0 100 100">
+      <circle class="ring" cx="50" cy="50" r="47"/>
+      <g data-key="menu"><circle class="spot" cx="50" cy="15" r="11"/><text x="50" y="15">MENU</text></g>
+      <g data-key="next"><circle class="spot" cx="85" cy="50" r="11"/><text x="85" y="50">▶▶|</text></g>
+      <g data-key="prev"><circle class="spot" cx="15" cy="50" r="11"/><text x="15" y="50">|◀◀</text></g>
+      <g data-key="play"><circle class="spot" cx="50" cy="85" r="11"/><text x="50" y="85">▶❚❚</text></g>
+      <g data-key="center"><circle class="key" cx="50" cy="50" r="17"/><circle class="spot" cx="50" cy="50" r="17"/></g>
+    </svg></div>
     <p id="sheet-q"></p>
+    <p class="info" id="sheet-info" hidden></p>
     <input class="field" id="sheet-field" spellcheck="false" autocomplete="off" hidden>
     <div class="buttons" id="sheet-buttons"></div>
   </div>
@@ -276,8 +297,20 @@ window.sb = {
     if (frac >= 0) bar.firstChild.style.width = (Math.min(frac, 1) * 100).toFixed(1) + "%";
     step.querySelector(".plabel").textContent = text;
   },
+  /* "[hold: menu center] Title\n\nMore text": the picture, the bold line,
+     then the rest in small type. */
   ask(question, choices, text) {
-    $("sheet-q").textContent = question;
+    const hold = question.match(/^\[hold: ([a-z ]*)\]\s*/);
+    if (hold) question = question.slice(hold[0].length);
+    const keys = hold ? hold[1].split(" ") : [];
+    $("sheet-wheel").hidden = !hold;
+    $("sheet-icon").hidden = !!hold;
+    $("sheet-wheel").querySelectorAll("[data-key]").forEach(g =>
+      g.classList.toggle("on", keys.includes(g.dataset.key)));
+    const cut = question.indexOf("\n\n");
+    $("sheet-q").textContent = cut < 0 ? question : question.slice(0, cut);
+    $("sheet-info").textContent = cut < 0 ? "" : question.slice(cut + 2);
+    $("sheet-info").hidden = cut < 0;
     const field = $("sheet-field"), box = $("sheet-buttons");
     field.hidden = !text;
     field.value = "";
@@ -323,7 +356,7 @@ document.addEventListener("keydown", e => {
   const buttons = $("sheet-buttons").children;
   if (e.key === "Enter") { e.preventDefault(); answer(0); }
   if (e.key === "Escape") {
-    const cancel = [...buttons].findIndex(b => b.textContent === "Cancel");
+    const cancel = [...buttons].findIndex(b => /^(Cancel|Not Now)$/.test(b.textContent));
     if (cancel >= 0) { e.preventDefault(); answer(cancel); }
   }
 });

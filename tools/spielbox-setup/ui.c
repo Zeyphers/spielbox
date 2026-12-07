@@ -232,6 +232,10 @@ int ui_choose(const char *question, const char *const *choices, int n)
 
     if (s_w)
         return ask(question, choices, n, false, NULL, 0);
+    /* The window's picture of the buttons; the text names them too. */
+    if (strncmp(question, "[hold:", 6) == 0 && strchr(question, ']'))
+        for (question = strchr(question, ']') + 1; *question == ' ';)
+            question++;
     cli_newline();
     printf("\n%s\n", question);
     for (int i = 0; i < n; i++)
