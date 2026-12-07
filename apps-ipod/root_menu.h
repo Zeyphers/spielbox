@@ -124,7 +124,8 @@ enum {
     GO_TO_PODCRAFT,
     /* N64 Games (games/n64/). */
     GO_TO_N64,
-    /* PS1 Games (games/ps1/). */
+    /* Unused: PS1 is left out of Spielbox. Kept so the ids after it keep
+     * their numbers. */
     GO_TO_PS1,
     /* Games section (games/games_menu.c). */
     GO_TO_GAMES,

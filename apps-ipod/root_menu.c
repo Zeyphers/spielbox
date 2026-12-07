@@ -59,7 +59,6 @@
 #include "games/quiz/quiz.h"
 #include "games/craft/craft.h"
 #include "games/n64/n64.h"
-#include "games/ps1/ps1.h"
 #include "games/games_menu.h"
 #include "screens/video/video.h"
 #include "screens/video/video_test.h"
@@ -789,12 +788,6 @@ static int n64_scrn(void* param)
     return n64_screen();
 }
 
-static int ps1_scrn(void* param)
-{
-    (void)param;
-    return ps1_screen();
-}
-
 static int games_scrn(void* param)
 {
     (void)param;
@@ -874,7 +867,6 @@ static const struct root_items items[] = {
     [GO_TO_MUSIC_QUIZ] = { music_quiz_scrn, NULL, &tagcache_menu },
     [GO_TO_PODCRAFT] = { podcraft_scrn, NULL, NULL },
     [GO_TO_N64] = { n64_scrn, NULL, NULL },
-    [GO_TO_PS1] = { ps1_scrn, NULL, NULL },
     [GO_TO_GAMES] = { games_scrn, NULL, NULL },
     [GO_TO_VIDEO] = { video_scrn, NULL, NULL },
     [GO_TO_ALBUM_COVERS_TRACKS] = { browser, (void*)GO_TO_ALBUM_COVERS_TRACKS, &tagcache_menu },
@@ -1736,10 +1728,10 @@ static int root_menu_setup_screens(void)
     else if (new_screen == GO_TO_MUSIC_QUIZ)
         new_screen = GO_TO_DBBROWSER;
 #ifdef SIMULATOR
-    else if (!getenv("ROCKBOX_AUTO_DOOM") && !getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && !getenv("ROCKBOX_AUTO_UNDERTALE") && !getenv("ROCKBOX_AUTO_PARASHOOT") && !getenv("ROCKBOX_AUTO_PARACHUTE") && !getenv("ROCKBOX_WIKI") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO))
+    else if (!getenv("ROCKBOX_AUTO_DOOM") && !getenv("ROCKBOX_AUTO_N64") && !getenv("ROCKBOX_AUTO_GAMES") && !getenv("ROCKBOX_AUTO_UNDERTALE") && !getenv("ROCKBOX_AUTO_PARASHOOT") && !getenv("ROCKBOX_AUTO_PARACHUTE") && !getenv("ROCKBOX_WIKI") && (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO))
         new_screen = GO_TO_ROOT;
 #else
-    else if (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_PS1 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO)
+    else if (new_screen == GO_TO_PODCRAFT || new_screen == GO_TO_N64 || new_screen == GO_TO_GAMES || new_screen == GO_TO_VIDEO)
         new_screen = GO_TO_ROOT;
 #endif
     else if (new_screen == GO_TO_PLUGIN)

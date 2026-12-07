@@ -43,7 +43,6 @@
 #include "games/game_quit.h"
 #include "games/games_test.h"
 #include "screens/wiki/wiki.h"
-#include "games/ps1/ps1.h"
 #include "games/n64/n64.h"
 #include "games/psp/psp.h"
 #include "games/craft/craft.h"
@@ -114,7 +113,6 @@ void test_save_screen(const char *filename)
 
 enum console {
     CONSOLE_NATIVE = 0,
-    CONSOLE_PS1,
     CONSOLE_N64,
     CONSOLE_PSP,
     CONSOLE_GB,
@@ -195,7 +193,6 @@ static const char *game_name(int g, char *buf, size_t len)
 
     switch (gm->console)
     {
-        case CONSOLE_PS1: return ps1_game_name(gm->index, buf, len);
         case CONSOLE_N64: return n64_game_name(gm->index, buf, len);
         case CONSOLE_PSP: return psp_game_name(gm->index, buf, len);
         case CONSOLE_GB:  return roms_name(ROMS_GB, gm->index, buf, len);
@@ -209,7 +206,6 @@ static const char *console_name(int console)
 {
     switch (console)
     {
-        case CONSOLE_PS1: return str(LANG_PS1_GAMES);
         case CONSOLE_N64: return str(LANG_N64_GAMES);
         case CONSOLE_PSP: return str(LANG_PSP_GAMES);
         case CONSOLE_GB:  return str(LANG_GB_GAMES);
@@ -225,7 +221,6 @@ static const struct game_opt *game_opts(int g)
     {
         case CONSOLE_N64:
         case CONSOLE_PSP: return opts_log;
-        case CONSOLE_PS1:
         case CONSOLE_GB:
         case CONSOLE_ZX:
         case CONSOLE_CHIP8: return NULL;
@@ -268,10 +263,9 @@ static void add_console(int console, int count, const char *prefix)
 
 static void build_games(void)
 {
-    /* PS1 and PSP games need engine files no release ships, so their
-     * folders are not made for the player: they list only once created. */
+    /* PSP games need engine files no release ships, so their folder is
+     * not made for the player: they list only once it is created. */
     mkdir(N64_DIR);
-    ps1_scan();
     n64_scan();
     psp_scan();
     roms_scan();
@@ -286,7 +280,6 @@ static void build_games(void)
         gm->cover[0] = '\0';
         strlcpy(gm->id, native_games[i].id, sizeof(gm->id));
     }
-    add_console(CONSOLE_PS1, ps1_game_count(), "ps1-");
     add_console(CONSOLE_N64, n64_game_count(), "n64-");
     add_console(CONSOLE_PSP, psp_game_count(), "psp-");
     add_console(CONSOLE_GB, roms_count(ROMS_GB), "gb-");
@@ -342,7 +335,6 @@ static bool game_jpeg(int g, char *path, size_t len)
 
     switch (gm->console)
     {
-        case CONSOLE_PS1: return ps1_game_cover(gm->index, path, len);
         case CONSOLE_N64: return n64_game_cover(gm->index, path, len);
         case CONSOLE_PSP: return psp_game_cover(gm->index, path, len);
         case CONSOLE_GB:  return roms_cover(ROMS_GB, gm->index, path, len);
@@ -356,7 +348,6 @@ static unsigned int console_colour(int console)
 {
     switch (console)
     {
-        case CONSOLE_PS1: return LCD_RGBPACK(0x6d, 0x75, 0x93);
         case CONSOLE_N64: return LCD_RGBPACK(0x23, 0x95, 0x5a);
         case CONSOLE_PSP: return LCD_RGBPACK(0x4b, 0x56, 0x62);
         case CONSOLE_GB:  return LCD_RGBPACK(0x8b, 0xac, 0x0f);
@@ -971,7 +962,6 @@ static int launch_game(int g)
 
     switch (gm->console)
     {
-        case CONSOLE_PS1: return ps1_game_launch(gm->index);
         case CONSOLE_N64: return n64_game_launch(gm->index);
         case CONSOLE_PSP: return psp_game_launch(gm->index);
         case CONSOLE_GB:  return roms_launch(ROMS_GB, gm->index);

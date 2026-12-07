@@ -65,6 +65,8 @@ enum current_activity {
     ACTIVITY_MUSICQUIZ,
     ACTIVITY_PODCRAFT,
     ACTIVITY_N64,
+    /* Unused: PS1 is left out of Spielbox. Kept because skins read the
+     * numbers of the activities after it. */
     ACTIVITY_PS1,
     ACTIVITY_GAMES,
     ACTIVITY_VIDEO

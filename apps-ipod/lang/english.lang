@@ -22758,20 +22758,6 @@
   </voice>
 </phrase>
 <phrase>
-  id: LANG_PS1_GAMES
-  desc: games menu item listing the PS1 disc images
-  user: core
-  <source>
-    *: "PlayStation 1"
-  </source>
-  <dest>
-    *: "PlayStation 1"
-  </dest>
-  <voice>
-    *: "Play Station 1"
-  </voice>
-</phrase>
-<phrase>
   id: LANG_PSP_GAMES
   desc: games menu item listing the PSP disc images
   user: core
