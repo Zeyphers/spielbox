@@ -21,29 +21,6 @@ Wikipedia. Your music and everything the iPod already did stay as they are.
 
 # Install
 
-## The easy way: the setup app
-
-1. Download the setup app from the
-   [latest release](https://github.com/Zeyphers/spielbox/releases/latest):
-   - **Mac:** `spielbox-setup-macos.zip`. The first time, right-click
-     **Spielbox Setup** and choose **Open**, then **Open** again.
-   - **Windows:** `spielbox-setup-windows.exe`. If SmartScreen warns you,
-     choose **More info**, then **Run anyway**.
-   - **Linux:** `spielbox-setup-linux`. Run `chmod +x spielbox-setup-linux`
-     first.
-2. Plug in the iPod, open the app and choose **Install or update Spielbox**.
-   It works out which iPod you have, puts Spielbox on it, and the first time
-   installs the Rockbox bootloader that starts it.
-3. Eject the iPod and unplug it. If it asks to restart, choose **Yes**.
-
-For Undertale, run the app again and choose **Put Undertale on the iPod**.
-You need your own PC or Mac copy of Undertale (Steam or GOG, version 1.08).
-
-[More on the setup app](#the-setup-app), including what to do on an iPod
-Classic the first time and if the app can't find your iPod.
-
-## The hard way: by hand
-
 1. **Install the Rockbox bootloader, once.** Skip this if your iPod already
    runs Rockbox, RockPod or PodBox. Open
    [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility) and on its
@@ -59,9 +36,12 @@ Classic the first time and if the app can't find your iPod.
    saves are kept.
 3. **Add games.** DOOM wants a WAD in `/DOOM`, the emulators want ROMs in
    `/Games` ([where each goes](#emulators)), and videos go in `/Video`
-   ([how to convert them](#video)). Undertale's pictures have to be converted
-   on a computer, so it always goes through the setup app, which also runs
-   [from a terminal](#from-a-terminal) without its window.
+   ([how to convert them](#video)).
+
+> **Coming soon: the setup app.** A small app for Mac, Windows and Linux
+> that installs Spielbox and the bootloader for you, copies your own
+> Undertale onto the iPod and converts videos. Undertale needs it: its
+> pictures have to be converted on a computer before the iPod can run it.
 
 The first boot builds your music and art database in the background, so the
 menus are slower for a while; **System > Background Tasks** shows how far it
@@ -94,8 +74,9 @@ iPod Classic most rooms hold a steady 30 frames a second; during the busiest
 final-boss attacks about one frame in five is skipped.
 
 **You need your own copy of Undertale** (Steam or GOG, PC or Mac, version
-1.08). Spielbox ships none of the game. The setup app copies it onto the
-iPod for you; see [The setup app](#the-setup-app).
+1.08). Spielbox ships none of the game. Putting it on the iPod needs the
+setup app, which is coming soon: the game's pictures have to be converted on
+a computer first.
 
 | Button | Undertale |
 |---|---|
@@ -150,19 +131,21 @@ second. Turn the wheel to aim the turret and press Select to fire.
 
 ## N64
 
-The firmware has an N64 section that lists ROMs you put in `/N64` (`.z64`,
-`.n64` or `.v64`). Playing one needs an engine built from that game, and the
-setup step that builds Super Mario 64 from your own ROM is not released yet.
-Until then a ROM is listed but does not start.
+Super Mario 64 is the only N64 game so far. The hard part, porting the N64
+engine to the iPod, is done, so more games may follow. Super Mario 64 runs
+on the iPod Classic only.
+
+Put your own ROM in `/N64` (`.z64`, `.n64` or `.v64`) and it appears in the
+Games carousel. It also needs an engine built on a computer from that ROM,
+and the tool that builds it is not out; until it is, the game is listed but
+does not start.
 
 ## Video
 
 A **Video** row on the home screen lists the `.mpg` files in `/Video`, with
 thumbnails and a filter as you type. The player has three aspect modes (Fit,
 Fill and Stretch) and remembers where you stopped. Videos need to be MPEG-1
-or MPEG-2. [The setup app](#the-setup-app) converts any video and puts it in
-`/Video`; to do it by hand, [ffmpeg](https://ffmpeg.org) does it in one
-command:
+or MPEG-2; [ffmpeg](https://ffmpeg.org) converts any video in one command:
 
 ```bash
 ffmpeg -i input.mp4 -vf scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2 -fpsmax 30 -c:v mpeg2video -b:v 1000k -c:a mp2 -b:a 192k -f mpeg output.mpg
@@ -193,100 +176,6 @@ of space.
 - **Sound starts cleanly in games and video.** The audio chip is powered up
   before a game or a video plays its first sound.
 - **The iPod says Spielbox** to your computer over USB, to docks and to cars.
-
----
-
-# The setup app
-
-The setup app installs Spielbox and puts Undertale and videos on the iPod.
-[Download it](#the-easy-way-the-setup-app), plug the iPod in, then open it.
-
-The window shows whether it has found the iPod. If it hasn't, wait for the
-iPod to appear as a drive. If it still doesn't, choose **Help Me Connect It**
-when the app asks: it walks you through putting the iPod in disk mode. The
-app asks before it changes anything on the iPod, and shows you which buttons
-to hold when the iPod needs to be in a special mode. On Linux it needs
-WebKitGTK 4.1 and libusb, which most desktops already have
-(`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
-
-Running it again is safe: files already on the iPod are skipped, and your
-music, settings and saves are never touched.
-
-## Installing or updating Spielbox
-
-The app reads which iPod you have from the Spielbox or Rockbox already on
-it, or asks you (an iPod Classic has a metal front, an iPod Video a white or
-black plastic one). It downloads the newest Spielbox for that iPod from the
-[latest release](https://github.com/Zeyphers/spielbox/releases/latest) and
-copies it on. Afterwards eject the iPod and unplug it; if it asks to
-restart, choose Yes.
-
-If the iPod still runs Apple's software, the app then installs the Rockbox
-bootloader, which is what makes the iPod start Spielbox. It uses Rockbox's
-own bootloaders and the same installer code as Rockbox Utility, so you don't
-need Rockbox Utility. Your computer may ask for your password.
-
-- **iPod Video:** nothing else to do. Unplug the iPod when the app says so.
-- **iPod Classic:** the app asks you to put the iPod into recovery mode:
-  with it plugged in, hold **Menu** and the center button for about 14
-  seconds, until the screen goes black. The app finds it, the iPod beeps
-  twice and restarts into Spielbox. If your computer offers to restore the
-  iPod, choose **Cancel**. On Windows this needs Apple's iPod driver, which
-  comes with iTunes or the Apple Devices app.
-
-If you stop before the bootloader is on, choosing **Install or update
-Spielbox** again goes straight back to this step. To start Apple's software
-later, hold **Menu** while the iPod turns on.
-
-## Putting Undertale on the iPod
-
-The app finds Undertale in your Steam library (or GOG on Windows). If it
-can't, it asks you to choose the folder Undertale is installed in. Then it:
-
-1. copies the game (about 150 MB) to the iPod,
-2. builds the texture cache (126 MB) the iPod needs, which takes a minute
-   or two,
-3. downloads cover art for Undertale and DOOM from their Steam store pages
-   into `/Games/covers/`, for the Games menu. A cover you have put there
-   yourself is kept. Without an internet connection this step is skipped,
-   and each game shows a picture from its own files instead.
-
-| On the iPod | What |
-|---|---|
-| `/Undertale/game.ios` or `data.win` | the game |
-| `/Undertale/*.ogg` | its music |
-| `/Undertale/cache/` | the game's pictures, converted for the iPod |
-| `/Undertale/save/` | your saves, made when you first save |
-
-When it's done, eject the iPod, open **Games** and choose **Undertale**. It
-needs the PC or Mac release of Undertale; console and Xbox Game Pass copies
-are a different build and will not run.
-
-## Putting videos on the iPod
-
-Choose the videos (or folders of them) in the window that opens. Any format
-works: the app converts each one to fit the iPod's screen and saves it in
-`/Video`. A video already on the iPod is skipped.
-
-The conversion uses [ffmpeg](https://ffmpeg.org), a free video converter. If
-your computer doesn't have it, the app offers to download it (about 35 MB on
-a Mac or Linux, 120 MB on Windows) and keeps it for next time. When it's
-done, eject the iPod and choose **Video** on its home screen.
-
-## From a terminal
-
-The app also runs without its window, which is handy for scripts:
-
-```bash
-./spielbox-setup-linux install
-./spielbox-setup-linux videos ~/Movies/clip.mp4 ~/Movies/Shows
-./spielbox-setup-linux /path/to/Undertale /media/you/IPOD
-```
-
-Set `SPIELBOX_VERBOSE=1` to see every step of the Undertale copy, and
-`SPIELBOX_TERMINAL=1` to use the terminal even with no arguments. To build
-the app from source, run `make` in [`tools/spielbox-setup`](tools/spielbox-setup)
-(on Linux this needs `libwebkit2gtk-4.1-dev`).
 
 ---
 
