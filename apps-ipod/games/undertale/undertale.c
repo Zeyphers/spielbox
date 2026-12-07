@@ -64,7 +64,7 @@ static const char *s_dir;
 static int s_result;
 static int s_log_lines;
 /* The game's Debug log option, read at launch; a test build always logs. */
-static bool s_log_on = true;
+static bool s_log_on;
 #ifndef SIMULATOR
 /* Log lines wait here and go to the card together: an open, append and
  * close per line costs about 6 ms on the player, so a stats block written
@@ -227,7 +227,7 @@ static void draw_volume_bar(void)
 /* Drawn frames and game frames over the last second, bottom left. Game frames
  * hold at the room speed while drawn frames drop when the player is slow.
  * The game's Show FPS option, read at launch. */
-static bool s_show_fps = true;
+static bool s_show_fps;
 
 static void draw_fps(void)
 {
@@ -639,8 +639,8 @@ static int undertale_run_once(bool quiet)
     unsigned int id;
 
     s_log_lines = 0;
-    s_show_fps = game_option("fps", true);
-    s_log_on = game_option("log", true) || ut_devtest_active();
+    s_show_fps = game_option("fps", false);
+    s_log_on = game_option("log", false) || ut_devtest_active();
     ut_log("--- launch ---\n");
 
     if (!data_path(path, sizeof(path)))

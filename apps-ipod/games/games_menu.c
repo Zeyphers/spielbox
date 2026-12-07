@@ -132,13 +132,13 @@ struct game_opt
 };
 
 static const struct game_opt opts_undertale[] = {
-    { "fps", "Show FPS", true },
-    { "log", "Debug log", true },
+    { "fps", "Show FPS", false },
+    { "log", "Debug log", false },
     { NULL, NULL, false },
 };
 
 static const struct game_opt opts_log[] = {
-    { "log", "Debug log", true },
+    { "log", "Debug log", false },
     { NULL, NULL, false },
 };
 

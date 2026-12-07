@@ -225,7 +225,7 @@ static void api_log(const char *line)
 {
     int fd;
 
-    if (!game_option("log", true))
+    if (!game_option("log", false))
         return;
     fd = open("/.rockbox/n64/sm64/log.txt", O_WRONLY | O_CREAT | O_APPEND,
               0666);
