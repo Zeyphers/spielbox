@@ -462,10 +462,10 @@ static const struct cover covers[] = {
     { "undertale", "Undertale", "https://cdn.cloudflare.steamstatic.com/"
       "steam/apps/391540/library_600x900.jpg", 0.0f, -1.0f, 1.0f },
     /* The original DOOM's box art, the left half of the DOOM + DOOM II
-     * capsule. */
+     * capsule, inside its red frame. */
     { "doom", "DOOM", "https://cdn.cloudflare.steamstatic.com/"
-      "steam/apps/2280/capsule_616x353.jpg", 10 / 616.0f, 6 / 616.0f,
-      278 / 616.0f },
+      "steam/apps/2280/capsule_616x353.jpg", 14 / 616.0f, 6 / 616.0f,
+      274 / 616.0f },
 };
 
 static void write_to_file(void *file, void *data, int size)
