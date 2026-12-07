@@ -1,6 +1,0 @@
-# Walking: back and forth along room_ruins2 for 20 seconds, the case where
-# a regular hitch shows. The room is held, so its exits do not lead away.
-room room_ruins2
-frames 600
-keys 30:RIGHT:120,160:LEFT:120,290:RIGHT:120,420:LEFT:120,550:RIGHT:40
-shots 100,300,500

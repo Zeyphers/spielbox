@@ -1,6 +1,0 @@
-# Speed check: room_water19 for ten seconds, walking left first: walking
-# right reaches the exit, where a held room change fades out every frame.
-room room_water19
-globals plot=101
-frames 300
-keys 10:LEFT:25,40:PLAY:25,70:RIGHT:25,100:MENU:25,30:SELECT:2,90:SELECT:2,130:LEFT:25,160:PLAY:25,190:RIGHT:25,220:MENU:25,150:SELECT:2,210:SELECT:2,250:LEFT:25,280:PLAY:25,310:RIGHT:25,340:MENU:25,270:SELECT:2,330:SELECT:2

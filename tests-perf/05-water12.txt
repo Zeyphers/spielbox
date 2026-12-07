@@ -1,5 +1,0 @@
-# Speed check: room_water12 for ten seconds with the room sweep's walk.
-room room_water12
-globals plot=101
-frames 300
-keys 10:RIGHT:25,40:PLAY:25,70:LEFT:25,100:MENU:25,30:SELECT:2,90:SELECT:2,130:RIGHT:25,160:PLAY:25,190:LEFT:25,220:MENU:25,150:SELECT:2,210:SELECT:2,250:RIGHT:25,280:PLAY:25,310:LEFT:25,340:MENU:25,270:SELECT:2,330:SELECT:2

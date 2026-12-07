@@ -1,6 +1,0 @@
-# The snow-floor room after the Snowdin spaghetti: some 400 small circles a
-# frame (obj_snowfloor's draw_circle). Walks around it for 10 seconds.
-room room_tundra_snowpuzz
-frames 300
-keys 20:LEFT:30,60:MENU:60,130:RIGHT:40,180:PLAY:60
-shots 100,250

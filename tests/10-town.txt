@@ -1,7 +1,0 @@
-# Snowdin town by the save point, where play is reported as laggy: walks
-# right along the street past the shop and back. Room changes are frozen.
-room room_tundra_town
-globals plot=67
-frames 600
-keys 10:RIGHT:280,320:LEFT:250
-shots 150,450

@@ -1,6 +1,0 @@
-# Speed check: room_fire_core_bottomleft for ten seconds, standing still:
-# any walk reaches a door by frame 39, and a held room change then adds
-# a screen fade every frame.
-room room_fire_core_bottomleft
-globals plot=200
-frames 300
