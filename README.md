@@ -195,6 +195,64 @@ of space.
 
 ---
 
+# Music library
+
+## Where to put your music
+
+Copy music anywhere on the iPod drive outside `.rockbox` — for example `/Music/Artist/Album/01 Track.flac`. Music already synced by iTunes in `/iPod_Control/Music` is scanned too, as long as the files are not DRM-protected.
+
+For album art and artist portraits to show in lists and carousels, organise folders by artist and album:
+
+```text
+Music/
+└── Artist/
+    ├── folder.jpg
+    └── Album/
+        ├── folder.jpg
+        ├── 01 Track.flac
+        └── 01 Track.lrc
+```
+
+- **Limit which folders are scanned:** by default Spielbox scans the whole drive (`/`). To scan only `/Music` (for instance, to keep game audio out), switch `Settings > Settings Mode` to `Everything` and set `Settings > Library > Database > Select Directories to Scan`.
+- **Lyrics:** embed them in the audio file, or save a `.lrc`, `.lrc8` or `.snc` file beside the track with the same filename (`Select + Play` opens them on the Now Playing screen).
+- **Audiobooks:** give them a genre of `audiobook`, `spoken word`, `book`, `podcast` or `podcasts` and turn on `Settings > Library > Music > Segregate Audiobooks` to move them into their own **Audiobooks** menu with automatic resume (and `Settings > Playback > Chapter Marks` for `.m4b` and `.mp3` chapters).
+
+## Supported music formats
+
+Spielbox reads standard and lossless audio formats directly — no converting or iTunes required:
+
+- **Lossy:** MP3 (`.mp3`, `.mp2`, `.mpa`, `.mp1`), AAC (`.m4a`, `.m4b`, `.mp4`), Ogg Vorbis (`.ogg`, `.oga`), Opus (`.opus`), Speex (`.spx`), WMA (`.wma`, `.asf`), Musepack (`.mpc`), AC-3 (`.ac3`, `.a52`)
+- **Lossless:** FLAC (`.flac`), ALAC (`.m4a`), WAV (`.wav`), AIFF (`.aif`, `.aiff`), WavPack (`.wv`), Monkey's Audio (`.ape`, `.mac`), Shorten (`.shn`)
+- **Tracker / chiptune:** `.mod`, `.nsf`, `.nsfe`, `.spc`, `.sid`, `.sap`, `.adx`
+
+DRM-protected files (such as old iTunes `.m4p` purchases) will not play.
+
+## Artwork
+
+- **Album covers:** save `folder.jpg` or `cover.jpg` inside the album folder (`Artist/Album/folder.jpg`). Without one, the cache only picks up embedded cover art as tracks are played.
+- **Artist portraits:** save `folder.jpg` or `cover.jpg` inside the artist folder (`Artist/folder.jpg`).
+- **Format:** baseline (non-progressive) JPEG, ideally around `300x300` px. Larger images take longer to resize into the cache.
+- **Auto-fetching:** [`tools/art_fetch`](tools/art_fetch/README.md) can fetch and resize square baseline JPEGs for an `Artist/Album` library from your computer (`python tools/art_fetch/art_fetch.py both /path/to/Music`).
+
+## Titles and sorting
+
+Spielbox builds the Music browser from your files' metadata tags (Title, Artist, Album, Track Number, Year, Genre).
+
+- **Trim Titles:** turn on `Settings > Library > Music > Trim Titles` to hide trailing tags such as `(feat. ...)`, `(Taylor's Version)`, `[Live]` or `- 2021 Remaster` on the Now Playing screen without modifying your files or database. Edit [`/.rockbox/trim.config`](apps-ipod/trim.config) (one pattern per line, `*` wildcard) and toggle the setting off and on to reload it.
+- **Sorting:** `Settings > Library > Music > Sort Ignoring The/A/An` ignores leading articles when sorting artists and albums, and `Sort Albums By` changes album order.
+- **Album year from folder names:** if tracks carry individual single dates, switch `Settings > Settings Mode` to `Everything`, turn on `Settings > Library > Database > Year From Folder Name` and name folders like `1998 - Album` (applies on the next database rebuild).
+
+## Updating the database and art cache
+
+- **Automatic:** `Scan on Eject` is on by default, so unplugging the iPod after copying new files scans for changes in the background. Check progress under **System > Background Tasks**.
+- **Manual:** if a new album or cover does not appear, open **Settings > Library > Maintenance** and choose:
+  - **Update Database** — scans for music added or changed since the last scan.
+  - **Update Index** — refreshes the album and artist lists used by the carousels and charts.
+  - **Update Art Cache** — generates thumbnails for newly added or replaced `folder.jpg` / `cover.jpg` files.
+  - **Rebuild Database** / **Rebuild Art Cache** — discards everything and scans from scratch (slow on large libraries).
+
+---
+
 # Built on PodBox
 
 Spielbox is a fork of [PodBox](https://github.com/anthonyfletcher/podbox) by
