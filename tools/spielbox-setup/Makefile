@@ -142,7 +142,11 @@ $(OUT)/tlsf/%.o: $(TLSF)/%.c
 $(OUT)/heap_system.o: shim/heap_system.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(OUT)/setup.o: setup.c $(OUT)/bootloaders.h
+# The Wikipedia converter, built in the same way.
+$(OUT)/wiki_pack_py.h: ../wiki_pack/wiki_pack.py
+	@mkdir -p $(dir $@)
+	sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $< > $@
+$(OUT)/setup.o: setup.c $(OUT)/bootloaders.h $(OUT)/wiki_pack_py.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(OUT) -I$(IPP) -I$(S5L) -c $< -o $@
 

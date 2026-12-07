@@ -148,6 +148,9 @@ button.row:disabled:hover { background: none; }
   <symbol id="heart" viewBox="0 0 24 24"><path fill="currentColor" d="M12 21s-7.5-4.6-9.6-9.3C.9 8.1 3 4.5 6.6 4.5c2.2 0 3.6 1.2 4.4 2.5.8-1.3 2.2-2.5 4.4-2.5 3.6 0 5.7 3.6 4.2 7.2C19.5 16.4 12 21 12 21z"/></symbol>
   <symbol id="download" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="currentColor" d="M10 9v6l5-3z"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M4 5.5C6.5 4.2 9.5 4.2 12 6c2.5-1.8 5.5-1.8 8-.5v13c-2.5-1.3-5.5-1.3-8 .5-2.5-1.8-5.5-1.8-8-.5zM12 6v13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="pad" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="11" rx="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 10.5v4M5.5 12.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="15.5" cy="11.3" r="1.2" fill="currentColor"/><circle cx="18" cy="13.7" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="box" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="4.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4.5 9v9.5a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1V9M10 12.5h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
   <symbol id="check" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="M6 10.3l2.6 2.6L14.2 7.2" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="cross" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="currentColor"/><path d="M7 7l6 6M13 7l-6 6" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></symbol>
   <symbol id="warn" viewBox="0 0 20 20"><path d="M10 2l8.5 15H1.5z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 7.5v4.2" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="14.4" r="1.05" fill="#fff"/></symbol>
@@ -202,8 +205,32 @@ button.row:disabled:hover { background: none; }
         </div>
         <div class="chev">›</div>
       </button>
+      <button class="row" data-task="wikipedia">
+        <div class="tile" style="background:linear-gradient(#a1a1a6,#48484a)"><svg><use href="#book"/></svg></div>
+        <div class="text">
+          <div class="title">Put Wikipedia on the iPod</div>
+          <div class="sub">Turns a Kiwix Wikipedia download into a pack the iPod can read offline</div>
+        </div>
+        <div class="chev">›</div>
+      </button>
+      <button class="row" data-task="games">
+        <div class="tile" style="background:linear-gradient(#ffd60a,#ff9500)"><svg><use href="#pad"/></svg></div>
+        <div class="text">
+          <div class="title">Add games and ROMs</div>
+          <div class="sub">Puts DOOM WADs and Game Boy, ZX Spectrum, Chip-8 and N64 games where the iPod finds them</div>
+        </div>
+        <div class="chev">›</div>
+      </button>
+      <button class="row" data-task="saves">
+        <div class="tile" style="background:linear-gradient(#bf5af2,#8944ab)"><svg><use href="#box"/></svg></div>
+        <div class="text">
+          <div class="title">Back up or restore saves</div>
+          <div class="sub">Copies your game saves and settings to this computer, or puts them back</div>
+        </div>
+        <div class="chev">›</div>
+      </button>
     </div>
-    <p class="foot">Your music, settings and saves on the iPod are left alone.</p>
+    <p class="foot">Your music is never touched, and your settings and saves change only when you restore a backup.</p>
   </section>
 
   <section id="task" hidden>
@@ -237,7 +264,8 @@ button.row:disabled:hover { background: none; }
 
 <script>
 const $ = id => document.getElementById(id);
-const titles = { install: "Install Spielbox", undertale: "Undertale", videos: "Videos" };
+const titles = { install: "Install Spielbox", undertale: "Undertale", videos: "Videos",
+                 wikipedia: "Wikipedia", games: "Games and ROMs", saves: "Saves" };
 let step = null;
 
 function el(tag, cls, text) {

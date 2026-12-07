@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/Zeyphers/spielbox/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-2ea44f?style=for-the-badge" alt="Download the latest release"></a>
+  <a href="https://www.youtube.com/watch?v=h5Y6hAM3iAQ"><img src="https://img.shields.io/badge/YouTube-showcase%20video-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch the showcase video on YouTube"></a>
   <img src="https://img.shields.io/badge/iPod-Classic%20%7C%20Video-555555?style=for-the-badge&logo=apple&logoColor=white" alt="For iPod Classic and iPod Video">
   <a href="docs/COPYING"><img src="https://img.shields.io/badge/licence-GPL--2.0-blue?style=for-the-badge" alt="GPL-2.0"></a>
 </p>
@@ -16,8 +17,10 @@ Wikipedia. Your music and everything the iPod already did stay as they are.
 | Your iPod | Spielbox |
 |---|---|
 | **iPod Classic**, 6th / 7th gen (2007–2014) | Everything, Undertale at full speed |
-| **iPod Video**, 5th / 5.5th gen (2005–2006) | Everything; Undertale and DOOM run slower, and Undertale needs the 60/80 GB model |
+| **iPod Video**, 5th / 5.5th gen (2005–2006) | **Untested on real hardware** — builds for it and should work; Undertale and DOOM will run slower, and Undertale needs the 60/80 GB model |
 | Nano, Mini, Shuffle, Touch | Not supported: use [Rockbox](https://www.rockbox.org) |
+
+> **Untested on 5G/5.5G hardware:** Everything so far has been tested on a real iPod Classic (6G/7G). The iPod Video (5G/5.5G) builds are tested in the simulator only — they should work, and reports from 5G owners are welcome.
 
 # Install
 
@@ -39,15 +42,28 @@ Wikipedia. Your music and everything the iPod already did stay as they are.
    ([how to convert them](#video)).
 
 > **Coming soon: the setup app.** A small app for Mac, Windows and Linux
-> that installs Spielbox and the bootloader for you, copies your own
-> Undertale onto the iPod and converts videos. Undertale needs it: its
-> pictures have to be converted on a computer before the iPod can run it.
+> that installs Spielbox and the bootloader for you, copies Undertale, games
+> and ROMs, converts videos and Wikipedia packs, and backs up saves.
+> Undertale needs it: its pictures have to be converted on a computer before
+> the iPod can run it.
 
 The first boot builds your music and art database in the background, so the
 menus are slower for a while; **System > Background Tasks** shows how far it
 has got.
 
 **Hold Menu and Select together for a second to leave any game.**
+
+---
+
+# Showcase
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=h5Y6hAM3iAQ">
+    <img src="https://img.youtube.com/vi/h5Y6hAM3iAQ/maxresdefault.jpg" width="600" alt="Undertale on the iPod Classic with Spielbox — showcase video">
+  </a>
+  <br>
+  <a href="https://www.youtube.com/watch?v=h5Y6hAM3iAQ">Watch the showcase video on YouTube</a>
+</p>
 
 ---
 

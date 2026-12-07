@@ -8,13 +8,18 @@
  * /Undertale/cache with the firmware's own renderer, since the iPod has too
  * little memory to decode the largest texture pages itself. Last it fetches
  * Undertale's and DOOM's store art for the Games carousel. It also converts
- * videos for the iPod's Video screen, with ffmpeg.
+ * videos for the iPod's Video screen, with ffmpeg, makes Wikipedia packs
+ * from Kiwix downloads, sorts game files into the iPod's game folders, and
+ * backs up and restores saves.
  *
  *   spielbox-setup [--dry-run] [undertale-folder [ipod-folder]]
  *   spielbox-setup videos [file-or-folder...]
  *   spielbox-setup install [release-zip]
+ *   spielbox-setup wikipedia [file.zim]
+ *   spielbox-setup games [file-or-folder...]
+ *   spielbox-setup backup | restore
  *
- * With no arguments it asks which of the three to do. --dry-run reports what
+ * With no arguments it asks which task to do. --dry-run reports what
  * it found and writes nothing. Install also puts the Rockbox bootloader on,
  * through a second copy of setup run as `--bootloader` (see there).
  ****************************************************************************/
@@ -35,10 +40,12 @@
 #include <windows.h>
 #include <winioctl.h>
 #define make_dir(p) _mkdir(p)
+#define remove_dir(p) _rmdir(p)
 #define sleep_ms(ms) Sleep(ms)
 #else
 #include <unistd.h>
 #define make_dir(p) mkdir((p), 0777)
+#define remove_dir(p) rmdir(p)
 #define sleep_ms(ms) usleep((ms) * 1000)
 #endif
 #ifdef __APPLE__
@@ -1052,7 +1059,7 @@ static void add_video(const char *path, void *arg)
 
 /* Paths typed or dropped on one line: quoted, or with spaces escaped by a
  * backslash as macOS and Linux terminals drop them. */
-static void add_typed(const char *line)
+static void add_typed(const char *line, void (*add)(const char *, void *))
 {
     char p[PATH_MAX_LEN];
 
@@ -1078,7 +1085,7 @@ static void add_typed(const char *line)
             line++;
         p[k] = '\0';
         if (k)
-            add_video(p, NULL);
+            add(p, NULL);
     }
 }
 
@@ -1095,7 +1102,7 @@ static bool choose_videos(void)
             ui_text("Type the path of a video, or of a folder of videos (or "
                     "drag it onto this window), then press Enter:",
                     line, sizeof(line)))
-            add_typed(line);
+            add_typed(line, add_video);
         if (s_nvideos)
             return true;
         if (ui_choose("No videos were chosen.", again, 2) != 0)
@@ -2108,13 +2115,726 @@ static int do_install(const char *zip_arg)
     return install_bootloader(ipod, target);
 }
 
+/* ---- Whole folders: measured, copied and removed ---- */
+
+/* Names starting with a dot (macOS's ._ files, .DS_Store) are skipped. */
+static long long tree_size(const char *path)
+{
+    DIR *d;
+    struct dirent *e;
+    long long n = 0;
+
+    if (!is_dir(path))
+        return file_size(path) > 0 ? file_size(path) : 0;
+    if (!(d = opendir(path)))
+        return 0;
+    while ((e = readdir(d)))
+    {
+        char p[PATH_MAX_LEN];
+
+        if (e->d_name[0] == '.')
+            continue;
+        join(p, path, e->d_name);
+        n += tree_size(p);
+    }
+    closedir(d);
+    return n;
+}
+
+/* How many files could not be copied. */
+static int copy_tree(const char *from, const char *to, long long *done,
+                     long long total)
+{
+    DIR *d;
+    struct dirent *e;
+    int failed = 0;
+
+    if (!is_dir(from))
+        return copy_file(from, to, done, total) ? 0 : 1;
+    make_dirs(to);
+    if (!(d = opendir(from)))
+        return 1;
+    while ((e = readdir(d)))
+    {
+        char a[PATH_MAX_LEN], b[PATH_MAX_LEN];
+
+        if (e->d_name[0] == '.')
+            continue;
+        join(a, from, e->d_name);
+        join(b, to, e->d_name);
+        failed += copy_tree(a, b, done, total);
+    }
+    closedir(d);
+    return failed;
+}
+
+static void rm_tree(const char *path)
+{
+    DIR *d = is_dir(path) ? opendir(path) : NULL;
+    struct dirent *e;
+
+    if (!d)
+    {
+        remove(path);
+        return;
+    }
+    while ((e = readdir(d)))
+    {
+        char p[PATH_MAX_LEN];
+
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        join(p, path, e->d_name);
+        rm_tree(p);
+    }
+    closedir(d);
+    remove_dir(path);
+}
+
+static const char *base_name(const char *path)
+{
+    const char *base = path;
+
+    for (const char *c = path; *c; c++)
+        if (*c == '/' || *c == '\\')
+            base = c + 1;
+    return base;
+}
+
+/* `ext` is lower case, with its dot. */
+static bool has_ext(const char *name, const char *ext)
+{
+    const char *dot = strrchr(name, '.');
+
+    if (!dot || strlen(dot) != strlen(ext))
+        return false;
+    for (; *dot; dot++, ext++)
+        if (tolower((unsigned char)*dot) != *ext)
+            return false;
+    return true;
+}
+
+/* ---- Games: files sorted by type into the folders the iPod reads ---- */
+
+#define FILES_MAX 256
+
+static const struct { const char *ext, *dir; } game_dirs[] = {
+    { ".wad", "DOOM" },
+    { ".gb", "Games/GB" }, { ".gbc", "Games/GB" }, { ".sgb", "Games/GB" },
+    { ".tap", "Games/ZX" }, { ".tzx", "Games/ZX" }, { ".z80", "Games/ZX" },
+    { ".sna", "Games/ZX" },
+    { ".ch8", "Games/Chip8" },
+    { ".z64", "N64" }, { ".n64", "N64" }, { ".v64", "N64" },
+};
+
+static char s_files[FILES_MAX][PATH_MAX_LEN];
+static int s_nfiles;
+
+static const char *game_dir(const char *name)
+{
+    for (size_t i = 0; i < sizeof(game_dirs) / sizeof(game_dirs[0]); i++)
+        if (has_ext(name, game_dirs[i].ext))
+            return game_dirs[i].dir;
+    return NULL;
+}
+
+/* A file is taken whatever it is, so a wrong one can be named; a folder
+ * gives only the games in it. */
+static void add_game(const char *path, void *arg)
+{
+    if (is_dir(path))
+    {
+        DIR *d = opendir(path);
+        struct dirent *e;
+
+        while (d && (e = readdir(d)) && s_nfiles < FILES_MAX)
+            if (e->d_name[0] != '.' && game_dir(e->d_name))
+                join(s_files[s_nfiles++], path, e->d_name);
+        if (d)
+            closedir(d);
+    }
+    else if (file_size(path) > 0 && s_nfiles < FILES_MAX)
+        snprintf(s_files[s_nfiles++], PATH_MAX_LEN, "%s", path);
+    else if (path[0])
+        ui_say("Not a file: %s", path);
+}
+
+static int do_games(int argc, char **argv)
+{
+    static const char *const again[] = { "Choose Games…", "Cancel" };
+    char ipod[PATH_MAX_LEN], dir[PATH_MAX_LEN], out[PATH_MAX_LEN];
+    char line[4 * PATH_MAX_LEN], odd[1024] = "";
+    long long total = 1, done = 0;
+    int copied = 0, kept = 0, failed = 0, n64 = 0;
+
+    s_nfiles = 0;
+    ui_step("Finding your iPod");
+    if (!get_ipod(ipod, false))
+    {
+        ui_done(false, "No iPod with Spielbox", "Plug in the iPod with "
+                "Spielbox on it, then try again. An iPod without Spielbox "
+                "needs Install Spielbox first.");
+        return 1;
+    }
+    ui_say("%s", ipod);
+    for (int i = 0; i < argc; i++)
+        add_game(argv[i], NULL);
+    ui_step("Choosing games");
+    while (!s_nfiles)
+    {
+        if (pick(false, "Choose DOOM WADs and ROMs to put on your iPod",
+                 add_game, NULL) < 0 &&
+            ui_text("Type the path of a game file, or of a folder of them "
+                    "(or drag it onto this window), then press Enter:",
+                    line, sizeof(line)))
+            add_typed(line, add_game);
+        if (!s_nfiles && ui_choose("No games were chosen.\n\nSetup takes "
+                                   "DOOM WADs (.wad), Game Boy (.gb .gbc "
+                                   ".sgb), ZX Spectrum (.tap .tzx .z80 "
+                                   ".sna), Chip-8 (.ch8) and N64 (.z64 .n64 "
+                                   ".v64) files.", again, 2) != 0)
+        {
+            ui_done(false, "No games chosen", "Nothing was put on the iPod.");
+            return 1;
+        }
+    }
+    ui_say("%d chosen", s_nfiles);
+    for (int i = 0; i < s_nfiles; i++)
+        total += file_size(s_files[i]);
+
+    ui_step("Copying to the iPod");
+    for (int i = 0; i < s_nfiles; i++)
+    {
+        const char *name = base_name(s_files[i]), *sub = game_dir(name);
+
+        if (!sub)
+        {
+            snprintf(odd + strlen(odd), sizeof(odd) - strlen(odd), "\n%s",
+                     name);
+            done += file_size(s_files[i]);
+            continue;
+        }
+        join(dir, ipod, sub);
+        make_dirs(dir);
+        join(out, dir, name);
+        if (file_size(out) == file_size(s_files[i]))
+        {
+            ui_say("%s: already on the iPod", name);
+            done += file_size(s_files[i]);
+            kept++;
+        }
+        else if (copy_file(s_files[i], out, &done, total))
+        {
+            ui_say("%s: into %s", name, sub);
+            copied++;
+            n64 += strcmp(sub, "N64") == 0;
+        }
+        else
+        {
+            ui_fail("%s: could not copy it. The iPod may be full.", name);
+            failed++;
+        }
+    }
+    ui_progress(1, "Done");
+
+    if (!copied && !kept)
+    {
+        ui_done(false, "Nothing was copied", "%s%s",
+                failed ? "The iPod may be full." :
+                "None of these is a game Spielbox plays:", failed ? "" : odd);
+        return 1;
+    }
+    ui_done(true, "Your games are on the iPod",
+            "%d copied, %d already there%s.%s%s%s\n\nEject the iPod, then "
+            "open Games: each one has its own cover.", copied, kept,
+            failed ? ", some could not be copied" : "",
+            odd[0] ? "\n\nThese are not games Spielbox plays, so they were "
+                     "left out:" : "", odd,
+            n64 ? "\n\nN64 games are listed, but do not start until the "
+                  "tool that builds their engine is out." : "");
+    return 0;
+}
+
+/* ---- Saves: copied between the iPod and a folder of dated backups on
+ * this computer. Restoring backs up what is on the iPod first. */
+
+/* Under the iPod's root. DOOM's folder also holds the WADs, so only its
+ * saves and settings are taken. */
+static const char *const save_paths[] = {
+    "Undertale/save", ".rockbox/rockboy", ".rockbox/podcraft",
+    ".rockbox/games", ".rockbox/config.cfg", "DOOM",
+};
+
+static bool doom_keeps(const char *name)
+{
+    return has_ext(name, ".dsg") || has_ext(name, ".cfg");
+}
+
+static void backups_dir(char *out)
+{
+#ifdef _WIN32
+    const char *home = getenv("USERPROFILE");
+#else
+    const char *home = getenv("HOME");
+#endif
+    char docs[PATH_MAX_LEN];
+
+    join(docs, home ? home : ".", "Documents");
+    join(out, is_dir(docs) ? docs : home ? home : ".", "Spielbox Backups");
+}
+
+/* Every save under `from` (an iPod or a backup) to the same place under
+ * `to`: how many files could not be copied, or -1 when there were none. */
+static int copy_saves(const char *from, const char *to)
+{
+    long long total = 1, done = 0;
+    int failed = 0, found = 0;
+
+    for (int pass = 0; pass < 2; pass++)
+        for (size_t i = 0; i < sizeof(save_paths) / sizeof(save_paths[0]); i++)
+        {
+            char a[PATH_MAX_LEN], b[PATH_MAX_LEN];
+            bool doom = strcmp(save_paths[i], "DOOM") == 0;
+            DIR *d;
+            struct dirent *e;
+
+            join(a, from, save_paths[i]);
+            join(b, to, save_paths[i]);
+            if (!doom && (is_dir(a) || file_size(a) >= 0))
+            {
+                if (pass == 0)
+                {
+                    total += tree_size(a);
+                    found++;
+                    continue;
+                }
+                if (!is_dir(a))
+                {
+                    char parent[PATH_MAX_LEN];
+
+                    snprintf(parent, sizeof(parent), "%.*s",
+                             (int)(base_name(b) - b - 1), b);
+                    make_dirs(parent);
+                }
+                failed += copy_tree(a, b, &done, total);
+            }
+            for (d = doom ? opendir(a) : NULL; d && (e = readdir(d));)
+            {
+                char fa[PATH_MAX_LEN], fb[PATH_MAX_LEN];
+
+                if (e->d_name[0] == '.' || !doom_keeps(e->d_name))
+                    continue;
+                join(fa, a, e->d_name);
+                if (pass == 0)
+                {
+                    total += tree_size(fa);
+                    found++;
+                    continue;
+                }
+                make_dirs(b);
+                join(fb, b, e->d_name);
+                failed += !copy_file(fa, fb, &done, total);
+            }
+            if (doom && d)
+                closedir(d);
+        }
+    return found ? failed : -1;
+}
+
+/* A new dated folder in backups_dir(), holding the iPod's saves: false
+ * when the iPod has none, or they could not all be copied. */
+static bool back_up(const char *ipod, char *dest)
+{
+    char root[PATH_MAX_LEN], stamp[32];
+    time_t now = time(NULL);
+    int r;
+
+    backups_dir(root);
+    strftime(stamp, sizeof(stamp), "%Y-%m-%d %H.%M.%S", localtime(&now));
+    join(dest, root, stamp);
+    make_dirs(dest);
+    if ((r = copy_saves(ipod, dest)) != 0)
+    {
+        if (r < 0)
+            rm_tree(dest);
+        return false;
+    }
+    return true;
+}
+
+static int name_desc(const void *a, const void *b)
+{
+    return strcmp(b, a);
+}
+
+static int do_saves(const char *how)
+{
+    static const char *const ways[] = {
+        "Back Up", "Restore a Backup…", "Cancel"
+    };
+    static const char *const sure[] = { "Restore", "Cancel" };
+    char ipod[PATH_MAX_LEN], root[PATH_MAX_LEN], dest[PATH_MAX_LEN];
+    char names[8][256], from[PATH_MAX_LEN], question[2 * PATH_MAX_LEN];
+    const char *choices[9];
+    DIR *d;
+    struct dirent *e;
+    int k = how ? strcmp(how, "restore") == 0 : -1, n = 0;
+
+    ui_step("Finding your iPod");
+    if (!get_ipod(ipod, false))
+    {
+        ui_done(false, "No iPod with Spielbox", "Plug in the iPod with "
+                "Spielbox on it, then try again.");
+        return 1;
+    }
+    ui_say("%s", ipod);
+    backups_dir(root);
+    if (k < 0)
+        k = ui_choose("Back up or restore your saves?\n\nA backup copies "
+                      "your saves from Undertale, DOOM, PodCraft and the "
+                      "Game Boy, the Games options and your iPod's settings "
+                      "into a dated folder on this computer.", ways, 3);
+
+    if (k == 0)
+    {
+        ui_step("Backing up your saves");
+        if (!back_up(ipod, dest))
+        {
+            if (is_dir(dest))
+            {
+                ui_done(false, "Some saves were not backed up", "This "
+                        "computer may be out of space. What was copied is "
+                        "in %s.", dest);
+                return 1;
+            }
+            ui_done(false, "No saves yet", "The iPod has no saves or "
+                    "settings to back up.");
+            return 1;
+        }
+        ui_progress(1, "Done");
+        ui_done(true, "Your saves are backed up", "They are in %s.\n\n"
+                "Restore a Backup puts them back on this or another iPod.",
+                dest);
+        return 0;
+    }
+    if (k != 1)
+    {
+        ui_done(false, "Nothing changed", "The iPod was left as it was.");
+        return 1;
+    }
+
+    ui_step("Choosing a backup");
+    for (d = opendir(root); d && (e = readdir(d));)
+    {
+        char p[PATH_MAX_LEN];
+
+        join(p, root, e->d_name);
+        if (e->d_name[0] == '.' || !is_dir(p))
+            continue;
+        if (n < 8)
+            snprintf(names[n++], sizeof(names[0]), "%s", e->d_name);
+        else if (strcmp(e->d_name, names[7]) > 0)
+            snprintf(names[7], sizeof(names[0]), "%s", e->d_name);
+        qsort(names, (size_t)n, sizeof(names[0]), name_desc);
+    }
+    if (d)
+        closedir(d);
+    if (n == 0)
+    {
+        ui_done(false, "No backups yet", "There are no backups in %s. "
+                "Back Up makes one.", root);
+        return 1;
+    }
+    for (int i = 0; i < n; i++)
+        choices[i] = names[i];
+    choices[n] = "Cancel";
+    k = ui_choose("Which backup should go back on the iPod? The newest is "
+                  "first.", choices, n + 1);
+    if (k < 0 || k == n)
+    {
+        ui_done(false, "Nothing changed", "The iPod was left as it was.");
+        return 1;
+    }
+    join(from, root, names[k]);
+    snprintf(question, sizeof(question), "Put back the saves from %s?\n\n"
+             "They replace the same saves on %s. The saves on the iPod now "
+             "are backed up first, so this can be undone.", names[k], ipod);
+    if (ui_choose(question, sure, 2) != 0)
+    {
+        ui_done(false, "Nothing changed", "The iPod was left as it was.");
+        return 1;
+    }
+
+    ui_step("Backing up the saves on the iPod now");
+    if (!back_up(ipod, dest) && is_dir(dest))
+    {
+        ui_done(false, "Nothing was restored", "The saves on the iPod could "
+                "not all be backed up first, so they were left as they "
+                "were. This computer may be out of space.");
+        return 1;
+    }
+    ui_step("Restoring %s", names[k]);
+    if (copy_saves(from, ipod) > 0)
+    {
+        ui_done(false, "Some saves were not restored", "The iPod may be "
+                "full. The saves it had before are in %s.", dest);
+        return 1;
+    }
+    ui_progress(1, "Done");
+    ui_done(true, "Your saves are back", "Eject the iPod and unplug it.%s%s%s",
+            is_dir(dest) ? " The saves it had before are in " : "",
+            is_dir(dest) ? dest : "", is_dir(dest) ? "." : "");
+    return 0;
+}
+
+/* ---- Wikipedia: a Kiwix .zim made into the iPod's pack format by
+ * tools/wiki_pack/wiki_pack.py, which is built into setup. It runs on this
+ * computer's Python, in an environment of its own in tool_dir() with the
+ * three packages the script needs. */
+
+static const char wiki_pack_py[] =
+#include "wiki_pack_py.h"
+    ;
+
+#define WIKI_IMPORTS "import libzim, lxml, PIL"
+
+static bool python_runs(const char *py, const char *code)
+{
+    char cmd[2 * PATH_MAX_LEN];
+
+    snprintf(cmd, sizeof(cmd), "%s -c \"%s\"", py, code);
+    return run(cmd, NULL, NULL) == 0;
+}
+
+static void pip_line(const char *line, void *arg)
+{
+    if (strncmp(line, "Collecting ", 11) == 0 ||
+        strncmp(line, "Downloading ", 12) == 0 ||
+        strncmp(line, "Installing ", 11) == 0)
+        ui_progress(-1, "%.80s", line);
+}
+
+/* A Python with the packages into `py`, quoted for a command line: NULL on
+ * success, else what went wrong. */
+static const char *get_python(char *py, size_t len)
+{
+    static const char *const bases[] = {
+#ifdef _WIN32
+        "py -3", "python",
+#else
+        "python3", "python",
+#endif
+    };
+    static const char *const ask[] = { "Download Them", "Cancel" };
+    char env[PATH_MAX_LEN], exe[PATH_MAX_LEN], qe[PATH_MAX_LEN + 8];
+    char cmd[3 * PATH_MAX_LEN];
+    const char *base = NULL;
+
+    tool_dir(env);
+    join(env, env, "wikipedia-python");
+#ifdef _WIN32
+    join(exe, env, "Scripts\\python.exe");
+#else
+    join(exe, env, "bin/python3");
+#endif
+    quote(py, len, exe);
+    if (file_size(exe) > 0 && python_runs(py, WIKI_IMPORTS))
+        return NULL;
+    for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++)
+        if (python_runs(bases[i], "import sys, venv; "
+                                  "sys.exit(sys.version_info < (3, 8))"))
+        {
+            base = bases[i];
+            break;
+        }
+    if (!base)
+        return "Wikipedia packs are made with Python 3, which this computer "
+               "does not have. "
+#ifdef _WIN32
+               "Install it from https://www.python.org/downloads/ (tick "
+               "\"Add python.exe to PATH\"), then run setup again.";
+#elif defined(__APPLE__)
+               "Install it from https://www.python.org/downloads/, then run "
+               "setup again.";
+#else
+               "On Ubuntu or Debian: sudo apt install python3 python3-venv. "
+               "On Fedora: sudo dnf install python3. Then run setup again.";
+#endif
+    if (ui_choose("To make the pack, setup needs three free Python packages "
+                  "(libzim, lxml and Pillow), about 40 MB. Download them "
+                  "now? They are kept for next time.", ask, 2) != 0)
+        return "The packages were not downloaded.";
+    ui_say("Downloading them into %s", env);
+    make_dirs(env);
+    quote(qe, sizeof(qe), env);
+    snprintf(cmd, sizeof(cmd), "%s -m venv %s", base, qe);
+    if (run(cmd, NULL, NULL) != 0)
+        return "Python could not make an environment for the packages."
+#ifndef _WIN32
+               " On Ubuntu or Debian, run: sudo apt install python3-venv"
+#endif
+            ;
+    snprintf(cmd, sizeof(cmd), "%s -m pip install --disable-pip-version-check "
+             "--no-input libzim lxml Pillow", py);
+    if (run(cmd, pip_line, NULL) != 0 || !python_runs(py, WIKI_IMPORTS))
+        return "The packages did not install. Check the internet connection.";
+    ui_say("The packages are ready.");
+    return NULL;
+}
+
+/* The pack's folder name: the .zim's, less its date (_2024-06). */
+static void pack_name(const char *zim, char *out, size_t len)
+{
+    size_t n;
+
+    snprintf(out, len, "%s", base_name(zim));
+    if ((n = strlen(out)) > 4 && has_ext(out, ".zim"))
+        out[n -= 4] = '\0';
+    if (n > 8 && out[n - 8] == '_' && out[n - 3] == '-' &&
+        isdigit((unsigned char)out[n - 7]) && isdigit((unsigned char)out[n - 1]))
+        out[n - 8] = '\0';
+}
+
+struct packing
+{
+    char last[256];
+};
+
+/* The script prints "articles N pictures M" as it goes, then "titles N"
+ * and "pictures written N". */
+static void pack_line(const char *line, void *arg)
+{
+    struct packing *p = arg;
+
+    if (strncmp(line, "articles ", 9) == 0)
+        ui_progress(-1, "%d articles so far", atoi(line + 9));
+    else if (strncmp(line, "titles ", 7) == 0)
+        ui_progress(-1, "Writing the picture files");
+    else if (strncmp(line, "pictures written", 16) != 0)
+        snprintf(p->last, sizeof(p->last), "%s", line);
+}
+
+static int do_wikipedia(const char *zim_arg)
+{
+    static const char *const get[] = { "Choose the .zim File…", "Cancel" };
+    static const char *const go[] = { "Make the Pack", "Cancel" };
+    char ipod[PATH_MAX_LEN], zim[PATH_MAX_LEN], name[256], dir[PATH_MAX_LEN];
+    char out[PATH_MAX_LEN], part[PATH_MAX_LEN], titles[PATH_MAX_LEN];
+    char script[PATH_MAX_LEN], py[PATH_MAX_LEN + 8], qs[PATH_MAX_LEN + 8];
+    char qz[PATH_MAX_LEN + 8], qp[PATH_MAX_LEN + 8], cmd[5 * PATH_MAX_LEN];
+    char question[2 * PATH_MAX_LEN];
+    struct packing p = { "" };
+    const char *err;
+    FILE *f;
+
+    ui_step("Finding your iPod");
+    if (!get_ipod(ipod, false))
+    {
+        ui_done(false, "No iPod with Spielbox", "Plug in the iPod with "
+                "Spielbox on it, then try again. An iPod without Spielbox "
+                "needs Install Spielbox first.");
+        return 1;
+    }
+    ui_say("%s", ipod);
+
+    ui_step("Choosing the Wikipedia download");
+    snprintf(zim, sizeof(zim), "%s", zim_arg ? zim_arg : "");
+    while (file_size(zim) <= 0 || !has_ext(zim, ".zim"))
+    {
+        if (zim_arg || ui_choose("Choose a Wikipedia download\n\nWikipedia "
+                                 "comes from Kiwix as a .zim file. Download "
+                                 "one from https://download.kiwix.org/zim/"
+                                 "wikipedia/ first: a \"top\" or \"mini\" "
+                                 "one is a few hundred MB, \"all_maxi\" is "
+                                 "all of it, over 100 GB.", get, 2) != 0)
+        {
+            ui_done(false, "No Wikipedia chosen", "Nothing was put on the "
+                    "iPod.");
+            return 1;
+        }
+        zim[0] = '\0';
+        if (pick(false, "Choose the Wikipedia .zim file", take_path, zim) < 0
+            && ui_text("Type the path of the .zim file (or drag it onto this "
+                       "window), then press Enter:", zim, sizeof(zim)))
+            clean_path(zim);
+        if (zim[0] && !has_ext(zim, ".zim"))
+            ui_say("Not a .zim file: %s", zim);
+    }
+    ui_say("%s", zim);
+
+    pack_name(zim, name, sizeof(name));
+    join(dir, ipod, ".rockbox/wiki");
+    join(out, dir, name);
+    join(titles, out, "titles.txt");
+    if (file_size(titles) > 0)
+    {
+        ui_done(true, "This Wikipedia is already on the iPod", "It is in "
+                "%s. Eject the iPod, open Games and choose Wikipedia.", out);
+        return 0;
+    }
+    if (!zim_arg)
+    {
+        snprintf(question, sizeof(question), "Put %s on this iPod?\n\n"
+                 "Setup turns it into a pack for the iPod and writes it to "
+                 "%s. A small download takes minutes, a whole Wikipedia "
+                 "many hours: leave the iPod plugged in.", base_name(zim),
+                 out);
+        if (ui_choose(question, go, 2) != 0)
+        {
+            ui_done(false, "Nothing changed", "The iPod was left as it was.");
+            return 1;
+        }
+    }
+
+    ui_step("Getting Python ready");
+    if ((err = get_python(py, sizeof(py))))
+    {
+        ui_done(false, "Python is not ready", "%s", err);
+        return 1;
+    }
+    tool_dir(script);
+    join(script, script, "wiki_pack.py");
+    if (!(f = fopen(script, "wb")) ||
+        fwrite(wiki_pack_py, 1, sizeof(wiki_pack_py) - 1, f) !=
+            sizeof(wiki_pack_py) - 1 ||
+        fclose(f) != 0)
+    {
+        ui_done(false, "Setup could not write its converter", "%s", script);
+        return 1;
+    }
+
+    ui_step("Making the Wikipedia pack");
+    snprintf(part, sizeof(part), "%s.part", out);
+    rm_tree(part);
+    make_dirs(dir);
+    quote(qs, sizeof(qs), script);
+    quote(qz, sizeof(qz), zim);
+    quote(qp, sizeof(qp), part);
+    snprintf(cmd, sizeof(cmd), "%s -u %s %s %s", py, qs, qz, qp);
+    if (run(cmd, pack_line, &p) != 0 || (rm_tree(out), rename(part, out) != 0))
+    {
+        rm_tree(part);
+        ui_done(false, "The pack could not be made", "%s%sThe iPod may be "
+                "full, or the .zim damaged. Nothing was left on the iPod.",
+                p.last, p.last[0] ? "\n\n" : "");
+        return 1;
+    }
+    ui_progress(1, "Done");
+    ui_done(true, "Wikipedia is on your iPod", "Eject the iPod, open Games "
+            "and choose Wikipedia.");
+    return 0;
+}
+
 /* ---- The window's side ---- */
 
 static int run_task(const char *name)
 {
-    return strcmp(name, "videos") == 0    ? do_videos(0, NULL)
-           : strcmp(name, "install") == 0 ? do_install(NULL)
-                                          : do_undertale(NULL, NULL, false);
+    return strcmp(name, "videos") == 0      ? do_videos(0, NULL)
+           : strcmp(name, "install") == 0   ? do_install(NULL)
+           : strcmp(name, "wikipedia") == 0 ? do_wikipedia(NULL)
+           : strcmp(name, "games") == 0     ? do_games(0, NULL)
+           : strcmp(name, "saves") == 0     ? do_saves(NULL)
+                                            : do_undertale(NULL, NULL, false);
 }
 
 static void list_ipods(char *out, size_t len)
@@ -2145,7 +2865,8 @@ int main(int argc, char **argv)
 {
     static const char *const tasks[] = {
         "Install or update Spielbox", "Put Undertale on the iPod",
-        "Put videos on the iPod"
+        "Put videos on the iPod", "Put Wikipedia on the iPod",
+        "Add games and ROMs", "Back up or restore saves"
     };
     bool dry_run;
     int k;
@@ -2187,6 +2908,22 @@ int main(int argc, char **argv)
         setvbuf(stdout, NULL, _IONBF, 0);
         finish(do_videos(argc - 2, argv + 2));
     }
+    if (argc > 1 && strcmp(argv[1], "wikipedia") == 0)
+    {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        finish(do_wikipedia(argc > 2 ? argv[2] : NULL));
+    }
+    if (argc > 1 && strcmp(argv[1], "games") == 0)
+    {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        finish(do_games(argc - 2, argv + 2));
+    }
+    if (argc > 1 && (strcmp(argv[1], "backup") == 0 ||
+                     strcmp(argv[1], "restore") == 0))
+    {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        finish(do_saves(argv[1]));
+    }
     if (argc > 1 || dry_run)
     {
         setvbuf(stdout, NULL, _IONBF, 0);
@@ -2205,9 +2942,12 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("Spielbox setup\n==============\n"
            "Plug in your iPod (with Spielbox on it) before you go on.\n");
-    k = ui_choose("What would you like to do?", tasks, 3);
+    k = ui_choose("What would you like to do?", tasks, 6);
     finish(k == 0   ? do_install(NULL)
            : k == 1 ? do_undertale(NULL, NULL, false)
-           : k == 2 ? do_videos(0, NULL) : 1);
+           : k == 2 ? do_videos(0, NULL)
+           : k == 3 ? do_wikipedia(NULL)
+           : k == 4 ? do_games(0, NULL)
+           : k == 5 ? do_saves(NULL) : 1);
     return 0;
 }

@@ -2,7 +2,8 @@
 
 # Spielbox setup app
 
-The setup app installs Spielbox and puts Undertale and videos on the iPod.
+The setup app installs Spielbox, puts Undertale, videos, Wikipedia, games and
+ROMs on the iPod, and backs up or restores saves.
 Download it from the [latest release](https://github.com/Zeyphers/spielbox/releases/latest) (`spielbox-setup-macos.zip`, `spielbox-setup-windows.exe` or `spielbox-setup-linux`), plug the iPod in, then open it.
 
 The window shows whether it has found the iPod. If it hasn't, wait for the
@@ -13,8 +14,9 @@ to hold when the iPod needs to be in a special mode. On Linux it needs
 WebKitGTK 4.1 and libusb, which most desktops already have
 (`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
 
-Running it again is safe: files already on the iPod are skipped, and your
-music, settings and saves are never touched.
+Running it again is safe: files already on the iPod are skipped, your music
+is never touched, and your settings and saves change only when you restore a
+backup.
 
 ## Installing or updating Spielbox
 
@@ -77,6 +79,37 @@ your computer doesn't have it, the app offers to download it (about 35 MB on
 a Mac or Linux, 120 MB on Windows) and keeps it for next time. When it's
 done, eject the iPod and choose **Video** on its home screen.
 
+## Putting Wikipedia on the iPod
+
+Download a Kiwix Wikipedia `.zim` file from
+[download.kiwix.org/zim/wikipedia](https://download.kiwix.org/zim/wikipedia/),
+then choose it in the window. The app converts it into a pack in
+`/.rockbox/wiki/`. On the first run it offers to download the three Python
+packages the converter needs (about 40 MB, using your computer's Python 3)
+and keeps them for next time. When it's done, eject the iPod, open **Games**
+and choose **Wikipedia**.
+
+## Adding games and ROMs
+
+Choose DOOM WADs, emulator ROMs or folders of them. The app sorts each file
+into the folder the iPod reads and skips anything already there:
+
+| File types | Folder on the iPod |
+|---|---|
+| `.wad` | `/DOOM` |
+| `.gb` `.gbc` `.sgb` | `/Games/GB` |
+| `.tap` `.tzx` `.z80` `.sna` | `/Games/ZX` |
+| `.ch8` | `/Games/Chip8` |
+| `.z64` `.n64` `.v64` | `/N64` |
+
+## Backing up or restoring saves
+
+**Back Up** copies your Undertale, DOOM, PodCraft and Game Boy saves, the
+Games options and your iPod's settings into a dated folder under `Spielbox
+Backups` in your `Documents` folder. **Restore a Backup** lets you choose
+one of those folders and copies it back, backing up whatever is on the iPod
+first.
+
 ## From a terminal
 
 The app also runs without its window, which is handy for scripts:
@@ -84,6 +117,10 @@ The app also runs without its window, which is handy for scripts:
 ```bash
 ./spielbox-setup-linux install
 ./spielbox-setup-linux videos ~/Movies/clip.mp4 ~/Movies/Shows
+./spielbox-setup-linux wikipedia ~/Downloads/wikipedia_en_top_maxi.zim
+./spielbox-setup-linux games ~/Games/doom1.wad ~/Games/ROMs
+./spielbox-setup-linux backup
+./spielbox-setup-linux restore
 ./spielbox-setup-linux /path/to/Undertale /media/you/IPOD
 ```
 
