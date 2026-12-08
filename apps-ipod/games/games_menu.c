@@ -2,7 +2,7 @@
  * GNU General Public License (version 2+)
  *
  * Games: every game as a cover in the carousel the Album Covers screen
- * uses, the native games first and then each console's. Select starts a
+ * uses, the last played first. Select starts a
  * game, or pops up its panel (Play, Options) when it has options to set;
  * PLAY starts it straight away.
  *
@@ -29,6 +29,7 @@
 #include "draw/jpeg_load.h"
 #include "root_menu.h"
 #include "system/activity.h"
+#include "system/strutil.h"
 #include "widgets/list.h"
 #include "input/action.h"
 #include "system/shutdown.h"
@@ -109,6 +110,7 @@ void test_save_screen(const char *filename)
 #define GAMES_MAX   256
 #define COVER       128             /* the carousel's slide size */
 #define COVER_DIR   "/.rockbox/games/coverflow"
+#define RECENT_FILE "/.rockbox/games/recent.txt"  /* game ids, last played first */
 #define COVER_FORMAT 1              /* bump to render every cover again */
 
 enum console {
@@ -188,12 +190,12 @@ struct game
     short index;                /* within that console's own list */
     char id[40];                /* stable: names its options and cover */
     char cover[16];             /* the .aat file's name, or "" */
+    bool played;                /* listed in RECENT_FILE */
 };
 
 static struct game games[GAMES_MAX];
 static int game_count;
 static int s_launch = -1;       /* the game PLAY or Play chose */
-static int s_last;              /* the slide to open on */
 
 static const char *game_name(int g, char *buf, size_t len)
 {
@@ -293,8 +295,81 @@ static void build_games(void)
     add_console(CONSOLE_GB, roms_count(ROMS_GB), "gb-");
     add_console(CONSOLE_ZX, roms_count(ROMS_ZX), "zx-");
     add_console(CONSOLE_CHIP8, roms_count(ROMS_CHIP8), "chip8-");
-    if (s_last >= game_count)
-        s_last = 0;
+}
+
+/* ---- order -------------------------------------------------------------
+ * The games played most recently come first, in RECENT_FILE's order. The
+ * rest follow: the first three native games, N64, the ROMs (Game Boy, ZX,
+ * Chip-8), the other native games, PSP. */
+
+static int default_rank(const struct game *gm)
+{
+    switch (gm->console)
+    {
+        case CONSOLE_NATIVE: return gm->index < 3 ? 0 : 3;
+        case CONSOLE_N64:    return 1;
+        case CONSOLE_GB:
+        case CONSOLE_ZX:
+        case CONSOLE_CHIP8:  return 2;
+        default:             return 5;
+    }
+}
+
+static void order_games(void)
+{
+    static int key[GAMES_MAX];
+    char line[sizeof(games[0].id)];
+    int fd, n = 0;
+
+    for (int g = 0; g < game_count; g++)
+    {
+        games[g].played = false;
+        key[g] = GAMES_MAX + default_rank(&games[g]);
+    }
+    fd = open(RECENT_FILE, O_RDONLY);
+    if (fd >= 0)
+    {
+        while (read_line(fd, line, sizeof(line)) > 0)
+        {
+            for (int g = 0; g < game_count; g++)
+                if (!games[g].played && !strcmp(games[g].id, line))
+                {
+                    games[g].played = true;
+                    key[g] = n++;
+                    break;
+                }
+        }
+        close(fd);
+    }
+    /* insertion sort: stable, so each group keeps its own order */
+    for (int i = 1; i < game_count; i++)
+    {
+        struct game gm = games[i];
+        int k = key[i], j = i;
+
+        for (; j > 0 && key[j - 1] > k; j--)
+        {
+            games[j] = games[j - 1];
+            key[j] = key[j - 1];
+        }
+        games[j] = gm;
+        key[j] = k;
+    }
+}
+
+/* Puts the game at the head of RECENT_FILE. The games are in that order
+ * already, so the file is the played ones as they stand, this one first. */
+static void mark_played(int g)
+{
+    int fd = open(RECENT_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+
+    if (fd < 0)
+        return;
+    fdprintf(fd, "%s\n", games[g].id);
+    for (int i = 0; i < game_count; i++)
+        if (i != g && games[i].played)
+            fdprintf(fd, "%s\n", games[i].id);
+    close(fd);
 }
 
 /* ---- covers ------------------------------------------------------------
@@ -630,7 +705,7 @@ static void games_sort_noop(void)
 static void games_set_initial(const char *selected_file)
 {
     (void)selected_file;
-    set_current_slide(s_last);
+    set_current_slide(0);       /* the last game played */
 }
 
 /* The Carousel settings menu Album Covers opens, acted on the same way. */
@@ -1054,6 +1129,7 @@ int games_screen(void)
      * see screens/video/video_test.h. */
     video_test_open();
 #endif
+    order_games();
     prepare_covers();
     games_model.title = str(LANG_GAMES);
 
@@ -1063,12 +1139,13 @@ int games_screen(void)
         ret = carousel_run(&games_model, NULL);
         if (ret != CAROUSEL_LAUNCH || s_launch < 0)
             break;
-        s_last = s_launch;
+        mark_played(s_launch);
         if (launch(s_launch) == GO_TO_ROOT)
         {
             ret = GO_TO_ROOT;
             break;
         }
+        order_games();              /* it is first now */
     }
     if (ret < 0)
         ret = GO_TO_PREVIOUS;
