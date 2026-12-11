@@ -24,13 +24,39 @@ Wikipedia. Your music and everything the iPod already did stay as they are.
 
 # Install
 
+1. **Download the setup app.** Get `spielbox-setup-macos.zip` (Mac),
+   `spielbox-setup-windows.exe` (Windows), or `spielbox-setup-linux` (Linux)
+   from the [latest release](https://github.com/Zeyphers/spielbox/releases/latest),
+   plug your iPod in, and open it.
+   - **iPod format:** the iPod must be formatted for Windows (FAT32). An iPod
+     first set up on a Mac is HFS+, and has to be restored with iTunes on a
+     Windows PC first, which erases it.
+   - **macOS:** unzip `spielbox-setup-macos.zip` and open **Spielbox Setup**.
+     If macOS warns that it cannot verify the developer, right-click the app
+     and choose **Open** (or allow it in **System Settings > Privacy &
+     Security > Open Anyway**).
+   - **Linux:** run `chmod +x spielbox-setup-linux` first; it needs
+     WebKitGTK 4.1 and libusb (`sudo apt install libwebkit2gtk-4.1-0
+     libusb-1.0-0` on Debian/Ubuntu if missing).
+2. **Install Spielbox and the bootloader.** Choose **Install or update
+   Spielbox** in the app. It downloads the newest build for your iPod, copies
+   it on, and installs the Rockbox bootloader if the iPod still runs Apple's
+   software (no Rockbox Utility needed). Updating later is the same button and
+   keeps your music, settings, and saves.
+3. **Add Undertale, videos, Wikipedia, games, and ROMs.** Use the other rows in
+   the setup app to copy and convert Undertale, convert videos, download and
+   pack Wikipedia, sort DOOM WADs and emulator ROMs, or back up and restore
+   saves. See the [setup app guide](tools/spielbox-setup/README.md) for all
+   details and terminal usage.
+
+<details>
+<summary>Manual install (without the setup app, except Undertale)</summary>
+
 1. **Install the Rockbox bootloader, once.** Skip this if your iPod already
    runs Rockbox, RockPod or PodBox. Open
    [Rockbox Utility](https://www.rockbox.org/wiki/RockboxUtility) and on its
    Installation tab tick only **Bootloader**: installing Rockbox itself would
-   replace Spielbox. The iPod must be formatted for Windows (FAT32); an iPod
-   first set up on a Mac is not, and has to be restored with iTunes on a
-   Windows PC first, which erases it.
+   replace Spielbox.
 2. **Copy Spielbox on.** Download `spielbox-ipod6g.zip` (Classic) or
    `spielbox-ipodvideo.zip` (Video) from the
    [latest release](https://github.com/Zeyphers/spielbox/releases/latest) and
@@ -39,13 +65,10 @@ Wikipedia. Your music and everything the iPod already did stay as they are.
    saves are kept.
 3. **Add games.** DOOM wants a WAD in `/DOOM`, the emulators want ROMs in
    `/Games` ([where each goes](#emulators)), and videos go in `/Video`
-   ([how to convert them](#video)).
+   ([how to convert them](#video)). Undertale still needs the setup app to
+   build its texture cache.
 
-> **Coming soon: the setup app.** A small app for Mac, Windows and Linux
-> that installs Spielbox and the bootloader for you, copies Undertale, games
-> and ROMs, converts videos and Wikipedia packs, and backs up saves.
-> Undertale needs it: its pictures have to be converted on a computer before
-> the iPod can run it.
+</details>
 
 The first boot builds your music and art database in the background, so the
 menus are slower for a while; **System > Background Tasks** shows how far it
@@ -90,9 +113,9 @@ iPod Classic most rooms hold a steady 30 frames a second; during the busiest
 final-boss attacks about one frame in five is skipped.
 
 **You need your own copy of Undertale** (Steam or GOG, PC or Mac, version
-1.08). Spielbox ships none of the game. Putting it on the iPod needs the
-setup app, which is coming soon: the game's pictures have to be converted on
-a computer first.
+1.08). Spielbox ships none of the game. Putting it on the iPod uses the
+[setup app](tools/spielbox-setup/README.md): the game's pictures have to be
+converted on a computer first.
 
 | Button | Undertale |
 |---|---|
@@ -160,8 +183,10 @@ does not start.
 
 A **Video** row on the home screen lists the `.mpg` files in `/Video`, with
 thumbnails and a filter as you type. The player has three aspect modes (Fit,
-Fill and Stretch) and remembers where you stopped. Videos need to be MPEG-1
-or MPEG-2; [ffmpeg](https://ffmpeg.org) converts any video in one command:
+Fill and Stretch) and remembers where you stopped. The
+[setup app](tools/spielbox-setup/README.md) converts and copies videos for
+you; videos need to be MPEG-1 or MPEG-2, and
+[ffmpeg](https://ffmpeg.org) converts any video by hand in one command:
 
 ```bash
 ffmpeg -i input.mp4 -vf scale=320:240:force_original_aspect_ratio=decrease:force_divisible_by=2 -fpsmax 30 -c:v mpeg2video -b:v 1000k -c:a mp2 -b:a 192k -f mpeg output.mpg
@@ -171,9 +196,11 @@ ffmpeg -i input.mp4 -vf scale=320:240:force_original_aspect_ratio=decrease:force
 
 An offline Wikipedia on the iPod. Search titles as you type on the wheel, or
 open a random article; articles have their pictures and a contents list, and
-music keeps playing while you read. It reads packs made from a [Kiwix](https://kiwix.org) `.zim`
-download with [`tools/wiki_pack`](tools/wiki_pack/wiki_pack.py), on your
-computer:
+music keeps playing while you read. The
+[setup app](tools/spielbox-setup/README.md) can download and convert
+Wikipedia for you, or you can build a pack by hand from a
+[Kiwix](https://kiwix.org) `.zim` download with
+[`tools/wiki_pack`](tools/wiki_pack/wiki_pack.py):
 
 ```bash
 pip install libzim lxml Pillow

@@ -1,18 +1,18 @@
-> **Not released yet.** This is the guide for when the setup app ships.
-
 # Spielbox setup app
 
 The setup app installs Spielbox, puts Undertale, videos, Wikipedia, games and
 ROMs on the iPod, and backs up or restores saves.
-Download it from the [latest release](https://github.com/Zeyphers/spielbox/releases/latest) (`spielbox-setup-macos.zip`, `spielbox-setup-windows.exe` or `spielbox-setup-linux`), plug the iPod in, then open it.
+Download it from the [latest release](https://github.com/Zeyphers/spielbox/releases/latest) (`spielbox-setup-macos.zip`, `spielbox-setup-windows.exe` or `spielbox-setup-linux`), plug the iPod in, then open it:
+
+- **macOS** (universal Apple Silicon + Intel, macOS 11+): unzip `spielbox-setup-macos.zip` and open **Spielbox Setup**. If macOS warns that it cannot verify the developer, right-click the app and choose **Open** (or allow it under **System Settings > Privacy & Security > Open Anyway**).
+- **Windows** (64-bit): run `spielbox-setup-windows.exe`.
+- **Linux** (64-bit x86): run `chmod +x spielbox-setup-linux && ./spielbox-setup-linux`. It needs WebKitGTK 4.1 and libusb, which most desktops already have (`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
 
 The window shows whether it has found the iPod. If it hasn't, wait for the
 iPod to appear as a drive. If it still doesn't, choose **Help Me Connect It**
 when the app asks: it walks you through putting the iPod in disk mode. The
 app asks before it changes anything on the iPod, and shows you which buttons
-to hold when the iPod needs to be in a special mode. On Linux it needs
-WebKitGTK 4.1 and libusb, which most desktops already have
-(`sudo apt install libwebkit2gtk-4.1-0 libusb-1.0-0` if not).
+to hold when the iPod needs to be in a special mode.
 
 Running it again is safe: files already on the iPod are skipped, your music
 is never touched, and your settings and saves change only when you restore a

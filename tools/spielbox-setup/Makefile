@@ -89,7 +89,7 @@ OBJS := $(patsubst $(CIN)/%.c,$(OUT)/cin/%.o,$(CIN_SRCS)) \
         $(OUT)/ui.o $(OUT)/webview.o $(GUI_OBJS) \
         $(patsubst ../../utils/%.c,$(OUT)/boot/%.o,$(BOOT_SRCS))
 
-.PHONY: all app clean
+.PHONY: all app dist mac-dist win-dist linux-dist clean
 all: $(OUT)/spielbox-setup$(EXE)
 
 $(OUT)/spielbox-setup$(EXE): $(OBJS)
@@ -104,6 +104,52 @@ app:
 	cp mac/Info.plist "$(APP)/Contents/"
 	cp mac/Spielbox.icns "$(APP)/Contents/Resources/"
 	codesign --force --deep -s - "$(APP)"
+
+# Release installers in out-dist/:
+#   spielbox-setup-macos.zip     universal (arm64 + x86_64) .app, macOS 11+
+#   spielbox-setup-windows.exe   64-bit Windows GUI binary (stripped)
+#   spielbox-setup-linux         64-bit Linux ELF (built in Ubuntu 22.04 if on macOS)
+DIST := out-dist
+MAC_MIN := -mmacosx-version-min=11.0
+
+mac-dist:
+	$(MAKE) OUT=out-mac-arm64 EXTRA_CFLAGS="-arch arm64 $(MAC_MIN)"
+	$(MAKE) OUT=out-mac-x86_64 EXTRA_CFLAGS="-arch x86_64 $(MAC_MIN)"
+	mkdir -p out-mac-dist $(DIST)
+	lipo -create out-mac-arm64/spielbox-setup out-mac-x86_64/spielbox-setup \
+	    -output out-mac-dist/spielbox-setup
+	$(MAKE) app OUT=out-mac-dist
+	rm -f $(DIST)/spielbox-setup-macos.zip
+	(cd out-mac-dist && zip -qr ../$(DIST)/spielbox-setup-macos.zip \
+	    "Spielbox Setup.app")
+
+win-dist:
+	$(MAKE) OUT=out-win CC=x86_64-w64-mingw32-gcc EXE=.exe
+	mkdir -p $(DIST)
+	cp out-win/spielbox-setup.exe $(DIST)/spielbox-setup-windows.exe
+	x86_64-w64-mingw32-strip $(DIST)/spielbox-setup-windows.exe
+
+ifeq ($(shell uname),Linux)
+linux-dist:
+	$(MAKE) OUT=out-linux CC=gcc
+	mkdir -p $(DIST)
+	strip -o $(DIST)/spielbox-setup-linux out-linux/spielbox-setup
+else
+# Fetch the bootloaders on the host first so the container needs no curl,
+# then mount the repository root so relative firmware/utils paths resolve.
+REPO_ROOT := $(abspath ../..)
+linux-dist: boot/bootloader-ipodvideo.ipod boot/bootloader-ipod6g.ipod
+	mkdir -p $(DIST)
+	docker run --rm --platform linux/amd64 \
+	    -v "$(REPO_ROOT):/src" -w /src/tools/spielbox-setup ubuntu:22.04 \
+	    sh -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libusb-1.0-0-dev >/dev/null && make OUT=out-linux CC=gcc && strip -o $(DIST)/spielbox-setup-linux out-linux/spielbox-setup'
+endif
+
+ifeq ($(shell uname),Darwin)
+dist: mac-dist win-dist linux-dist
+else
+dist: linux-dist win-dist
+endif
 
 # The page, as a C string: backslashes and quotes escaped, one line each.
 $(OUT)/setup_html.h: setup.html
@@ -161,7 +207,7 @@ boot/bootloader-%.ipod:
 $(OUT)/bootloaders.h: boot/bootloader-ipodvideo.ipod boot/bootloader-ipod6g.ipod \
                       boot/SHA256SUMS
 	@mkdir -p $(dir $@)
-	cd boot && shasum -a 256 -c SHA256SUMS
+	cd boot && (command -v sha256sum >/dev/null && sha256sum -c SHA256SUMS || shasum -a 256 -c SHA256SUMS)
 	for m in ipodvideo ipod6g; do \
 	    echo "static const unsigned char boot_$$m[] = {"; \
 	    od -An -v -tx1 boot/bootloader-$$m.ipod | \
